@@ -66,6 +66,8 @@ export interface TranscribeAllOptions extends TranscribeOptions {
   priority?: () => number;
   /** the segments so far and the chunk in progress */
   onToken?: (segments: TimedSegment[], partial: Segment) => void;
+  /** segments from an earlier, interrupted run of the same audio: their chunks aren't transcribed again */
+  have?: Segment[];
 }
 
 /** What transcribeChunkNow hands finish(). */
@@ -470,8 +472,15 @@ export class Transcriber implements ChunkTranscriber {
   }
 
   /** Transcribe audio of any length. Returns segments with start/end seconds. */
-  async transcribe(audio: Float32Array, { language = null, mode = "verbatim", onSegment, onToken, priority, timestamps = true }: TranscribeAllOptions = {}): Promise<TimedSegment[]> {
+  async transcribe(audio: Float32Array, { language = null, mode = "verbatim", onSegment, onToken, priority, timestamps = true, have = [] }: TranscribeAllOptions = {}): Promise<TimedSegment[]> {
     const segments: TimedSegment[] = [], left = splitAudio(audio);
+    // chunks split the same way as before (the same audio, decoded the same way) are done already
+    for (const h of [...have].sort((a, b) => a.start - b.start)) {
+      const i = left.findIndex((c) => Math.abs(c.start / SAMPLE_RATE - h.start) < 1e-3 && Math.abs(c.start / SAMPLE_RATE + c.audio.length / SAMPLE_RATE - h.end) < 1e-3);
+      if (i < 0) continue;
+      left.splice(i, 1);
+      segments.push({ ...h, timing: { features: 0, encoder: 0, decoder: 0, tokens: 0 } });
+    }
     const endOf = (c: { start: number; audio: Float32Array }) => (c.start + c.audio.length) / SAMPLE_RATE;
     let waitFor: void | Promise<unknown> = undefined;
     while (left.length) {

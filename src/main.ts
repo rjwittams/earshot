@@ -4,6 +4,7 @@ import { Transcriber, LANGUAGES, storedModels, deleteStoredModel } from "./asr.t
 import type { ChunkTiming, DecoderDevice, Device, Manifest } from "./asr.ts";
 import { SAMPLE_RATE } from "./features.ts";
 import { decodeAudio } from "./decode.ts";
+import { fingerprint, transcriptKey, loadTranscript, saveTranscript } from "./store.ts";
 import { LiveSession, wavBlob } from "./live.ts";
 import { runBenchmark, formatResults, deviceInfo } from "./benchmark.ts";
 import { Overview } from "./overview.ts";
@@ -37,7 +38,7 @@ type Preset = "script" | "timeline";
 type MediaKind = "example" | "file" | "recording";
 /** A demo clip's sidecar JSON: its title, where it comes from, and voice prints of the people in it. */
 interface MediaMeta { title: string; source: string; url: string; voices?: SeedVoice[] }
-interface LoadedMedia { blob: Blob; audio: Float32Array; meta: MediaMeta | null }
+interface LoadedMedia { blob: Blob; audio: Float32Array; meta: MediaMeta | null; print: string | null } // print: null for a recording, which isn't kept
 interface MediaItem {
   id: string;
   label: string;
@@ -407,8 +408,8 @@ mediaOptions(localStorage.getItem("media"));
 async function loadMedia(m: MediaItem): Promise<LoadedMedia> {
   if (!m.loaded) {
     const blob: Blob = m.blob || (await fetch(m.url!).then((r) => r.blob())); // an item without a blob has a url
-    const [a, meta] = await Promise.all([decode(blob), m.meta ? fetch(m.meta).then((r): Promise<MediaMeta> => r.json()) : null]);
-    m.loaded = { blob, audio: a, meta };
+    const [a, meta, print] = await Promise.all([decode(blob), m.meta ? fetch(m.meta).then((r): Promise<MediaMeta> => r.json()) : null, fingerprint(blob)]);
+    m.loaded = { blob, audio: a, meta, print };
   }
   return m.loaded;
 }
@@ -497,6 +498,7 @@ async function startMedia() {
   audioName = (m.name || m.label).replace(/\.[^.]+$/, "") || "audio";
   if (pace === "live") return toggleLive(got.audio, { meta: got.meta });
   audio = got.audio;
+  audioPrint = got.print;
   if (player.src) URL.revokeObjectURL(player.src);
   player.src = URL.createObjectURL(got.blob);
   loudness.fromAudio(audio, SAMPLE_RATE);
@@ -631,22 +633,58 @@ $("latest").onclick = () => { pinned = true; $("latest").hidden = true; tbody.sc
 const grow = new ResizeObserver(keepLatest);
 grow.observe($("tview"));
 
-async function run() {
+/** A transcript kept from an earlier run of this audio: shown at once, with speakers labelled again if they're on. */
+async function openSaved(saved: Segment[], when: number) {
+  segments = saved.map((s) => ({ ...s, words: s.words?.map((w) => ({ ...w })) }));
+  doneRanges = null;
+  renderNow(segments);
+  if (wantFrom > 0) scrollToTime(wantFrom, true);
+  syncOverview();
+  const status = $("status");
+  const said = () => {
+    status.textContent = `Opened the transcript made on ${new Date(when).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}. `;
+    const again = document.createElement("button");
+    again.className = "again";
+    again.textContent = "Transcribe again";
+    again.onclick = () => { if (!busy && audio && asr) run(true); };
+    status.append(again);
+  };
+  if (speakers) {
+    status.textContent = "Telling the voices apart…";
+    speakers.reset();
+    if (demoMeta?.voices) speakers.seed(demoMeta.voices);
+    await labelSpeakers(segments, audioOfClip(audio!));
+  }
+  said();
+  busy = false; updateButtons();
+}
+let audioPrint: string | null = null; // identifies the audio being run ahead, for the transcripts kept on this device
+async function run(again = false) {
   // only called with a clip and a loaded model
   const clip = audio!, model = asr!;
   busy = true; segments = []; updateButtons();
   const dur = clip.length / SAMPLE_RATE;
   const start = performance.now();
   credit(demoMeta);
-  doneRanges = [];
+  const language = $<HTMLSelectElement>("lang").value || null, mode = $<HTMLSelectElement>("mode").value;
+  const key = audioPrint ? transcriptKey(audioPrint, choice.model, language, mode) : null;
+  const saved = key && !again ? await loadTranscript(key) : undefined;
+  if (saved?.complete) return openSaved(saved.segments, saved.savedAt);
+  const have = saved?.segments || [];
+  doneRanges = have.map((s) => [s.start, s.end]);
+  let savedAt = 0;
+  const save = (segs: Segment[], complete: boolean) => {
+    if (!key || (!complete && performance.now() - savedAt < 5000)) return;
+    savedAt = performance.now();
+    saveTranscript({ key, name: audioName, duration: dur, savedAt: Date.now(), complete, segments: segs }).catch((e) => console.warn("not saved", e));
+  };
   // speakers are labelled as each chunk is transcribed (their voice prints take turns with the transcription on
   // the GPU), so labels arrive with the words instead of after the whole clip
   const spk = speakers;
   if (spk) { spk.reset(); if (demoMeta?.voices) spk.seed(demoMeta.voices); }
   try {
     const result = await model.transcribe(clip, {
-      language: $<HTMLSelectElement>("lang").value || null,
-      mode: $<HTMLSelectElement>("mode").value,
+      language, mode, have,
       onToken: (done, partial) => renderSoon(done, partial),
       // the next chunk is the one being played (or where playback was put), then on from there; earlier audio is
       // filled in after
@@ -654,6 +692,7 @@ async function run() {
       onSegment: (seg, done) => {
         doneRanges?.push([seg.start, seg.end]);
         renderSoon(done);
+        save(done, false);
         const covered = doneRanges ? doneRanges.reduce((a, [x, y]) => a + y - x, 0) : dur;
         $("status").textContent = `Transcribing… ${Math.min(100, (100 * covered) / dur).toFixed(0)}%`;
         if (done.length === 1 && wantFrom > 0) scrollToTime(wantFrom, true);
@@ -661,6 +700,7 @@ async function run() {
       },
     });
     segments = result;
+    save(segments, true);
     renderNow(segments);
     if (speakers) { // the last chunks' labels (or all of them, if speakers were turned on part way)
       if (speakers !== spk) { speakers.reset(); if (demoMeta?.voices) speakers.seed(demoMeta.voices); for (const s of segments) s.speakersDone = false; }
@@ -672,7 +712,7 @@ async function run() {
     const secs = (performance.now() - start) / 1000;
     const sum = (k: keyof ChunkTiming) => result.reduce((a, s) => a + (s.timing[k] || 0), 0);
     lastRun = { audioS: dur, totalS: secs, features: sum("features"), encoder: sum("encoder"), decoder: sum("decoder"), align: sum("align"), tokens: sum("tokens") };
-    $("status").textContent = `Done. ${dur.toFixed(1)} s of audio`;
+    $("status").textContent = `Done. ${dur.toFixed(1)} s of audio${have.length ? `, carried on from a run that stopped part way` : ""}`;
     readout();
   } catch (e) {
     console.error(e);
@@ -780,7 +820,7 @@ async function toggleLive(demoClip?: Float32Array | null, { tab = false, meta = 
     if (!wasMedia) {
       const n = MEDIA.filter((m) => m.kind === "recording").length + 1;
       addMedia({ id: `rec${++mediaCount}`, kind: "recording", label: `${session.tab ? "Tab recording" : "Recording"} ${n}, ${minutes(rec.length / SAMPLE_RATE)}`,
-        name: "recording", loaded: { blob: wavBlob(rec), audio: rec, meta: null } });
+        name: "recording", loaded: { blob: wavBlob(rec), audio: rec, meta: null, print: null } });
     }
     $("status").textContent = wasMedia
       ? `Done, ${minutes(rec.length / SAMPLE_RATE)}. Play it back, or choose Run ahead to transcribe it again in one pass.`
