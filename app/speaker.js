@@ -28,4 +28,3 @@ export class VoiceModel {
   }
 }
 
-export const cosine = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; };

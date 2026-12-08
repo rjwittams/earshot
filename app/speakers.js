@@ -5,15 +5,20 @@
 // Words are labelled in place with `speaker` (a number).
 // In live mode, phrases of the sentence still being spoken can be guessed early (guess()): each finished phrase is
 // matched to the closest voice heard so far, without changing anyone's voice print; the committed sentence's
-// labelling replaces the guesses. Naming a speaker saves its average voice print in this
-// browser (localStorage), so the same voice is recognised by name in later recordings.
+// labelling replaces the guesses.
+// Naming a speaker saves their voice print in this browser (localStorage), so the same voice is recognised by
+// name in later recordings. A name keeps up to MAX_PRINTS prints: naming someone again merges into their closest
+// print if it sounds the same (cosine >= SAME) and otherwise adds one, so a voice heard through different
+// microphones, rooms or moods is matched by whichever print is closest, rather than by an average that matches
+// none of them well. Naming a speaker with the name of another speaker in the same recording merges the two.
 //
 // Thresholds are cosine similarities measured on VoxConverse (73 recordings, 305 speakers): different speakers
 // in the same recording score above 0.42 about 0.6% of the time; for names across recordings, 0.5 (0.25%).
 
-import { cosine } from "./speaker.js";
+/** Cosine similarity of two unit-length prints. */
+export const cosine = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; };
 
-const JOIN = 0.42, NAMED = 0.5, MIN_PHRASE_S = 1.0, SHORT_PHRASE_S = 0.6, PAUSE_S = 0.4;
+const JOIN = 0.42, NAMED = 0.5, SAME = 0.7, MAX_PRINTS = 5, MIN_PHRASE_S = 1.0, SHORT_PHRASE_S = 0.6, PAUSE_S = 0.4;
 const STORE = "voices";
 
 export class Speakers {
@@ -23,27 +28,60 @@ export class Speakers {
   }
   reset() { this.clusters = []; this.version = 0; this.lastSpeaker = null; this.guesses = []; this.guessStats = { agree: 0, total: 0 }; }
 
-  /** Saved voices: [{ name, print: number[], n }]. */
-  static saved() { try { return JSON.parse(localStorage.getItem(STORE)) || []; } catch { return []; } }
+  /** Saved voices: [{ name, prints: [{ print: number[], n }] }] (n: phrases behind the print). */
+  static saved() {
+    let v;
+    try { v = JSON.parse(localStorage.getItem(STORE)) || []; } catch { v = []; }
+    return v.map((x) => (x.prints ? x : { name: x.name, prints: [{ print: x.print, n: x.n || 1 }] })); // one print, as saved before
+  }
   static forget(name) { localStorage.setItem(STORE, JSON.stringify(Speakers.saved().filter((v) => v.name !== name))); }
 
   nameOf(id) { const c = this.clusters[id]; return c?.name || `Speaker ${id + 1}`; }
   named(id) { return !!this.clusters[id]?.name; }
 
-  /** Give a speaker a name and remember their voice (merged with any saved voice of that name). */
+  /** Give a speaker a name and remember their voice. If another speaker in this recording already has that
+   * name, the two are one person: this one is merged into that one, whose id is returned (relabel the words
+   * with it); otherwise returns id. */
   rename(id, name) {
-    const c = this.clusters[id];
+    let c = this.clusters[id];
     name = name.trim();
-    if (!c || !name) return;
+    if (!c || !name) return id;
+    const other = this.clusters.findIndex((o, i) => i !== id && o.merged == null && o.name === name);
+    if (other >= 0) {
+      const o = this.clusters[other];
+      for (let i = 0; i < o.sum.length; i++) o.sum[i] += c.sum[i];
+      o.n += c.n;
+      Object.assign(c, { merged: other, n: 0, name: null });
+      if (this.lastSpeaker === id) this.lastSpeaker = other;
+      for (const g of this.guesses) if (g.speaker === id) g.speaker = other;
+      c = o; id = other;
+    }
     c.name = name;
-    const voices = Speakers.saved(), old = voices.find((v) => v.name === name);
-    const print = Array.from(unit(c.sum));
-    if (old) {
-      const n = old.n + c.n, merged = old.print.map((v, i) => (v * old.n + print[i] * c.n) / n);
-      Object.assign(old, { print: Array.from(unit(merged)), n });
-    } else voices.push({ name, print, n: c.n });
-    localStorage.setItem(STORE, JSON.stringify(voices));
+    c.auto = false;
+    if (c.n > 0 && !c.seeded) this.remember(c, name);
     this.version++;
+    return id;
+  }
+  /** Save a named speaker's print: into the closest print of that name if it sounds the same, else as another. */
+  remember(c, name) {
+    const voices = Speakers.saved(), print = Array.from(unit(c.sum));
+    let v = voices.find((x) => x.name === name);
+    if (!v) voices.push((v = { name, prints: [] }));
+    const mine = v.prints.find((p) => p.key && p.key === c.key);
+    if (mine) Object.assign(mine, { print, n: c.n }); // named again in the same recording: this print, updated
+    else {
+      let best = null, bestSim = SAME;
+      for (const p of v.prints) { const sim = cosine(print, p.print); if (sim >= bestSim) { best = p; bestSim = sim; } }
+      if (best) { // the same voice heard before: weighted into that print (capped, so it keeps adapting)
+        best.print = Array.from(unit(best.print.map((x, i) => x * best.n + print[i] * c.n)));
+        best.n = Math.min(50, best.n + c.n);
+      } else {
+        c.key = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+        v.prints.push({ print, n: c.n, key: c.key });
+        if (v.prints.length > MAX_PRINTS) v.prints.splice(v.prints.indexOf(v.prints.reduce((a, b) => (b.n < a.n ? b : a))), 1);
+      }
+    }
+    localStorage.setItem(STORE, JSON.stringify(voices));
   }
 
   /** Label the words of `segments` with speakers. audioOf(t0, t1) returns 16 kHz audio for a time range. */
@@ -82,7 +120,7 @@ export class Speakers {
   closest(print) { return this.nearest(print)[0]; }
   nearest(print) {
     let best = 0, bestSim = -2;
-    this.clusters.forEach((c, i) => { if (c.n > 0) { const sim = cosine(print, unit(c.sum)); if (sim > bestSim) { bestSim = sim; best = i; } } });
+    this.clusters.forEach((c, i) => { if (c.n > 0 && c.merged == null) { const sim = cosine(print, unit(c.sum)); if (sim > bestSim) { bestSim = sim; best = i; } } });
     return [best, bestSim];
   }
 
@@ -126,8 +164,8 @@ export class Speakers {
 
   assign(print) {
     let best = -1, bestSim = -1;
-    this.clusters.forEach((c, i) => { const sim = cosine(print, unit(c.sum)); if (sim > bestSim) { bestSim = sim; best = i; } });
-    const empty = this.clusters.findIndex((c) => c.n === 0); // a placeholder from a sentence too short to judge
+    this.clusters.forEach((c, i) => { if (c.merged != null) return; const sim = cosine(print, unit(c.sum)); if (sim > bestSim) { bestSim = sim; best = i; } });
+    const empty = this.clusters.findIndex((c) => c.n === 0 && c.merged == null); // a placeholder from a sentence too short to judge
     if (empty >= 0) {
       Object.assign(this.clusters[empty], { sum: Float32Array.from(print), n: 1 });
       best = empty;
@@ -149,7 +187,7 @@ export class Speakers {
     const p = unit(c.sum);
     let best = null, bestSim = NAMED;
     for (const v of Speakers.saved()) {
-      const sim = cosine(p, v.print);
+      const sim = Math.max(...v.prints.map((x) => cosine(p, x.print)));
       if (sim >= bestSim && !this.clusters.some((o) => o !== c && o.name === v.name)) { best = v.name; bestSim = sim; }
     }
     if (best !== (c.auto ? c.name : null)) { c.name = best; c.auto = !!best; this.version++; }

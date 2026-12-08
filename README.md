@@ -177,8 +177,9 @@ strip of waveform above each row and the speakers marked; they differ in what se
   the next word's start, is stretched under it; a word widens if its audio would be squeezed past 90 px/s, and
   pauses over 0.6 s are squeezed and marked //.
 - **Timeline** (time pace): a fixed scale, the audio wrapped into rows of equal duration, each word at its start
-  time on a second or third line where words collide, or squeezed onto one line. Speakers get a lane above each
-  row. Rows without words fold into one line.
+  time on a second or third line where words collide. Speakers get a lane above each row. Rows without words fold
+  into one line. With One line, the time axis is elastic instead: words sit at their real times where there's
+  room, and where they crowd, time stretches locally so no word is squeezed below 75% of its width.
 
 Every row keeps a map from x to time, so the waveform, hover, the playhead and seeking work the same in both.
 Words are positioned elements that glide when a revision moves them: in live mode tentative words are faint and
@@ -193,6 +194,10 @@ CC BY 4.0, 26.5 MB, downloaded on first use to `app/models/wespeaker/`) and join
 of the Kaldi filterbank WeSpeaker was trained on; it matches torchaudio to 2e-4 and gives the same embedding
 (cosine 1.000). Naming a speaker (click their label) saves their average voice print in localStorage; later
 recordings name a speaker whose print is within 0.5 of a saved one. Saved voices are listed under Voices, with Forget.
+A name keeps up to five prints: naming someone again merges into their closest print if it sounds the same
+(cosine >= 0.7), and otherwise adds one, so a voice heard through a different microphone, room or mood is matched by
+whichever print is closest instead of by an average that matches none of them well. The name box suggests known
+names; giving a speaker the name of another speaker in the same recording merges the two.
 
 In live mode a sentence is labelled once it is committed (after a 1 s pause, or 20 s), which can leave the labels
 well behind the words. So the transcript also guesses early: each finished phrase of the sentence still being spoken

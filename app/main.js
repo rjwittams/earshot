@@ -87,6 +87,10 @@ function nameChip(b, id) {
   inp.value = speakers.named(id) ? speakers.nameOf(id) : "";
   inp.placeholder = speakers.nameOf(id);
   inp.setAttribute("aria-label", `Name for ${speakers.nameOf(id)}`);
+  // suggest the names already known: picking one says this is that person (merged, if they're in this recording)
+  const known = new Set([...Speakers.saved().map((v) => v.name), ...speakers.clusters.map((c, i) => (i !== id && c.merged == null ? c.name : null))].filter(Boolean));
+  $("voiceNames").replaceChildren(...[...known].map((n) => new Option(n)));
+  inp.setAttribute("list", "voiceNames");
   b.onclick = null;
   b.textContent = "";
   b.append(inp);
@@ -95,12 +99,20 @@ function nameChip(b, id) {
   const finish = (save) => {
     if (done) return;
     done = true;
-    if (save && inp.value.trim()) speakers.rename(id, inp.value);
+    if (save && inp.value.trim()) {
+      const to = speakers.rename(id, inp.value);
+      if (to !== id) relabel(id, to);
+    }
     tview.refresh();
     voicesReadout();
   };
   inp.onkeydown = (e) => { if (e.key === "Enter") finish(true); else if (e.key === "Escape") finish(false); };
   inp.onblur = () => finish(true);
+}
+/** Words said by speaker `from` are now `to` (two speakers named as one person). */
+function relabel(from, to) {
+  const arrays = [segments, shown.done, shown.finals, shown.partial ? [shown.partial] : null, shown.pending, live?.finals];
+  for (const arr of arrays) for (const s of arr || []) for (const w of s?.words || []) if (w.speaker === from) w.speaker = to;
 }
 function voicesReadout() {
   const saved = Speakers.saved();
@@ -111,13 +123,14 @@ function voicesReadout() {
   for (const v of saved) {
     const dt = document.createElement("dt"), dd = document.createElement("dd"), b = document.createElement("button");
     dt.textContent = v.name;
+    if (v.prints.length > 1) dt.title = `${v.prints.length} voice prints, from recordings that sounded different`;
+    if (v.prints.length > 1) { const n = document.createElement("small"); n.textContent = ` ${v.prints.length} prints`; dt.append(n); }
     b.className = "btn"; b.textContent = "Forget";
     b.onclick = () => { Speakers.forget(v.name); voicesReadout(); };
     dd.append(b);
     dlEl.append(dt, dd);
   }
 }
-/** Label segments' words with speakers (queued, one batch at a time), then redraw. */
 // Early guesses for the sentence still being spoken, on a budget. A voice print costs ~15-45 ms on a laptop GPU,
 // against hundreds for re-reading a long sentence, so the budget is the guesses' own share: at most GUESS_SHARE of
 // the last 10 s, never while a committed sentence waits for the model (live mode is falling behind), and not when
@@ -142,6 +155,7 @@ function guessSpeakers(session, pending) {
     .catch((e) => console.error(e))
     .finally(() => { guessing = false; });
 }
+/** Label segments' words with speakers (queued, one batch at a time), then redraw. */
 function labelSpeakers(segs, audioOf) {
   if (!speakers) return labelling;
   labelling = labelling.then(() => speakers?.label(segs, audioOf)).then(() => tview.refresh()).catch((e) => console.error(e));
@@ -663,7 +677,7 @@ $("srt").onclick = () => save(`${audioName}.srt`,
   cues().map((c, i) => `${i + 1}\n${srtTime(c.start)} --> ${srtTime(c.end)}\n${c.text}\n`).join("\n"), "application/x-subrip");
 $("json").onclick = () => save(`${audioName}.json`,
   JSON.stringify({ text: plain(), segments: segments.map(({ start, end, text, words }) => ({ start, end, text, words })),
-    ...(speakers ? { speakers: Object.fromEntries(speakers.clusters.map((_, i) => [i, speakers.nameOf(i)])) } : {}) }, null, 2), "application/json");
+    ...(speakers ? { speakers: Object.fromEntries(speakers.clusters.flatMap((c, i) => (c.merged == null ? [[i, speakers.nameOf(i)]] : []))) } : {}) }, null, 2), "application/json");
 
 // ---- readout ----------------------------------------------------------------------------------------------
 const STAGES = [["features", "Sound features", "var(--graphite)"], ["encoder", "Encoder", "var(--tape)"],
