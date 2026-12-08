@@ -16,8 +16,8 @@ The choice lives in the URL, so it can be linked: `?model=q4-b64` (smallest, slo
 `?model=q4-traced` (the original traced decoder), `?model=large-q4`, `?decoder=webgpu` (ONNX Runtime's decoder
 instead of the hand-written one), `?decoder=wasm`, `?device=wasm` (CPU only), `?encoder=fp32`.
 
-The page is split into `app/index.html` (layout and styles), `app/main.js` (UI), `app/tape.js` (the audio strip:
-the last 20 s scrolling past in live mode, the whole clip with word marks and a seekable playhead for files),
+The page is split into `app/index.html` (layout and styles), `app/main.js` (UI), `app/overview.js` (the strip above the transcript:
+the whole recording coloured by speaker, the part of the transcript in view boxed; click or drag to jump there),
 `app/transcript.js` (the transcript view, below) with `app/words.js`, `app/loudness.js` (the level data it draws),
 `app/speaker.js` + `app/fbank.js` + `app/speakers.js` (the Speakers option; see below) and `app/meters.js` (the readout's measurements: GPU buffers
 allocated through WebGPU, JS + WebAssembly memory via `measureUserAgentSpecificMemory` where the page is

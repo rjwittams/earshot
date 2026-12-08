@@ -4,7 +4,7 @@ import { Transcriber, LANGUAGES, storedModels, deleteStoredModel } from "./asr.j
 import { SAMPLE_RATE } from "./features.js";
 import { LiveSession, wavBlob } from "./live.js";
 import { runBenchmark, formatResults, deviceInfo } from "./benchmark.js";
-import { Tape } from "./tape.js";
+import { Overview } from "./overview.js";
 import { TranscriptView } from "./transcript.js";
 import { Loudness } from "./loudness.js";
 import { VoiceModel } from "./speaker.js";
@@ -26,20 +26,22 @@ window.app = { get asr() { return asr; }, get segments() { return segments; }, g
 const mb = (b) => (b >= 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${Math.round(b / 1e6)} MB`);
 const ms = (x) => `${Math.round(x)} ms`;
 
-// ---- tape + player ----------------------------------------------------------------------------------------
-const tape = new Tape($("tape"), { onSeek: (t) => seek(t) });
+// ---- overview + player ------------------------------------------------------------------------------------
+const loudness = new Loudness();
+// a click or drag on the overview brings that part of the transcript into view, and moves playback there
+const overview = new Overview($("tape"), { loudness, onSeek: (t, { dragging } = {}) => { scrollToTime(t, dragging); seek(t); } });
 const player = $("player");
+let doneTo = Infinity; // run ahead: transcribed up to here (s)
 function seek(t) {
-  if (!player.src) return;
+  if (!player.src || live) return;
   player.currentTime = t;
-  tape.setPlayhead(t);
+  overview.setPlayhead(t);
   highlight();
 }
 $("play").onclick = () => (player.paused ? player.play() : player.pause());
 player.addEventListener("play", () => { $("play").textContent = "Pause"; requestAnimationFrame(follow); });
 player.addEventListener("pause", () => ($("play").textContent = "Play"));
 player.addEventListener("ended", () => ($("play").textContent = "Play"));
-const loudness = new Loudness();
 const playFrom = (t) => { seek(t); player.play(); };
 const tview = new TranscriptView($("tview"), { onSeek: playFrom, loudness });
 // Two presets of one view: Script (words flow like text) and Timeline (words placed by time). The waveform is an
@@ -178,10 +180,22 @@ async function setSpeakers(on) {
 }
 
 function follow() {
-  tape.setPlayhead(player.currentTime);
+  overview.setPlayhead(player.currentTime);
   highlight();
+  // keep the words being played in sight
+  const y = tview.heightAt(player.currentTime);
+  if (y < tbody.scrollTop || y > tbody.scrollTop + tbody.clientHeight - 60) tbody.scrollTo({ top: y - tbody.clientHeight / 3, behavior: "smooth" });
   if (!player.paused) requestAnimationFrame(follow);
 }
+function scrollToTime(t, instant) {
+  pinned = live && t > loudness.duration - 2;
+  tbody.scrollTo({ top: tview.heightAt(t) - tbody.clientHeight / 3, behavior: instant ? "instant" : "smooth" });
+}
+function syncOverview() {
+  overview.setTranscript(tview.spans(), doneTo);
+  overview.setView($("tview").hidden ? null : tview.timeRange(tbody.scrollTop, tbody.scrollTop + tbody.clientHeight));
+}
+tview.onLayout = syncOverview;
 const showTape = (on) => ($("tapeHint").hidden = on);
 
 // ---- model loading ----------------------------------------------------------------------------------------
@@ -340,9 +354,8 @@ async function startMedia() {
   audio = got.audio;
   if (player.src) URL.revokeObjectURL(player.src);
   player.src = URL.createObjectURL(got.blob);
-  tape.clip(audio, SAMPLE_RATE);
-  tape.setSegments([], 0);
   loudness.fromAudio(audio, SAMPLE_RATE);
+  overview.start();
   demoMeta = got.meta;
   tview.clear();
   showTape(true);
@@ -415,6 +428,7 @@ const keepLatest = () => { if (pinned && (live || busy)) tbody.scrollTop = tbody
 tbody.addEventListener("scroll", () => {
   pinned = tbody.scrollHeight - tbody.scrollTop - tbody.clientHeight < 48;
   $("latest").hidden = pinned || !(live || busy);
+  syncOverview();
 });
 $("latest").onclick = () => { pinned = true; $("latest").hidden = true; tbody.scrollTop = tbody.scrollHeight; };
 const grow = new ResizeObserver(keepLatest);
@@ -425,7 +439,7 @@ async function run() {
   const dur = audio.length / SAMPLE_RATE;
   const start = performance.now();
   credit(demoMeta);
-  tape.setSegments([], 0);
+  doneTo = 0;
   try {
     const result = await asr.transcribe(audio, {
       language: $("lang").value || null,
@@ -433,7 +447,7 @@ async function run() {
       onToken: (done, partial) => render(done, partial),
       onSegment: (_, done) => {
         render(done);
-        tape.setSegments(done, done.at(-1).end);
+        doneTo = done.at(-1).end;
         $("status").textContent = `Transcribing… ${Math.min(100, (100 * done.at(-1).end) / dur).toFixed(0)}%`;
       },
     });
@@ -445,7 +459,8 @@ async function run() {
       $("status").textContent = "Telling the voices apart…";
       await labelSpeakers(segments, audioOfClip(audio));
     }
-    tape.setSegments(segments);
+    doneTo = Infinity;
+    syncOverview();
     const secs = (performance.now() - start) / 1000;
     const sum = (k) => segments.reduce((a, s) => a + (s.timing[k] || 0), 0);
     lastRun = { audioS: dur, totalS: secs, features: sum("features"), encoder: sum("encoder"), decoder: sum("decoder"), align: sum("align"), tokens: sum("tokens") };
@@ -517,9 +532,8 @@ async function toggleLive(demoClip, { tab = false, meta = null } = {}) {
     audio = rec;
     if (!session.media) audioName = "recording";
     player.src = URL.createObjectURL(wavBlob(rec));
-    tape.clip(rec, SAMPLE_RATE);
-    tape.setSegments(segments);
     loudness.fromAudio(rec, SAMPLE_RATE);
+    overview.start();
     if (speakers) await labelSpeakers(segments, audioOfClip(rec));
     tview.live(false);
     tview.clear();
@@ -544,13 +558,12 @@ async function toggleLive(demoClip, { tab = false, meta = null } = {}) {
   const session = new LiveSession(asr, {
     language: $("lang").value || null,
     mode: $("mode").value,
-    onFrame: (t, rms) => { tape.frame(t, rms); loudness.frame(t, rms); },
+    onFrame: (t, rms) => loudness.frame(t, rms),
     onUpdate: ({ finals, tentative, pending, latencyMs, error }) => {
       speakers?.annotate(pending || []);
       renderLive(finals, tentative, session, pending);
       if (speakers && finals.some((f) => !f.speakersDone)) labelSpeakers(finals, (a, b) => session.audioRange(a, b));
       else guessSpeakers(session, pending);
-      if (tentative) tape.tick();
       if (live === session && latencyMs) lastLive = { latencyMs };
       if (error) $("status").innerHTML = `<span class="err">${error.message}</span>`;
     },
@@ -563,11 +576,12 @@ async function toggleLive(demoClip, { tab = false, meta = null } = {}) {
     : live.start({ tab, onEnded: ended }); // creates the AudioContext synchronously inside the click (iOS)
   live.tab = tab;
   demoMeta = meta;
-  tape.live(session);
   showTape(true);
   lastLive = null;
   $("stats").textContent = "";
   loudness.startLive();
+  doneTo = Infinity;
+  overview.start({ live: true });
   speakers?.reset();
   if (speakers && meta?.voices) speakers.seed(meta.voices);
   tview.clear(); tview.live(true);
@@ -586,7 +600,7 @@ async function toggleLive(demoClip, { tab = false, meta = null } = {}) {
     await starting;
   } catch (e) {
     live = null; busy = false;
-    tape.clear(); showTape(false); tview.live(false);
+    overview.clear(); showTape(false); tview.live(false);
     fail(tab
       ? (e.name === "NotAllowedError" ? "Sharing was cancelled." : `The sound could not be shared (${e.message}).`)
       : `The microphone is unavailable (${e.message}). Allow microphone access for this page, or choose Media to try an example.`);

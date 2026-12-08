@@ -91,7 +91,7 @@
   select { background: var(--card); border: 1px solid var(--rule); border-radius: 8px; padding: 6px 8px; }
 
   .tape { position: relative; margin-top: 12px; background: var(--card); border: 1px solid var(--rule); border-radius: var(--radius); }
-  #tape { display: block; width: 100%; height: 118px; font-family: var(--font); }
+  #tape { display: block; width: 100%; height: 64px; font-family: var(--font); touch-action: none; }
   #tape[tabindex="0"] { cursor: pointer; }
   .tape .hint { position: absolute; inset: 0; display: grid; place-items: center; margin: 0; padding: 0 16px; text-align: center;
     color: var(--graphite); pointer-events: none; }
@@ -219,7 +219,6 @@
     .tview { --tv-fs: 18px; }
     .engine { margin-left: 0; text-align: left; }
     .top h1 { font-size: 25px; }
-    #tape { height: 100px; }
   }
   @media (max-width: 520px) {
     .wrap { padding: 0 16px; }
@@ -277,7 +276,7 @@
     </div>
     <p class="source-note" id="sourceNote"></p>
     <div class="tape">
-      <canvas id="tape" aria-label="Audio timeline" tabindex="-1"></canvas>
+      <canvas id="tape" aria-label="The whole recording: click or drag to jump there" tabindex="-1"></canvas>
       <p class="hint" id="tapeHint">Pick a source above and press Start, or drop an audio or video file anywhere on the page.</p>
     </div>
     <div class="transport">

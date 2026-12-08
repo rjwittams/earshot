@@ -134,6 +134,7 @@ export class TranscriptView {
     this.place(list);
     this.decorate();
     this.paintAll();
+    this.onLayout?.();
   }
 
   /** Text pace: words flow into lines; a new paragraph at each speaker turn (or each sentence, without speakers). */
@@ -471,6 +472,25 @@ export class TranscriptView {
       g.fillStyle = C.signal;
       g.beginPath(); g.arc(Math.min(W - 4, xAt(xs[0], this.L.duration) + 4), mid, 3.5, 0, Math.PI * 2); g.fill();
     }
+  }
+
+  // ---- for the overview --------------------------------------------------------------------------------------
+  /** What the words cover, in time order: [start, until, speaker colour or null, tentative]. */
+  spans() {
+    const C = this.colors();
+    return (this.list || []).map((w) => [w.start, w.until, w.who != null ? C.spk[w.who % 6] : null, w.tent]);
+  }
+  /** The time range of the words between two heights of the view (e.g. the part scrolled into sight). */
+  timeRange(top, bottom) {
+    let a = Infinity, b = -Infinity;
+    for (const w of this.list || []) if (w.y + this.lineH > top && w.y < bottom) { a = Math.min(a, w.start); b = Math.max(b, w.until); }
+    return a <= b ? [a, b] : null;
+  }
+  /** The height in the view of the words at time t. */
+  heightAt(t) {
+    let y = 0;
+    for (const w of this.list || []) { if (w.start > t) break; y = w.y; }
+    return y;
   }
 
   setPlayhead(t) {
