@@ -11,7 +11,7 @@ export const LANGUAGES = ["ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", 
 const DECODER_START = 13764; // "▁"
 const EOS = 3;
 const MAX_LENGTH = 512;
-const LAYERS = 4, KV_HEADS = 4, HEAD_DIM = 128;
+const MAX_LAYERS = 32; // only for naming the cache outputs to keep on the GPU; real sizes come from cross_k
 const CHUNK_S = 35, OVERLAP_S = 5, ENERGY_WIN = 1600;
 const CACHE_NAME = "cohere-transcribe-web-v1";
 
@@ -19,15 +19,20 @@ const CACHE_NAME = "cohere-transcribe-web-v1";
 // then the Cache API. A "<name>.ok" marker holding the byte length is written after the data, so
 // an interrupted write is never mistaken for a complete file.
 // Stored copies are keyed by the file's hash from the model's manifest.json, so a republished model is fetched again.
-const storeName = (url, hash) => `${CACHE_NAME}_${hash.slice(0, 16)}_` + new URL(url, location.href).pathname.replace(/[^\w.-]+/g, "_");
+const storePath = (url) => new URL(url, location.href).pathname.replace(/[^\w.-]+/g, "_");
+const storeName = (url, hash) => `${CACHE_NAME}_${hash.slice(0, 16)}_` + storePath(url);
 
-/** Delete stored model files that the current manifests no longer reference. */
-async function pruneStore(keep) {
+/** Delete stored files of the model under `dirUrl` that its current manifest no longer references (old versions);
+ * other models' files are left alone, so switching between models doesn't re-download them. */
+async function pruneStore(keep, dirUrl) {
   const dir = await opfsDir();
   if (!dir) return;
+  const prefix = storePath(dirUrl);
   try {
     for await (const name of dir.keys()) {
-      if (name.startsWith(CACHE_NAME) && !keep.has(name.replace(/\.ok$/, ""))) await dir.removeEntry(name).catch(() => {});
+      const base = name.replace(/\.ok$/, "");
+      if (name.startsWith(CACHE_NAME) && base.slice(CACHE_NAME.length + 18).startsWith(prefix) && !keep.has(base))
+        await dir.removeEntry(name).catch(() => {});
     }
   } catch { /* keys() unsupported: leave it */ }
 }
@@ -146,6 +151,7 @@ export class Transcriber {
     // decoder: ONNX Runtime session, or the hand-written WebGPU runtime (?decoder=custom) with its own weight file
     // ("custom" is the default on WebGPU; ?decoder=webgpu picks ONNX Runtime's)
     const manifest = await (await fetch(`${base}models/${model}/manifest.json`, { cache: "no-store" })).json();
+    t.manifest = manifest;
     t.decoderDevice = decoderDevice || (t.device === "webgpu" && manifest.files["decoder.bin"] ? "custom" : t.device);
     if (t.decoderDevice === "custom" && (t.device !== "webgpu" || !manifest.files["decoder.bin"])) t.decoderDevice = t.device;
     const custom = t.decoderDevice === "custom";
@@ -164,7 +170,7 @@ export class Transcriber {
     const [enc, dec, aln] = [got[0], got[1], got.at(-1)];
     const decJson = custom ? JSON.parse(new TextDecoder().decode(got[2].buf)) : null;
     // keep every stored file of this model (e.g. the comparison decoder the benchmark loads); drop the rest
-    pruneStore(new Set(Object.entries(manifest.files).map(([f, m]) => storeName(`${base}models/${model}/${f}`, m.sha256))));
+    pruneStore(new Set(Object.entries(manifest.files).map(([f, m]) => storeName(`${base}models/${model}/${f}`, m.sha256))), `${base}models/${model}/`);
     try { (await caches.open(CACHE_NAME)).keys().then((ks) => ks.forEach((k) => !/\?v=/.test(k.url) && caches.open(CACHE_NAME).then((c) => c.delete(k)))); } catch { /* no Cache API */ }
     const encBuf = enc.buf, decBuf = dec.buf;
     const sources = [...new Set(got.map((x) => x.source))];
@@ -190,7 +196,7 @@ export class Transcriber {
       t.encoder = await ort.InferenceSession.create(f.buf, opts(t.device, encOuts));
     }
     // KV caches stay on the GPU; names cover both the traced and the fused (per-layer) decoder
-    const caches = ["present_k", "present_v", ...[...Array(LAYERS).keys()].flatMap((i) => [`present_k_${i}`, `present_v_${i}`])];
+    const caches = ["present_k", "present_v", ...[...Array(MAX_LAYERS).keys()].flatMap((i) => [`present_k_${i}`, `present_v_${i}`])];
     if (custom) {
       try {
         t.gpuDecoder = await GpuDecoder.create(await ort.env.webgpu.device, decJson, decBuf.buffer ?? decBuf, MAX_LENGTH);
@@ -260,6 +266,11 @@ export class Transcriber {
     }
     // fused decoder (build_decoder.py): per-layer caches, sequence lengths passed in
     const fused = this.decoder.inputNames.includes("past_k_0");
+    // cache sizes from the decoder's own input shapes: past_k_<i> [1, kv heads, past, head dim] (fused) or
+    // past_k [layers, kv heads, past, head dim] (traced); cross_k gives the layer count
+    const meta = (n) => this.decoder.inputMetadata?.find?.((m) => m.name === n)?.shape;
+    const LAYERS = crossK.dims[0];
+    const [, KV_HEADS = 4, , HEAD_DIM = 128] = meta(fused ? "past_k_0" : "past_k") || [];
     const empty = (shape) => new ort.Tensor("float32", new Float32Array(0), shape);
     let cache = fused
       ? Object.fromEntries([...Array(LAYERS).keys()].flatMap((i) => [[`past_k_${i}`, empty([1, KV_HEADS, 0, HEAD_DIM])], [`past_v_${i}`, empty([1, KV_HEADS, 0, HEAD_DIM])]]))

@@ -13,7 +13,7 @@ import onnxruntime as ort
 import soundfile as sf
 from transformers import AutoProcessor
 
-MODEL_DIR = "models/nano"
+from paths import MODEL_DIR
 EOS = 3
 
 

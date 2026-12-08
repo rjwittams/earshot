@@ -7,7 +7,7 @@ import numpy as np
 import soundfile as sf
 from transformers import AutoProcessor
 
-MODEL_DIR = "models/nano"
+from paths import MODEL_DIR
 OUT = "app/assets"
 TEST_CLIP = "en_us-1671__row_000110"
 

@@ -1,4 +1,4 @@
-"""Export fp32 encoder.onnx, decoder.onnx and align.onnx into onnx/fp32/."""
+"""Export fp32 encoder.onnx, decoder.onnx and align.onnx into onnx/fp32/ (onnx/fp32-<model> with ASR_MODEL set)."""
 
 import os
 
@@ -6,7 +6,7 @@ import torch
 
 from wrappers import AlignWrapper, DecoderWrapper, EncoderWrapper, load_model
 
-OUT = "onnx/fp32"
+from paths import FP32_DIR as OUT
 
 
 def main():

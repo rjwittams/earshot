@@ -8,7 +8,7 @@ import torch
 from torch import nn
 from transformers import AutoModelForSpeechSeq2Seq
 
-MODEL_DIR = "models/nano"
+from paths import MODEL_DIR
 
 
 def load_model():
@@ -51,7 +51,7 @@ def conformer_block(layer, x, pe):
 
 
 class EncoderWrapper(nn.Module):
-    """features [1, T, 128] -> cross_k, cross_v [L, H, S, D], h_ts, h_wb [1, S, 768].
+    """features [1, T, 128] -> cross_k, cross_v [L, H, S, D], h_ts, h_wb [1, S, E] (E = encoder width).
 
     h_ts / h_wb are the outputs of the encoder blocks the alignment heads read (before the final norm).
     """
@@ -94,7 +94,7 @@ class EncoderWrapper(nn.Module):
 class AlignWrapper(nn.Module):
     """Alignment heads, gathering only the CTC log-probs of the transcript's labels.
 
-    h_ts, h_wb [1, S, 768], features [1, T, 128], labels int64 [L]
+    h_ts, h_wb [1, S, E], features [1, T, 128], labels int64 [L]
     -> ctc [S, L + 1] (CTC logits of each label, then of the blank), boundary [T, 2] (log-sigmoid start/end)
 
     The CTC logits are not log-softmax normalised: every alignment path visits exactly one state per frame, so a
@@ -113,7 +113,7 @@ class AlignWrapper(nn.Module):
 
     def forward(self, h_ts, h_wb, features, labels):
         idx = torch.cat([labels, torch.tensor([self.blank], dtype=labels.dtype)])
-        w = self.ctc.weight[:, :, 0].index_select(0, idx)  # [L+1, 768] (Gather; quantizes to 4-bit)
+        w = self.ctc.weight[:, :, 0].index_select(0, idx)  # [L+1, E] (Gather; quantizes to 4-bit)
         b = self.ctc.bias.index_select(0, idx)
         ctc = h_ts[0] @ w.T + b  # [S, L+1]
         x = self.proj(h_wb, features)  # [1, C, T]

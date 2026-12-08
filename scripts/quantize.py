@@ -19,7 +19,7 @@ from onnxruntime.quantization.matmul_nbits_quantizer import (
     MatMulNBitsQuantizer,
 )
 
-SRC = "onnx/fp32"
+from paths import FP32_DIR as SRC
 OPS = ("MatMul", "Gather")
 AXES = (("MatMul", 0), ("Gather", 1))
 

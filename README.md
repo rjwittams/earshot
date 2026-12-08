@@ -37,6 +37,26 @@ node tests/align.test.mjs                                        # JS word times
 node tests/live.test.mjs                                         # live-mode VAD/commit logic
 ```
 
+### The larger model
+
+[Cohere Transcribe 2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) (2.15B) has the same architecture
+with a bigger encoder (1280 wide, 48 layers vs 768 and 24) and an 8-layer decoder; tokenizer and features are the
+same. The scripts take `ASR_MODEL=large` (`scripts/paths.py`); the fp32 export is ~8 GB with external weight files
+and needs ~11 GB of RAM. Open it with `?model=large-q4`.
+
+```bash
+uv run hf download CohereLabs/cohere-transcribe-2.0 --local-dir models/large
+export ASR_MODEL=large PYTHONPATH=scripts
+uv run python scripts/export_onnx.py                             # onnx/fp32-large
+uv run python scripts/build_decoder.py onnx/fp32-large/decoder_fused.onnx
+uv run python scripts/quantize.py onnx/large-q4 4 4 32/64 asym
+uv run python scripts/fix_gather.py onnx/large-q4/decoder.onnx
+uv run python scripts/fix_gather.py onnx/large-q4/align.onnx
+uv run python scripts/fuse_rmsnorm.py onnx/large-q4/encoder.onnx onnx/large-q4/encoder-fp16.onnx fp16
+uv run python scripts/export_webgpu.py onnx/large-q4
+uv run python scripts/manifest.py onnx/large-q4
+```
+
 For LAN testing (iPad etc.) `python3 scripts/serve.py 8443 app --lan` serves HTTPS with a self-signed
 certificate; WebGPU, the microphone and storage need a secure context.
 
@@ -88,6 +108,10 @@ Word/char error on the model card's 28 FLEURS test clips (14 languages), verbati
 | q4-b64 (asym, block 64) | 283 MB | 2.03% | 18.09% |
 | 4-bit symmetric, block 32 | ~300 MB | 3.44% | 18.73% |
 
+The larger model on the same clips: its published outputs score 17.03% against the human references (Nano's:
+17.76%), and large q4 scores 16.63% (1.27 GB download, 2.15% from its reference outputs). On this small set the
+bigger model is about one point better.
+
 The block-32 encoder is ~4x faster than block 64 on WebGPU (ONNX Runtime's MatMulNBits has a faster path for
 it), which is why the default mixes block sizes.
 
@@ -105,6 +129,9 @@ it), which is why the default mixes block sizes.
 | **default: + CTC over the transcript's labels only (timestamps 74 -> 18 ms)** | **~0.2 s** | **~1.5 ms/token** | **~0.31 s (~83x real time)** |
 
 Live mode updates take ~0.2 s median.
+
+The larger model (`?model=large-q4`) on the same Mac: encoder ~0.9 s, decoder 3.1 ms/token, ~1.2 s in total
+(~22x real time); it loads in ~20 s once stored. Live updates take 0.2-0.7 s as an utterance grows to 20 s.
 
 The Benchmark panel at the bottom of the page measures this on any device: it transcribes a bundled 25 s
 FLEURS clip (`app/assets/bench.wav`, CC BY 4.0) and can compare against ONNX Runtime's decoder. "Copy results"

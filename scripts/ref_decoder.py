@@ -13,7 +13,7 @@ import onnxruntime as ort
 import soundfile as sf
 from transformers import AutoProcessor
 
-MODEL_DIR = "models/nano"
+from paths import MODEL_DIR
 
 
 class Ref:
@@ -96,8 +96,10 @@ class Ref:
         return out, all_logits
 
 
-def ort_decode(sess, prompt, ck, cv, L=4):
-    cache = {f"past_{kv}_{i}": np.zeros((1, 4, 0, 128), np.float32) for i in range(L) for kv in "kv"}
+def ort_decode(sess, prompt, ck, cv):
+    L = ck.shape[0]
+    _, KVH, _, D = next(i.shape for i in sess.get_inputs() if i.name == "past_k_0")
+    cache = {f"past_{kv}_{i}": np.zeros((1, KVH, 0, D), np.float32) for i in range(L) for kv in "kv"}
     ids, past, out, all_logits = prompt, 0, [], []
     names = [o.name for o in sess.get_outputs()]
     while len(out) < 200:
