@@ -58,12 +58,28 @@ const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getEleme
 /** Whatever was thrown, read as an Error (its message and name), as the page always has. */
 const asError = (e: unknown) => e as Error;
 const params = new URLSearchParams(location.search);
+// A link can recreate a view (Copy link writes one): its settings override the remembered ones and are remembered.
+// source mic|tab|media, media (an example's id), pace live|ahead, view script|timeline, wave 0|1, line 0|1,
+// speakers 0|1, speed; and, read later: lang, style, run (transcribe the example on load), t (then play from), full.
+const LINKED: [param: string, key: string, ok: (v: string) => boolean][] = [
+  ["source", "source", (v) => ["mic", "tab", "media"].includes(v)],
+  ["media", "media", (v) => ["reading", "kennedy", "britt"].includes(v)],
+  ["pace", "pace", (v) => v === "live" || v === "ahead"],
+  ["view", "view", (v) => v === "script" || v === "timeline"],
+  ["wave", "wave", (v) => v === "0" || v === "1"],
+  ["line", "tlFit", (v) => v === "0" || v === "1"],
+  ["speakers", "speakers", (v) => v === "0" || v === "1"],
+  ["speed", "speed", (v) => ["0.75", "1", "1.25", "1.5", "2", "3"].includes(v)],
+];
+for (const [param, key, ok] of LINKED) { const v = params.get(param); if (v != null && ok(v)) localStorage.setItem(key, v); }
 const MODELS = [
   { id: "q4", name: "Nano", why: "Fast on phones and laptops alike." },
   { id: "large-q4", name: "Transcribe 2.0", why: "The full-size model: about four times slower, slightly more accurate." },
 ];
 const names = new Intl.DisplayNames(["en"], { type: "language" });
 for (const l of LANGUAGES) $("lang").append(new Option(names.of(l), l));
+if (LANGUAGES.includes(params.get("lang") || "")) $<HTMLSelectElement>("lang").value = params.get("lang")!;
+if (params.get("style") === "clean") $<HTMLSelectElement>("mode").value = "clean";
 
 let asr: Transcriber | null = null, audio: Float32Array | null = null, audioName = "audio", segments: Segment[] = [], busy = false,
   live: LiveSession | null = null, lastRun: RunStats | null = null, lastLive: { latencyMs: number } | null = null;
@@ -324,6 +340,7 @@ Transcriber.load({
   if (ortSize) $("benchOrtSize").textContent = `~${Math.round(ortSize / 1e6)} MB`;
   updateButtons();
   readout();
+  fromLink();
 }).catch((e) => {
   console.error(e);
   $("modelStatus").innerHTML = "";
@@ -479,7 +496,7 @@ async function startMedia() {
   demoMeta = got.meta;
   tview.clear();
   showTape(true);
-  run();
+  return run();
 }
 function fail(message: string, where = $("status")) {
   where.innerHTML = "";
@@ -558,6 +575,45 @@ $("full").onclick = async () => {
   else { setFull(false); if (document.fullscreenElement) document.exitFullscreen(); }
 };
 document.addEventListener("fullscreenchange", () => { if (!document.fullscreenElement) setFull(false); });
+if (params.get("full") === "1") setFull(true); // the window, not the screen: that needs a click
+
+// ---- links: Copy link writes the page's state as a URL that recreates it --------------------------------------
+/** The example being shown, if the media is one (a file or a recording can't go in a link). */
+const exampleShown = () => (source === "media" ? MEDIA.find((m) => m.id === mediaPicker.value && !m.kind) : undefined);
+function stateLink() {
+  const p = new URLSearchParams();
+  for (const k of ["model", "device", "decoder", "encoder", "models"]) { const v = params.get(k); if (v) p.set(k, v); } // the engine
+  p.set("source", source);
+  const ex = exampleShown();
+  if (source === "media") { if (ex) p.set("media", ex.id); p.set("pace", pace); }
+  p.set("view", preset);
+  if (preset === "script") p.set("wave", $<HTMLInputElement>("wave").checked ? "1" : "0");
+  else p.set("line", $<HTMLInputElement>("tlFit").checked ? "1" : "0");
+  p.set("speakers", $<HTMLInputElement>("spk").checked ? "1" : "0");
+  if ($<HTMLSelectElement>("lang").value) p.set("lang", $<HTMLSelectElement>("lang").value);
+  if ($<HTMLSelectElement>("mode").value === "clean") p.set("style", "clean");
+  if (rate !== 1) p.set("speed", String(rate));
+  if (ex && pace === "ahead" && segments.length) {
+    p.set("run", "1");
+    if (player.currentTime > 0) p.set("t", player.currentTime.toFixed(1));
+  }
+  if (transcriptBox().classList.contains("full")) p.set("full", "1");
+  return `${location.origin}${location.pathname}?${p}`;
+}
+$("link").onclick = async () => {
+  const url = stateLink(), file = source === "media" && !exampleShown();
+  history.replaceState(null, "", url); // the address bar shows it too
+  const copied = await navigator.clipboard.writeText(url).then(() => true, () => false);
+  $("link").textContent = copied ? (file ? "Copied, without your file" : "Link copied") : "Link is in the address bar";
+  setTimeout(() => ($("link").textContent = "Copy link"), 2000);
+};
+/** Once the model is ready: a link with run=1 transcribes its example (run ahead) and plays from t. */
+async function fromLink() {
+  if (params.get("run") !== "1" || !exampleShown() || pace !== "ahead" || busy || live) return;
+  await startMedia();
+  const t = Number(params.get("t"));
+  if (t > 0 && player.src) { seek(t); scrollToTime(t, true); }
+}
 addEventListener("keydown", (e) => { if (e.key === "Escape" && transcriptBox().classList.contains("full") && !document.fullscreenElement) setFull(false); });
 
 // ---- the transcript box: follows the newest words while they arrive, unless you scroll up -----------------
