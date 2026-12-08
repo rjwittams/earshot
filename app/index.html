@@ -162,6 +162,11 @@
      upper lines in front, so threads show only between words (:where keeps the hover/playing colours winning) */
   :where(.tview[data-pace="time"]) .tv-w { background: var(--card); }
   .tview[data-pace="time"] .tv-w { z-index: calc(3 - var(--lane, 0)); }
+  /* the next word is on another line: a small chevron after this one points to where it starts */
+  .tview[data-pace="time"] .tv-w.turn::after { content: ""; position: absolute; left: 100%; top: 55%; width: 5px; height: 5px;
+    margin: -3.5px 0 0 1px; border: solid var(--tape); border-width: 2px 2px 0 0; border-radius: 1px; opacity: .75;
+    transform: rotate(calc(var(--to, 0deg) + 45deg)); }
+  .tview[data-pace="time"] .tv-w.turn.tent::after { border-color: var(--graphite); }
   .tview.fit .tv-w::before { display: none; }
   .tview.fit .tv-w::after { content: ""; position: absolute; left: 2px; top: -3px; width: var(--sound, 0); border-top: 2px solid var(--c, var(--tape)); opacity: .5; }
   .tview.fit .tv-w.tent::after { border-color: var(--graphite); }

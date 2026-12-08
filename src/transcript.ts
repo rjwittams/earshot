@@ -79,6 +79,8 @@ interface PlacedWord {
   lane: number;
   /** the width of its audio (px) */
   sound: number;
+  /** time pace: the direction (degrees, 0 = right, clockwise) to the next word when that is on another line */
+  to?: number;
 }
 /** A stretch of a row: x0..x1 shows t0..t1 (t1 < t0 right to left); rest: a squeezed pause. */
 interface Piece { x0: number; x1: number; t0: number; t1: number; rest?: boolean }
@@ -476,6 +478,11 @@ export class TranscriptView {
         ends[lane] = x + width;
         Object.assign(w, { x, y: textY + lane * (lineH + LANE_GAP), lane, scale: 1, sound: 0 });
       }
+      // where the next word is on another line, the eye needs a pointer to it
+      ws.forEach((w, i) => {
+        const n = ws[i + 1];
+        if (n && n.lane !== w.lane) w.to = (Math.atan2(n.y - w.y, n.x - (w.x + this.width(w.label))) * 180) / Math.PI;
+      });
       rows.push({ r, t0, t1, dx: 0, top, y, textY, words: ws, ruler: true, pieces: [{ x0: 0, x1: W, t0, t1 }], h: y - top + this.stripH + 3 + Math.max(1, ends.length) * (lineH + LANE_GAP) });
       y += this.stripH + 3 + Math.max(1, ends.length) * (lineH + LANE_GAP) + ROW_GAP;
     }
@@ -565,6 +572,8 @@ export class TranscriptView {
       el.style.setProperty("--c", w.who != null ? `var(--spk${w.who % 6})` : "");
       el.style.transform = `translate(${w.x}px, ${w.y}px)${w.scale !== 1 ? ` scaleX(${w.scale})` : ""}`;
       el.style.setProperty("--sound", `${w.sound / w.scale}px`);
+      el.classList.toggle("turn", w.to != null);
+      if (w.to != null) el.style.setProperty("--to", `${w.to.toFixed(0)}deg`);
       el.onclick = w.tent ? null : () => this.onSeek?.(w.start);
       el.onmouseenter = () => { this.hover = [w.start, w.end]; this.paintAt(w.start); };
       el.onmouseleave = () => { this.hover = null; this.paintAt(w.start); };

@@ -216,7 +216,8 @@ strip of waveform above each row and the speakers marked; they differ in what se
   the next word's start, is stretched under it; a word widens if its audio would be squeezed past 90 px/s, and
   pauses over 0.6 s are squeezed and marked //.
 - **Timeline** (time pace): a fixed scale, the audio wrapped into rows of equal duration, each word at its start
-  time on a second or third line where words collide. Speakers get a lane above each row. Rows without words fold
+  time on a second or third line where words collide, with a small chevron after a word pointing to the next
+  one when that is on another line. Speakers get a lane above each row. Rows without words fold
   into one line. With One line, the time axis is elastic instead: words sit at their real times where there's
   room, and where they crowd, time stretches locally so no word is squeezed below 75% of its width.
 
