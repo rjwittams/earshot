@@ -10,36 +10,12 @@ const REST_S = 0.6; // pauses longer than this are drawn squeezed
 const STRIP_H = 22;
 
 export class Score {
-  constructor(el, { onSeek } = {}) {
-    Object.assign(this, { el, onSeek, env: [], step: 0.01, systems: new Map(), tail: null, playhead: null, active: null });
+  /** loudness: a Loudness (loudness.js), shared with the other views. */
+  constructor(el, { onSeek, loudness } = {}) {
+    Object.assign(this, { el, onSeek, L: loudness, systems: new Map(), tail: null, playhead: null, active: null });
     el.classList.add("score");
     document.fonts?.addEventListener("loadingdone", () => this.redrawAll());
     matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => this.redrawAll());
-  }
-
-  // ---- the audio --------------------------------------------------------------------------------------------
-  /** A whole clip: loudness in 10 ms frames. */
-  fromAudio(audio, rate) {
-    const n = Math.round(rate * 0.01), env = new Float32Array(Math.ceil(audio.length / n));
-    for (let i = 0; i < env.length; i++) {
-      let s = 0;
-      const a = i * n, b = Math.min(audio.length, a + n);
-      for (let j = a; j < b; j++) s += audio[j] * audio[j];
-      env[i] = Math.sqrt(s / Math.max(1, b - a));
-    }
-    this.env = env; this.step = 0.01; this.ref = loudRef(env);
-  }
-  /** Live: LiveSession's onFrame reports loudness every 30 ms. */
-  startLive() { this.env = []; this.step = 0.03; this.ref = 0; this.clear(); }
-  frame(t, rms) {
-    const i = Math.round(t / this.step);
-    this.env[i] = rms;
-    if (i % 100 === 0) this.ref = loudRef(this.env); // follow the speaker's level as it settles
-  }
-  amp(t) {
-    const f = t / this.step, i = Math.floor(f), a = this.env[i] || 0, b = this.env[i + 1] || 0;
-    // scaled to the recording's own loud speech, so quiet and loud recordings both fill the strip
-    return Math.min(1, Math.sqrt((a + (b - a) * (f - i)) / (this.ref || 0.05)) * 0.7);
   }
 
   // ---- the words --------------------------------------------------------------------------------------------
@@ -98,18 +74,7 @@ export class Score {
     }
     // Each cell is a word plus whatever follows it up to the next word (punctuation), and the audio from its
     // start to the next word's start.
-    let at = 0;
-    const found = words.map((w) => { const i = text.indexOf(w.text, at); if (i >= 0) at = i + w.text.length; return i; });
-    for (let k = 0; k < words.length; k++) {
-      const w = words[k];
-      if (found[k] < 0) continue;
-      let next = k + 1;
-      while (next < words.length && found[next] < 0) next++;
-      const from = k === found.findIndex((i) => i >= 0) ? 0 : found[k];
-      const label = text.slice(from, next < words.length ? found[next] : text.length).trim();
-      const until = next < words.length ? words[next].start : Math.max(w.end, s.end ?? w.end);
-      cells.push(this.cell(w, label, until, tentative));
-    }
+    for (const w of labelled(s)) cells.push(this.cell(w, w.label, w.until, tentative));
     el.append(...cells.map((c) => c.el));
     return { el, cells, drawn: false };
   }
@@ -172,7 +137,7 @@ export class Score {
     g.fillRect(0, mid - 0.5, w, 1); // the staff line
     const { tOf, xOf, sp } = this.xMap(cell);
     const top = [];
-    for (let x = 0; x <= w; x += 1) top.push(Math.max(0.6, this.amp(tOf(x)) * half));
+    for (let x = 0; x <= w; x += 1) top.push(Math.max(0.6, this.L.amp(tOf(x)) * half));
     const shape = () => {
       g.beginPath();
       g.moveTo(0, mid - top[0]);
@@ -218,14 +183,26 @@ export class Score {
   }
 }
 
-/** The level of loud speech: the 95th percentile of the non-silent frames. */
-function loudRef(env) {
-  const v = Array.from(env).filter((x) => x > 1e-4).sort((a, b) => a - b);
-  return v.length ? Math.max(1e-3, v[Math.floor(v.length * 0.95)]) : 0.05;
+/** A segment's timed words with their labels: the word plus any punctuation up to the next word (the first
+ * also takes any text before it), and `until`, the next word's start. Words not found in the text are dropped. */
+export function labelled(s) {
+  const text = (s.text || "").normalize("NFKC").trim(), words = s.words || [];
+  let at = 0;
+  const found = words.map((w) => { const i = text.indexOf(w.text, at); if (i >= 0) at = i + w.text.length; return i; });
+  const first = found.findIndex((i) => i >= 0), out = [];
+  for (let k = 0; k < words.length; k++) {
+    if (found[k] < 0) continue;
+    let next = k + 1;
+    while (next < words.length && found[next] < 0) next++;
+    const w = words[k];
+    out.push({ ...w, label: text.slice(k === first ? 0 : found[k], next < words.length ? found[next] : text.length).trim(),
+      until: next < words.length ? words[next].start : Math.max(w.end, s.end ?? w.end) });
+  }
+  return out;
 }
 
 /** Words for a sentence with no timings yet: they share its audio in proportion to their length. */
-function spread(s) {
+export function spread(s) {
   const words = (s.text || "").normalize("NFKC").trim().split(/\s+/).filter(Boolean);
   const total = words.reduce((a, w) => a + w.length + 1, 0), span = Math.max(0.1, s.end - s.start);
   let t = s.start;

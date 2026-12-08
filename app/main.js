@@ -7,6 +7,8 @@ import { runBenchmark, formatResults, deviceInfo } from "./benchmark.js";
 import { KineticTranscript } from "./kinetic.js";
 import { Tape } from "./tape.js";
 import { Score } from "./score.js";
+import { Timeline } from "./timeline.js";
+import { Loudness } from "./loudness.js";
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -36,9 +38,13 @@ $("play").onclick = () => (player.paused ? player.play() : player.pause());
 player.addEventListener("play", () => { $("play").textContent = "Pause"; requestAnimationFrame(follow); });
 player.addEventListener("pause", () => ($("play").textContent = "Play"));
 player.addEventListener("ended", () => ($("play").textContent = "Play"));
-const score = new Score($("score"), { onSeek: (t) => { seek(t); player.play(); } });
+const loudness = new Loudness();
+const playFrom = (t) => { seek(t); player.play(); };
+const score = new Score($("score"), { onSeek: playFrom, loudness });
+const timeline = new Timeline($("timeline"), { onSeek: playFrom, loudness });
+const views = { score, timeline };
 // Which transcript view is showing; the last thing rendered, so switching views can redraw it.
-let view = localStorage.getItem("view") === "score" ? "score" : "text", shown = { done: [] };
+let view = ["score", "timeline"].includes(localStorage.getItem("view")) ? localStorage.getItem("view") : "text", shown = { done: [] };
 for (const r of document.querySelectorAll("input[name=view]")) {
   r.checked = r.value === view;
   r.onchange = () => {
@@ -51,7 +57,8 @@ for (const r of document.querySelectorAll("input[name=view]")) {
 function showView() {
   const empty = $("out").querySelector(".empty");
   $("score").hidden = view !== "score" || !!empty;
-  $("out").hidden = view === "score" && !empty;
+  $("timeline").hidden = view !== "timeline" || !!empty;
+  $("out").hidden = view !== "text" && !empty;
 }
 showView();
 
@@ -151,7 +158,8 @@ async function setAudio(blob, name) {
     player.src = URL.createObjectURL(blob);
     tape.clip(audio, SAMPLE_RATE);
     tape.setSegments([], 0);
-    score.fromAudio(audio, SAMPLE_RATE);
+    loudness.fromAudio(audio, SAMPLE_RATE);
+    score.clear(); timeline.clear();
     showTape(true);
     $("status").textContent = `${name}, ${(audio.length / SAMPLE_RATE).toFixed(1)} s`;
   } catch (e) {
@@ -252,10 +260,10 @@ function segmentContent(s) {
 const kinetic = new KineticTranscript($("out"));
 function render(done, partial) {
   shown = { done, partial };
-  if (view === "score") {
+  if (views[view]) {
     $("out").textContent = "";
     showView();
-    score.update(done, partial);
+    views[view].update(done, partial);
     return;
   }
   kinetic.reset();
@@ -282,18 +290,18 @@ function render(done, partial) {
 let wordEls = [], lastWord = null;
 function highlight() {
   const t = player.currentTime;
-  if (view === "score") score.setPlayhead(t);
+  views[view]?.setPlayhead(t);
   const w = wordEls.find((el) => t >= +el.dataset.start && t < +el.dataset.end) || null;
   if (w !== lastWord) { lastWord?.classList.remove("now"); w?.classList.add("now"); lastWord = w; }
 }
 
 function renderLive(finals, tentative, session) {
   shown = { live: true, finals, tentative, session };
-  if (view === "score") {
+  if (views[view]) {
     $("out").textContent = "";
     if (!finals.length && !tentative) { $("out").innerHTML = '<p class="empty">Listening… start speaking.</p>'; showView(); return; }
     showView();
-    score.update(finals, tentative ? { text: tentative, ...pendingSpan(session, finals) } : null);
+    views[view].update(finals, tentative ? { text: tentative, ...pendingSpan(session, finals) } : null);
     return;
   }
   if (kinetic.update([...finals.map((s) => ({ text: s.text, final: true })), { text: tentative || "", final: false }])) return;
@@ -342,8 +350,9 @@ async function toggleLive(demoClip) {
     player.src = URL.createObjectURL(wavBlob(rec));
     tape.clip(rec, SAMPLE_RATE);
     tape.setSegments(segments);
-    score.fromAudio(rec, SAMPLE_RATE);
-    score.clear();
+    loudness.fromAudio(rec, SAMPLE_RATE);
+    timeline.live(false);
+    score.clear(); timeline.clear();
     render(segments);
     $("status").textContent = `Live session, ${(rec.length / SAMPLE_RATE).toFixed(1)} s. Play it back, or transcribe the whole recording again in one pass.`;
     busy = false;
@@ -357,7 +366,7 @@ async function toggleLive(demoClip) {
   const session = new LiveSession(asr, {
     language: $("lang").value || null,
     mode: $("mode").value,
-    onFrame: (t, rms) => { tape.frame(t, rms); score.frame(t, rms); },
+    onFrame: (t, rms) => { tape.frame(t, rms); loudness.frame(t, rms); },
     onUpdate: ({ finals, tentative, latencyMs, error }) => {
       renderLive(finals, tentative, session);
       if (tentative) tape.tick();
@@ -375,7 +384,8 @@ async function toggleLive(demoClip) {
   lastLive = null;
   $("stats").textContent = "";
   kinetic.reset();
-  score.startLive();
+  loudness.startLive();
+  score.clear(); timeline.clear(); timeline.live(true);
   shown = { done: [] };
   $("out").innerHTML = `<p class="empty">${demoClip ? "Playing the demo clip…" : "Listening… start speaking."}</p>`;
   showView();
@@ -390,7 +400,7 @@ async function toggleLive(demoClip) {
     await starting;
   } catch (e) {
     live = null; busy = false;
-    tape.clear(); showTape(false);
+    tape.clear(); showTape(false); timeline.live(false);
     $("status").innerHTML = "";
     const err = document.createElement("span");
     err.className = "err";
