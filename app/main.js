@@ -259,6 +259,7 @@ function updateButtons() {
   for (const id of ["copy", "srt", "json"]) $(id).disabled = !segments.length || busy;
   $("benchRun").disabled = !idle;
   $("lang").disabled = $("mode").disabled = !!live;
+  if (!live && !busy) $("latest").hidden = true;
 }
 
 // ---- sources ----------------------------------------------------------------------------------------------

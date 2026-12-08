@@ -7,8 +7,14 @@
 //    is stretched under it, and a word is widened if its audio would otherwise be too squeezed to read;
 //    pauses longer than REST_S are squeezed and marked //.
 //  - time pace ("Timeline"): a fixed number of pixels per second; the audio wraps into rows of equal duration
-//    and each word sits at its start time, on a second or third line where words would collide, or squeezed
-//    onto one line (fit). Rows with no words fold into one "no words" line. Speakers get a lane above the row.
+//    and each word sits at its start time, on a second or third line where words would collide. Rows with no
+//    words fold into one "no words" line. Speakers get a lane above the row.
+//  - elastic time ("Timeline", one line): words at their real times where there's room; where they crowd, the
+//    time axis stretches locally so no word is squeezed below MIN_SCALE of its width.
+//
+// Text pace and elastic time are the same flow layout (layoutFlow) with different settings: how many pixels a
+// second of audio gets at least, how far a word may be squeezed, which pauses are folded, and whether a new
+// speaker starts a paragraph or is marked on a lane.
 //
 // Every row keeps pieces mapping x to time, so the waveform, hover, the playhead and seeking work the same in
 // both. Words are positioned elements that glide to their new place when a revision moves them, which is what
@@ -18,6 +24,8 @@ import { labelled, spread, unspaced, rtl } from "./words.js";
 
 const REST_S = 0.6; // text pace: pauses longer than this are squeezed
 const TEXT_PPS = 90; // text pace with the waveform: the fewest pixels a second of a word's audio gets
+const ELASTIC_REST_S = 2; // elastic time: pauses longer than this are squeezed
+const MIN_SCALE = 0.75; // elastic time: the narrowest a word is squeezed before time stretches instead
 const RULER_H = 11, LANE_GAP = 1, ROW_GAP = 12, GAP_H = 22, MAX_LANES = 3, SPK_H = 24, HEAD_H = 28, PARA_GAP = 14;
 
 export class TranscriptView {
@@ -65,7 +73,9 @@ export class TranscriptView {
       if (!this.liveMode) return;
       const d = this.L.duration;
       if (d !== this.painted) { // the audio grew
-        if (this.opts.pace === "time" && Math.floor(d / this.rowDur) !== Math.floor(this.painted / this.rowDur)) this.layout();
+        if (this.flow) { // the audio after the last word runs on along the last line
+          if (this.wave && performance.now() - (this.laidOut || 0) > 250) this.layout();
+        } else if (Math.floor(d / this.rowDur) !== Math.floor(this.painted / this.rowDur)) this.layout();
         else this.paintAt(d);
         this.painted = d;
       }
@@ -128,8 +138,12 @@ export class TranscriptView {
     const text = [...this.segments, ...this.pending].map((s) => s.text).join(" ");
     this.noSpace = unspaced(text);
     this.rtl = rtl(text);
-    if (this.opts.pace === "time") this.layoutTime(list, W, spkOn);
-    else this.layoutText(list, W, spkOn);
+    const space = this.noSpace ? 0 : this.width(" ");
+    this.flow = this.opts.pace === "text" || this.opts.fit;
+    if (this.opts.pace === "text") this.layoutFlow(list, W, spkOn, { pps: this.wave ? TEXT_PPS : 0, minScale: 1, rest: REST_S, gap: space, paragraphs: true });
+    else if (this.opts.fit) this.layoutFlow(list, W, spkOn, { pps: Math.min(170, Math.max(80, W / 5)), minScale: MIN_SCALE, rest: ELASTIC_REST_S, gap: Math.max(space, 5) });
+    else this.layoutTime(list, W, spkOn);
+    this.laidOut = performance.now();
     this.sr.textContent = this.segments.map((s) => s.text).join(" ");
     this.place(list);
     this.decorate();
@@ -137,65 +151,74 @@ export class TranscriptView {
     this.onLayout?.();
   }
 
-  /** Text pace: words flow into lines; a new paragraph at each speaker turn (or each sentence, without speakers). */
-  layoutText(list, W, spkOn) {
-    const rows = [], heads = [], wave = this.wave, space = this.noSpace ? 0 : this.width(" ");
-    const lineH = this.lineH, stripH = wave ? this.stripH + 2 : 0;
+  /** Words flow into lines, each taking the wider of its text (squeezed at most to minScale) and its audio at
+   * pps pixels a second; pauses longer than rest are folded and marked //. Text pace: a new paragraph at each
+   * speaker turn (or each sentence, without speakers). Elastic time: one flow, speakers on a lane above lines. */
+  layoutFlow(list, W, spkOn, { pps, minScale, rest, gap, paragraphs = false }) {
+    const rows = [], heads = [], wave = this.wave, lane = !paragraphs && spkOn;
+    const lineH = this.lineH, stripH = wave ? this.stripH + 2 : 0, ruler = !paragraphs;
     let y = 0, row = null, paraSpk, prevSeg = null;
     const newRow = () => {
-      if (row) y += row.h + (wave ? 8 : 0);
-      row = { y, h: stripH + lineH, textY: y + stripH, pieces: [], words: [], x: 0 };
+      if (row) y += row.h + (wave ? (ruler ? ROW_GAP : 8) : 0);
+      const top = y, sy = y + (lane ? SPK_H : 0);
+      row = { top, y: sy, h: sy - top + stripH + lineH + (ruler ? 3 : 0), textY: sy + stripH + (ruler ? 3 : 0), pieces: [], words: [], x: 0, ruler };
       rows.push(row);
     };
     for (const w of list) {
-      // a new paragraph where the speaker changes; a sentence nobody is known to have said yet (labelling still
-      // running, or speakers off) starts its own, except one still being revised, which carries on the last
-      const sentence = w.first && w.seg !== prevSeg;
-      const turn = w.who != null ? w.who !== paraSpk : sentence && (!spkOn || !w.tent);
-      if (!row || turn) {
-        if (row) y += row.h + PARA_GAP;
-        row = null;
-        heads.push({ y, start: w.start, speaker: w.who, guess: !!w.guess, tent: w.tent && !w.guess });
-        y += HEAD_H;
-        newRow();
-        paraSpk = w.who;
-      }
-      prevSeg = w.seg;
+      if (paragraphs) {
+        // a new paragraph where the speaker changes; a sentence nobody is known to have said yet (labelling still
+        // running, or speakers off) starts its own, except one still being revised, which carries on the last
+        const sentence = w.first && w.seg !== prevSeg;
+        const turn = w.who != null ? w.who !== paraSpk : sentence && (!spkOn || !w.tent);
+        if (!row || turn) {
+          if (row) y += row.h + PARA_GAP;
+          row = null;
+          heads.push({ y, start: w.start, speaker: w.who, guess: !!w.guess, tent: w.tent && !w.guess });
+          y += HEAD_H;
+          newRow();
+          paraSpk = w.who;
+        }
+        prevSeg = w.seg;
+      } else if (!row) newRow();
       const tw = this.width(w.label), speech = Math.max(0.05, w.end - w.start), pause = Math.max(0, w.until - w.end);
-      const shown = speech + Math.min(pause, REST_S);
-      const cw = wave ? Math.max(tw + space, shown * TEXT_PPS) : tw + space;
-      if (row.x > 0 && row.x + tw > W) newRow();
-      const x = row.x;
-      const sp = (cw * speech) / shown;
+      const shown = speech + Math.min(pause, rest);
+      const slot = Math.max(tw * minScale + gap, shown * pps);
+      const scale = Math.min(1, (slot - gap) / tw);
+      if (row.x > 0 && row.x + tw * scale > W) newRow();
+      const x = row.x, sp = (slot * speech) / shown;
       row.pieces.push({ x0: x, x1: x + sp, t0: w.start, t1: w.end });
-      if (w.until > w.end) row.pieces.push({ x0: x + sp, x1: x + cw, t0: w.end, t1: w.until, rest: pause > REST_S });
-      Object.assign(w, { x, y: row.textY, scale: 1, lane: 0, sound: 0 });
+      if (w.until > w.end) row.pieces.push({ x0: x + sp, x1: x + slot, t0: w.end, t1: w.until, rest: pause > rest });
+      Object.assign(w, { x, y: row.textY, scale, lane: 0, sound: sp });
       row.words.push(w);
-      row.x = x + cw;
+      row.x = x + slot;
+    }
+    // live: the audio after the last word runs on along the last line, at the same scale
+    const lastEnd = list.at(-1)?.until ?? 0, d = this.L.duration;
+    if (wave && this.liveMode && row && d > lastEnd && pps) {
+      const x1 = Math.min(W, row.x + (d - lastEnd) * pps);
+      if (x1 > row.x + 1) row.pieces.push({ x0: row.x, x1, t0: lastEnd, t1: lastEnd + (x1 - row.x) / pps });
     }
     if (this.rtl) { // right to left: mirror each line
       for (const r of rows) {
         for (const p of r.pieces) [p.x0, p.x1] = [W - p.x1, W - p.x0], [p.t0, p.t1] = [p.t1, p.t0];
-        for (const w of r.words) w.x = W - w.x - this.width(w.label);
+        for (const w of r.words) w.x = W - w.x - this.width(w.label) * w.scale;
         r.pieces.reverse();
       }
     }
-    for (const r of rows) { r.t0 = r.words[0]?.start ?? 0; r.t1 = r.words.at(-1)?.until ?? r.t0; }
+    for (const r of rows) [r.t0, r.t1] = span(r);
     this.rows = rows;
     this.heads = heads;
-    this.lane = [];
+    this.gaps = [];
+    this.lane = lane ? turns(list) : [];
     this.el.style.height = `${row ? y + row.h : 0}px`;
   }
 
   /** Time pace: rows of equal duration; words at their start times, in lanes where they collide or squeezed. */
   layoutTime(list, W, spkOn) {
-    const fit = this.opts.fit;
-    // stacked: ~7 s a row on a laptop, ~5 s on a phone. squeezed: one line of words, so a larger scale
-    this.pps = fit ? Math.min(170, Math.max(80, W / 5)) : Math.min(120, Math.max(55, W / 7));
-    // squeezed rows keep a margin each side, so a word near the end of a row can run on rather than be crushed
-    this.G = fit ? Math.round(Math.min(64, Math.max(32, W * 0.06))) : 0;
-    const G = this.G, pps = this.pps, lineH = this.lineH;
-    this.rowDur = (W - 2 * G) / pps;
+    // ~7 s a row on a laptop, ~5 s on a phone
+    this.pps = Math.min(120, Math.max(55, W / 7));
+    const pps = this.pps, lineH = this.lineH;
+    this.rowDur = W / pps;
     const extent = Math.max(this.L.duration, list.at(-1)?.end || 0, 0.1);
     const nRows = Math.ceil(extent / this.rowDur);
     const byRow = Array.from({ length: nRows }, () => []);
@@ -216,15 +239,7 @@ export class TranscriptView {
       const textY = y + this.stripH + 3;
       for (const w of ws) {
         const width = this.width(w.label);
-        let x = Math.max(0, G + (w.start - t0) * pps);
-        if (fit) { // one line: squeeze a word into the time before the next one starts (or the margin ends)
-          const room = Math.min((w.until - w.start) * pps, W - x) - 5;
-          const scale = width > room ? Math.max(0.45, room / width) : 1;
-          if (x + width * scale > W) x = Math.max(0, W - width * scale);
-          ends[0] = x + width * scale;
-          Object.assign(w, { x, y: textY, lane: 0, scale, sound: (w.end - w.start) * pps });
-          continue;
-        }
+        let x = Math.max(0, (w.start - t0) * pps);
         if (x + width > W) x = Math.max(0, W - width);
         let lane = ends.findIndex((e) => e + 6 <= x);
         if (lane < 0 && ends.length < MAX_LANES) lane = ends.length;
@@ -235,23 +250,13 @@ export class TranscriptView {
         ends[lane] = x + width;
         Object.assign(w, { x, y: textY + lane * (lineH + LANE_GAP), lane, scale: 1, sound: 0 });
       }
-      // one piece across the row; the margins repeat the neighbouring rows' audio, faint
-      rows.push({ r, t0, t1, top, y, textY, words: ws, ruler: true,
-        pieces: [{ x0: 0, x1: W, t0: t0 - G / pps, t1: t1 + G / pps }], h: y - top + this.stripH + 3 + Math.max(1, ends.length) * (lineH + LANE_GAP) });
+      rows.push({ r, t0, t1, top, y, textY, words: ws, ruler: true, pieces: [{ x0: 0, x1: W, t0, t1 }], h: y - top + this.stripH + 3 + Math.max(1, ends.length) * (lineH + LANE_GAP) });
       y += this.stripH + 3 + Math.max(1, ends.length) * (lineH + LANE_GAP) + ROW_GAP;
     }
     this.rows = rows;
     this.gaps = gaps;
     this.heads = [];
-    // the speaker lane: turns of consecutive words by one speaker
-    const turns = [];
-    for (const w of list) {
-      if (w.who == null) continue;
-      const last = turns.at(-1);
-      if (last?.speaker === w.who) last.end = w.end;
-      else turns.push({ speaker: w.who, start: w.start, end: w.end, guess: w.guess });
-    }
-    this.lane = spkOn ? turns : [];
+    this.lane = spkOn ? turns(list) : [];
     this.el.style.height = `${y}px`;
   }
 
@@ -303,9 +308,8 @@ export class TranscriptView {
     for (const h of this.heads) items.push({ kind: "head", ...h });
     for (const g of this.gaps || []) if (this.opts.pace === "time") items.push({ kind: "gap", ...g });
     if (this.opts.pace === "time") {
-      const G = this.G, pps = this.pps;
       for (const row of this.rows) {
-        const xOf = (t) => G + (t - row.t0) * pps;
+        const xOf = (t) => xIn(row, t);
         let chipEnd = -Infinity;
         for (const tn of this.lane) {
           if (tn.end <= row.t0 || tn.start >= row.t1) continue;
@@ -460,9 +464,14 @@ export class TranscriptView {
     if (time) { // seconds along the top, the row's start time at its left
       g.fillStyle = C.muted;
       g.font = `10px ${getComputedStyle(this.el).fontFamily}`;
-      const label = clock(row.t0), lw = g.measureText(label).width + 6, p = xs[0];
+      const label = clock(row.t0), lw = g.measureText(label).width + 6;
       g.fillText(label, 0, 8);
-      for (let s = Math.ceil(row.t0); s < row.t1; s++) { const x = xAt(p, s); if (x > lw) g.fillRect(x, s % 5 ? 6 : 3, 1, s % 5 ? 3 : 6); }
+      for (let s = Math.ceil(row.t0); s < row.t1; s++) {
+        const p = xs.find((q) => s >= q.t0 && s <= q.t1 && !q.rest);
+        if (!p) continue;
+        const x = xAt(p, s);
+        if (x > lw) g.fillRect(x, s % 5 ? 6 : 3, 1, s % 5 ? 3 : 6);
+      }
     }
     if (inRow(ph)) {
       const p = xs.find((q) => ph >= Math.min(q.t0, q.t1) && ph <= Math.max(q.t0, q.t1));
@@ -470,7 +479,7 @@ export class TranscriptView {
     }
     if (live && time && core(this.L.duration)) {
       g.fillStyle = C.signal;
-      g.beginPath(); g.arc(Math.min(W - 4, xAt(xs[0], this.L.duration) + 4), mid, 3.5, 0, Math.PI * 2); g.fill();
+      g.beginPath(); g.arc(Math.min(W - 4, xIn(row, this.L.duration) + 4), mid, 3.5, 0, Math.PI * 2); g.fill();
     }
   }
 
@@ -503,6 +512,24 @@ export class TranscriptView {
 }
 
 const span = (row) => [Math.min(...row.pieces.map((p) => Math.min(p.t0, p.t1))), Math.max(...row.pieces.map((p) => Math.max(p.t0, p.t1)))];
+/** x of time t in a row: inside its pieces, or clamped to the row's ends. */
+function xIn(row, t) {
+  const ps = row.pieces;
+  const p = ps.find((q) => t >= Math.min(q.t0, q.t1) && t <= Math.max(q.t0, q.t1));
+  if (p) return xAt(p, t);
+  return t < span(row)[0] ? Math.min(...ps.map((q) => q.x0)) : Math.max(...ps.map((q) => q.x1));
+}
+/** The speaker lane: turns of consecutive words by one speaker. */
+function turns(list) {
+  const out = [];
+  for (const w of list) {
+    if (w.who == null) continue;
+    const last = out.at(-1);
+    if (last?.speaker === w.who) last.end = w.end;
+    else out.push({ speaker: w.who, start: w.start, end: w.end, guess: w.guess });
+  }
+  return out;
+}
 const xAt = (p, t) => p.x0 + ((t - p.t0) / (p.t1 - p.t0 || 1)) * (p.x1 - p.x0);
 function tAt(row, x) {
   const p = row.pieces.find((q) => x >= q.x0 && x < q.x1);
