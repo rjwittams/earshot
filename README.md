@@ -182,7 +182,8 @@ committed (with word timestamps) after 1 s of silence or force-split at a quiet 
 "Copy link" writes the page's state as a URL that recreates it (and shows it in the address bar): `source`
 (mic, tab, media), `media` (an example: reading, kennedy, britt), `pace` (live, ahead), `view` (script, timeline),
 `wave` and `line` (0/1), `speakers` (0/1), `lang`, `style=clean`, `speed`, `full=1`, and the engine parameters. With
-an example run ahead, `run=1` transcribes it as soon as the model is ready and `t` plays from that second, e.g.
+an example run ahead, `run=1` transcribes it as soon as the model is ready and `t` starts there: that stretch is
+transcribed first and the rest filled in around it (Copy link includes the playback position), e.g.
 `?source=media&media=britt&pace=ahead&view=timeline&line=1&speakers=1&run=1&t=120`. A link's settings are
 remembered like ones chosen on the page. Files and recordings stay on the device, so a link can't include them.
 

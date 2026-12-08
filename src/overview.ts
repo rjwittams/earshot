@@ -20,7 +20,8 @@ export class Overview {
   onSeek: OverviewOptions["onSeek"];
   g: CanvasRenderingContext2D;
   spans: CoverSpan[] = [];
-  doneTo = 0;
+  /** run ahead: the stretches transcribed so far (null: all of it) */
+  done: [number, number][] | null = [];
   playhead: number | null = null;
   view: [number, number] | null = null;
   liveMode = false;
@@ -61,14 +62,14 @@ export class Overview {
   span() { return this.liveMode ? Math.max(MIN_SPAN_S, this.L.duration) : this.L.duration; }
 
   clear() {
-    Object.assign(this, { spans: [], doneTo: 0, playhead: null, view: null, active: false });
+    Object.assign(this, { spans: [], done: [], playhead: null, view: null, active: false });
     this.live(false);
     this.c.tabIndex = -1;
     this.draw();
   }
   /** Something to show: a clip (whole, from the start) or a live session (growing). */
   start({ live = false }: { live?: boolean } = {}) {
-    Object.assign(this, { spans: [], doneTo: 0, playhead: null, view: null, active: true });
+    Object.assign(this, { spans: [], done: [], playhead: null, view: null, active: true });
     this.c.tabIndex = 0;
     this.live(live);
     this.draw();
@@ -85,8 +86,8 @@ export class Overview {
     requestAnimationFrame(loop);
   }
 
-  /** What has been transcribed: spans [start, end, colour or null, tentative]; doneTo: transcribed up to (s). */
-  setTranscript(spans: CoverSpan[], doneTo = Infinity) { this.spans = spans; this.doneTo = doneTo; this.draw(); }
+  /** What has been transcribed: spans [start, end, colour or null, tentative]; done: the stretches transcribed (null: all). */
+  setTranscript(spans: CoverSpan[], done: [number, number][] | null = null) { this.spans = spans; this.done = done; this.draw(); }
   setPlayhead(t: number | null) { this.playhead = t; this.draw(); }
   /** The part of the transcript in view: [t0, t1] or null. */
   setView(v: [number, number] | null) {
@@ -122,7 +123,7 @@ export class Overview {
       while (k < spans.length && spans[k][1] < t) k++;
       const sp = spans[k] && spans[k][0] <= t ? spans[k] : null;
       g.fillStyle = sp ? sp[2] || C.tape : C.muted;
-      g.globalAlpha = sp ? (sp[3] ? 0.45 : 0.9) : t > this.doneTo ? 0.18 : 0.35;
+      g.globalAlpha = sp ? (sp[3] ? 0.45 : 0.9) : this.done && !this.done.some(([a, b]) => t >= a && t < b) ? 0.18 : 0.35;
       if (this.playhead != null && t > this.playhead && sp) g.globalAlpha *= 0.55;
       const h = Math.max(0.5, a * half);
       g.fillRect(x, mid - h, 1, h * 2);

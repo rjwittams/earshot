@@ -96,7 +96,9 @@ export function trackRuns<K extends string>(obj: Record<K, AsyncFn>, method: K):
 
 let cpuPressure: string | null = null;
 try {
-  if ("PressureObserver" in globalThis) {
+  // inside a frame that doesn't allow it (e.g. the Hugging Face Space page) asking would only log a violation
+  const policy = (document as Document & { featurePolicy?: { allowsFeature(f: string): boolean } }).featurePolicy;
+  if ("PressureObserver" in globalThis && policy?.allowsFeature("compute-pressure") !== false) {
     const obs = new (globalThis as ExtraGlobals).PressureObserver!((recs) => (cpuPressure = recs.at(-1)!.state));
     obs.observe("cpu").catch(() => {});
   }

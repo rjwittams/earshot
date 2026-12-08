@@ -58,7 +58,12 @@ export interface TranscriberResult extends ChunkResult {
 export interface TimedSegment extends Segment { timing: ChunkTiming }
 
 export interface TranscribeAllOptions extends TranscribeOptions {
-  onSegment?: (seg: TimedSegment, segments: TimedSegment[]) => void;
+  /** a chunk is done; segments are in time order. A promise it returns is awaited before the chunk after next
+   * (e.g. labelling speakers, so it keeps up). */
+  onSegment?: (seg: TimedSegment, segments: TimedSegment[]) => void | Promise<unknown>;
+  /** where to go next, asked before each chunk (e.g. the playback position): the first chunk not yet done that
+   * ends after it, else the nearest one before it. Without it, chunks go in order. */
+  priority?: () => number;
   /** the segments so far and the chunk in progress */
   onToken?: (segments: TimedSegment[], partial: Segment) => void;
 }
@@ -465,19 +470,30 @@ export class Transcriber implements ChunkTranscriber {
   }
 
   /** Transcribe audio of any length. Returns segments with start/end seconds. */
-  async transcribe(audio: Float32Array, { language = null, mode = "verbatim", onSegment, onToken, timestamps = true }: TranscribeAllOptions = {}): Promise<TimedSegment[]> {
-    const segments: TimedSegment[] = [];
-    for (const chunk of splitAudio(audio)) {
+  async transcribe(audio: Float32Array, { language = null, mode = "verbatim", onSegment, onToken, priority, timestamps = true }: TranscribeAllOptions = {}): Promise<TimedSegment[]> {
+    const segments: TimedSegment[] = [], left = splitAudio(audio);
+    const endOf = (c: { start: number; audio: Float32Array }) => (c.start + c.audio.length) / SAMPLE_RATE;
+    let waitFor: void | Promise<unknown> = undefined;
+    while (left.length) {
+      const t = priority?.() ?? 0, after = left.findIndex((c) => endOf(c) > t);
+      const [chunk] = left.splice(after >= 0 ? after : left.length - 1, 1); // left stays in time order
       const start = chunk.start / SAMPLE_RATE;
       const end = start + chunk.audio.length / SAMPLE_RATE;
+      const [chars, secs] = segments.reduce(([c, d], x) => [c + x.text.length, d + x.end - x.start], [0, 0]);
+      const rate = secs > 5 && chars ? chars / secs : 14; // characters a second
       const r = await this.transcribeChunk(chunk.audio, {
-        language, mode, timestamps, onToken: (text) => onToken?.(segments, { start, end, text }),
+        // the partial text has no timings yet: give it the span it likely covers at the pace heard so far, so
+        // it doesn't spread over the whole chunk and then shrink back as tokens arrive
+        language, mode, timestamps, onToken: (text) => onToken?.(segments, { start, end: Math.min(end, start + text.length / rate), text }),
       });
       const seg: TimedSegment = { start, end, text: r.text, timing: r.timing };
       if (r.words) seg.words = r.words.map((w): Word => ({ ...w, start: w.start + start, end: w.end + start }));
-      segments.push(seg);
-      onSegment?.(seg, segments);
+      const at = segments.findIndex((x) => x.start > start);
+      segments.splice(at < 0 ? segments.length : at, 0, seg);
+      await waitFor; // the previous chunk's follow-up work (it ran alongside this chunk)
+      waitFor = onSegment?.(seg, segments);
     }
+    await waitFor;
     return segments;
   }
 }

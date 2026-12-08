@@ -94,8 +94,10 @@ const loudness = new Loudness();
 // a click or drag on the overview brings that part of the transcript into view, and moves playback there
 const overview = new Overview($<HTMLCanvasElement>("tape"), { loudness, onSeek: (t, { dragging } = {}) => { scrollToTime(t, dragging); seek(t); } });
 const player = $<HTMLAudioElement>("player");
-let doneTo = Infinity; // run ahead: transcribed up to here (s)
+let doneRanges: [number, number][] | null = null; // run ahead: the stretches transcribed so far (null: all)
+let wantFrom = 0; // run ahead goes on from here: where playback was last put
 function seek(t: number) {
+  wantFrom = t;
   if (!player.src || live) return;
   player.currentTime = t;
   overview.setPlayhead(t);
@@ -286,7 +288,7 @@ function scrollToTime(t: number, instant?: boolean) {
   tbody.scrollTo({ top: tview.scrollTarget(t, tbody.clientHeight), behavior: instant ? "instant" : "smooth" });
 }
 function syncOverview() {
-  overview.setTranscript(tview.spans(), doneTo);
+  overview.setTranscript(tview.spans(), doneRanges);
   overview.setView($("tview").hidden ? null : tview.timeRange(tbody.scrollTop, tbody.scrollTop + tbody.clientHeight));
 }
 tview.onLayout = syncOverview;
@@ -475,6 +477,7 @@ $("start").onclick = () => {
   if (live) return toggleLive();
   if (source === "mic") return toggleLive(); // starts the microphone synchronously inside the click (iOS)
   if (source === "tab") return toggleLive(null, { tab: true });
+  wantFrom = 0; // a new run starts at the beginning
   startMedia();
 };
 async function startMedia() {
@@ -530,6 +533,7 @@ function openFile(f: File) {
   if (live || busy) return;
   addMedia({ id: `file${++mediaCount}`, kind: "file", label: f.name, name: f.name, blob: f });
   setSource("media");
+  wantFrom = 0;
   if (asr) startMedia();
 }
 $("file").onchange = (e) => {
@@ -597,7 +601,7 @@ function stateLink() {
   if ($<HTMLSelectElement>("lang").value) p.set("lang", $<HTMLSelectElement>("lang").value);
   if ($<HTMLSelectElement>("mode").value === "clean") p.set("style", "clean");
   if (rate !== 1) p.set("speed", String(rate));
-  if (ex && pace === "ahead" && segments.length) {
+  if (ex && pace === "ahead" && audio) {
     p.set("run", "1");
     if (player.currentTime > 0) p.set("t", player.currentTime.toFixed(1));
   }
@@ -614,9 +618,10 @@ $("link").onclick = async () => {
 /** Once the model is ready: a link with run=1 transcribes its example (run ahead) and plays from t. */
 async function fromLink() {
   if (params.get("run") !== "1" || !exampleShown() || pace !== "ahead" || busy || live) return;
+  const t = Number(params.get("t")) || 0;
+  wantFrom = t; // transcribed from here first, earlier audio after
+  if (t > 0) player.addEventListener("loadedmetadata", () => seek(t), { once: true });
   await startMedia();
-  const t = Number(params.get("t"));
-  if (t > 0 && player.src) { seek(t); scrollToTime(t, true); }
 }
 addEventListener("keydown", (e) => { if (e.key === "Escape" && transcriptBox().classList.contains("full") && !document.fullscreenElement) setFull(false); });
 
@@ -626,7 +631,9 @@ const tbody = $("tbody");
 // while media plays, the words being played keep the view (follow); the newest words wait until it pauses
 const playing = () => !live && !player.paused;
 const keepLatest = () => { if (pinned && (live || busy) && !playing()) tbody.scrollTop = tbody.scrollHeight; };
+let readAt: [number, number] | null = null, setTop = -1; // what render() holds in place: [time, offset]
 tbody.addEventListener("scroll", () => {
+  if (Math.abs(tbody.scrollTop - Math.max(0, Math.min(setTop, tbody.scrollHeight - tbody.clientHeight))) > 1) readAt = null; // moved by you (or follow), not by render()
   pinned = tbody.scrollHeight - tbody.scrollTop - tbody.clientHeight < 48;
   $("latest").hidden = pinned || !(live || busy) || playing();
   syncOverview();
@@ -642,27 +649,36 @@ async function run() {
   const dur = clip.length / SAMPLE_RATE;
   const start = performance.now();
   credit(demoMeta);
-  doneTo = 0;
+  doneRanges = [];
+  // speakers are labelled as each chunk is transcribed (their voice prints take turns with the transcription on
+  // the GPU), so labels arrive with the words instead of after the whole clip
+  const spk = speakers;
+  if (spk) { spk.reset(); if (demoMeta?.voices) spk.seed(demoMeta.voices); }
   try {
     const result = await model.transcribe(clip, {
       language: $<HTMLSelectElement>("lang").value || null,
       mode: $<HTMLSelectElement>("mode").value,
       onToken: (done, partial) => render(done, partial),
-      onSegment: (_, done) => {
+      // the next chunk is the one being played (or where playback was put), then on from there; earlier audio is
+      // filled in after
+      priority: () => (player.src && !player.paused ? player.currentTime : wantFrom),
+      onSegment: (seg, done) => {
+        doneRanges?.push([seg.start, seg.end]);
         render(done);
-        doneTo = done.at(-1)!.end;
-        $("status").textContent = `Transcribing… ${Math.min(100, (100 * done.at(-1)!.end) / dur).toFixed(0)}%`;
+        const covered = doneRanges ? doneRanges.reduce((a, [x, y]) => a + y - x, 0) : dur;
+        $("status").textContent = `Transcribing… ${Math.min(100, (100 * covered) / dur).toFixed(0)}%`;
+        if (done.length === 1 && wantFrom > 0) scrollToTime(wantFrom, true);
+        if (spk && speakers === spk) return labelSpeakers(done, audioOfClip(clip));
       },
     });
     segments = result;
     render(segments);
-    if (speakers) {
-      speakers.reset();
-      if (demoMeta?.voices) speakers.seed(demoMeta.voices);
+    if (speakers) { // the last chunks' labels (or all of them, if speakers were turned on part way)
+      if (speakers !== spk) { speakers.reset(); if (demoMeta?.voices) speakers.seed(demoMeta.voices); for (const s of segments) s.speakersDone = false; }
       $("status").textContent = "Telling the voices apart…";
-      await labelSpeakers(segments, audioOfClip(audio!));
+      await labelSpeakers(segments, audioOfClip(clip));
     }
-    doneTo = Infinity;
+    doneRanges = null;
     syncOverview();
     const secs = (performance.now() - start) / 1000;
     const sum = (k: keyof ChunkTiming) => result.reduce((a, s) => a + (s.timing[k] || 0), 0);
@@ -690,7 +706,18 @@ const ts = (s: number, sep = ".") => {
 function render(done: Segment[], partial?: Segment) {
   shown = { done, partial };
   setEmpty(!done.length && !partial);
-  tview.update(done, partial ? [partial] : []);
+  // text arriving above what you're reading (backfill, speaker turns) mustn't push it away: the first word in
+  // sight stays where it was, until you scroll
+  if (pinned || playing()) readAt = null;
+  else if (!readAt) {
+    const t = tview.firstWord(tbody.scrollTop, tbody.scrollTop + tbody.clientHeight);
+    if (t != null) readAt = [t, tview.heightAt(t) - tbody.scrollTop];
+  }
+  tview.update(done, partial ? [partial] : [], readAt && !tview.pageH ? readAt[0] : undefined);
+  if (readAt) {
+    const [t, off] = readAt;
+    tbody.scrollTop = setTop = tview.pageH ? tview.scrollTarget(t, tbody.clientHeight) : tview.heightAt(t) - off;
+  }
 }
 function renderLive(finals: Segment[], tentative: string, session: LiveSession, pending: Segment[] | undefined) {
   shown = { live: true, finals, tentative, session, pending };
@@ -783,7 +810,7 @@ async function toggleLive(demoClip?: Float32Array | null, { tab = false, meta = 
   lastLive = null;
   $("stats").textContent = "";
   loudness.startLive();
-  doneTo = Infinity;
+  doneRanges = null;
   overview.start({ live: true });
   speakers?.reset();
   if (speakers && meta?.voices) speakers.seed(meta.voices);

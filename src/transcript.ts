@@ -243,11 +243,16 @@ export class TranscriptView {
 
   /** segments: [{start, end, text, words}]; pending: the same, still being revised (faint; one without words
    * gets them spread over its span). */
-  update(segments: Segment[], pending: Segment[] = []) {
+  /** keep: a time whose words the caller will hold in place by scrolling; words that only move with it
+   * don't glide. */
+  update(segments: Segment[], pending: Segment[] = [], keep?: number) {
     this.segments = segments;
     this.pending = pending.filter((p) => p?.text?.trim());
+    this.keep = keep ?? null;
     this.layout();
+    this.keep = null;
   }
+  keep: number | null = null;
 
   // ---- layout -----------------------------------------------------------------------------------------------
   font() {
@@ -271,14 +276,18 @@ export class TranscriptView {
 
     this.segments.forEach((s, i) => {
       const ws: Labelled[] = s.words?.length ? labelled(s) : spread(s).map((w) => ({ ...w, label: w.text, tent: true }));
-      ws.forEach((w, k) => list.push({ ...unplaced, key: `${i}:${k}:${w.label}`, label: w.label, start: w.start, end: w.end, seg: i, first: k === 0,
+      ws.forEach((w, k) => list.push({ ...unplaced, key: `${s.start.toFixed(2)}:${k}:${w.label}`, label: w.label, start: w.start, end: w.end, seg: i, first: k === 0,
         tent: !!w.tent, speaker: w.speaker }));
     });
     this.pending.forEach((p, i) => {
       const ws: Labelled[] = p.words?.length ? labelled(p) : spread(p).map((w) => ({ ...w, label: w.text }));
-      ws.forEach((w, k) => list.push({ ...unplaced, key: `p${i}:${k}:${w.label}`, label: w.label, start: w.start, end: w.end, seg: `p${i}`, first: k === 0,
+      ws.forEach((w, k) => list.push({ ...unplaced, key: `${p.start.toFixed(2)}:${k}:${w.label}`, label: w.label, start: w.start, end: w.end, seg: `p${i}`, first: k === 0,
         tent: true, speaker: w.speaker, guess: !!w.guess }));
     });
+    // keyed by segment start, not index, so a segment inserted earlier (backfill) moves no other words, and a
+    // pending segment's words keep their elements when it is committed
+    const seen = new Set<string>();
+    for (const w of list) { while (seen.has(w.key)) w.key += "'"; seen.add(w.key); }
     list.sort((a, b) => a.start - b.start);
     list.forEach((w, i) => (w.until = Math.max(w.end, list[i + 1]?.start ?? w.end + 0.3)));
     return list;
@@ -339,6 +348,7 @@ export class TranscriptView {
     this.laidBoxH = this.boxH();
     const cols = this.columns(fullW, font);
     const W = (this.W = cols ? cols.colW : fullW); // rows are laid out at column width
+    const before = this.keep != null ? this.heightAt(this.keep) : null;
     const list = (this.list = this.wordList());
     const spkOn = !!this.spk?.active();
     // speaker of each word as drawn: committed labels, and live guesses for words still being revised
@@ -357,7 +367,7 @@ export class TranscriptView {
     this.setColumns(cols);
     this.laidOut = performance.now();
     this.sr.textContent = this.segments.map((s) => s.text).join(" ");
-    this.place(list);
+    this.place(list, before != null ? this.heightAt(this.keep!) - before : 0);
     this.decorate();
     this.paintAll();
     this.onLayout?.();
@@ -521,14 +531,24 @@ export class TranscriptView {
 
   /** Move word elements to their places, reusing an element of the same text where the key changed (a
    * tentative word that has just been committed glides instead of popping). */
-  place(list: PlacedWord[]) {
+  place(list: PlacedWord[], shift = 0) {
     const old = this.words, next = new Map<string, WordEl>(), spare: WordEl[] = [];
+    if (shift) { // the caller scrolls by shift: move every word with it at once, so only real moves glide
+      for (const el of old.values()) {
+        const w = el._w!;
+        el.style.transition = "none";
+        el.style.transform = `translate(${w.x}px, ${w.y + shift}px)${w.scale !== 1 ? ` scaleX(${w.scale})` : ""}`;
+        w.y += shift;
+      }
+      void this.el.offsetHeight; // commit those before the transitions come back
+      for (const el of old.values()) el.style.transition = "";
+    }
     const keys = new Set(list.map((w) => w.key));
     for (const [k, el] of old) if (!keys.has(k)) spare.push(el);
     for (const w of list) {
       let el = old.get(w.key);
       if (!el) {
-        const i = spare.findIndex((e) => e._label === w.label);
+        const i = spare.findIndex((e) => e._label === w.label && Math.abs(e._w!.start - w.start) < 3); // a nearby one only
         if (i >= 0) [el] = spare.splice(i, 1);
       }
       if (!el) {
@@ -788,6 +808,12 @@ export class TranscriptView {
     let a = Infinity, b = -Infinity;
     for (const w of this.list || []) if (w.y + this.lineH > top && w.y < bottom) { a = Math.min(a, w.start); b = Math.max(b, w.until); }
     return a <= b ? [a, b] : null;
+  }
+  /** The earliest committed word whose line starts between two heights, or null. */
+  firstWord(top: number, bottom: number): number | null {
+    let t: number | null = null;
+    for (const w of this.list || []) if (!w.tent && w.y >= top && w.y < bottom && (t == null || w.start < t)) t = w.start;
+    return t;
   }
   /** The height in the view of the words at time t. */
   heightAt(t: number) {
