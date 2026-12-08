@@ -271,8 +271,9 @@ export class Transcriber implements ChunkTranscriber {
     type Bufs = Record<string, Uint8Array<ArrayBuffer>>;
     const withData = (f: string) => (manifest.files[`${f}.data`] ? [f, `${f}.data`] : [f]);
     const fetchFile = (f: string, onProg?: ProgressFn) => fetchCached(`${dir}${f}`, manifest.files[f].sha256, onProg);
-    const session = (f: string, bufs: Bufs, o: ort.InferenceSession.SessionOptions) => ort.InferenceSession.create(bufs[f],
-      bufs[`${f}.data`] ? { ...o, externalData: [{ path: `${f}.data`, data: bufs[`${f}.data`] }] } : o);
+    // sessions are created in the model queue: two WebGPU sessions being created at once fail (the voice model may be loading)
+    const session = (f: string, bufs: Bufs, o: ort.InferenceSession.SessionOptions) => exclusive(() => ort.InferenceSession.create(bufs[f],
+      bufs[`${f}.data`] ? { ...o, externalData: [{ path: `${f}.data`, data: bufs[`${f}.data`] }] } : o));
     const loadSession = async (f: string, o: ort.InferenceSession.SessionOptions, onProg?: ProgressFn) => {
       const bufs: Bufs = {};
       for (const x of withData(f)) bufs[x] = (await fetchFile(x, onProg)).buf;

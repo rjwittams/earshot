@@ -14,7 +14,10 @@ export class VoiceModel implements VoiceEmbedder {
   static async load(url = "models/wespeaker/voxceleb_resnet34_LM.onnx", { device = "webgpu" }: { device?: "webgpu" | "wasm" } = {}): Promise<VoiceModel> {
     const m = new VoiceModel();
     const providers = device === "webgpu" ? ["webgpu", "wasm"] : ["wasm"];
-    m.session = await ort.InferenceSession.create(url, { executionProviders: providers, logSeverityLevel: 3 });
+    // fetch first, then build the session in the model queue: ONNX Runtime's WebGPU backend fails if two sessions
+    // are created at once (the speech model may be loading too)
+    const bytes = new Uint8Array(await (await fetch(url)).arrayBuffer());
+    m.session = await exclusive(() => ort.InferenceSession.create(bytes, { executionProviders: providers, logSeverityLevel: 3 }));
     return m;
   }
   /** A unit-length voice print for 16 kHz audio (at least ~1 s for a useful one). */

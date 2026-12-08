@@ -158,6 +158,10 @@
   .tv-w.exit { opacity: 0; pointer-events: none; }
   .tview[data-pace="time"] .tv-w::before { content: ""; position: absolute; left: 2px; bottom: 100%;
     height: calc(var(--lane, 0) * (var(--tv-fs) * 1.4 + 1px) + 3px); border-left: 1px solid var(--rule); }
+  /* a lower line's word hangs from its start by a thread that passes the lines above: words on the card's colour,
+     upper lines in front, so threads show only between words (:where keeps the hover/playing colours winning) */
+  :where(.tview[data-pace="time"]) .tv-w { background: var(--card); }
+  .tview[data-pace="time"] .tv-w { z-index: calc(3 - var(--lane, 0)); }
   .tview.fit .tv-w::before { display: none; }
   .tview.fit .tv-w::after { content: ""; position: absolute; left: 2px; top: -3px; width: var(--sound, 0); border-top: 2px solid var(--c, var(--tape)); opacity: .5; }
   .tview.fit .tv-w.tent::after { border-color: var(--graphite); }
