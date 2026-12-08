@@ -9,6 +9,7 @@ import { Overview } from "./overview.ts";
 import { Picker } from "./picker.ts";
 import type { PickerGroup } from "./picker.ts";
 import { TranscriptView } from "./transcript.ts";
+import type { ColumnWidths } from "./transcript.ts";
 import { Loudness } from "./loudness.ts";
 import { VoiceModel } from "./speaker.ts";
 import { Speakers } from "./speakers.ts";
@@ -133,6 +134,9 @@ function applyView() {
 for (const r of document.querySelectorAll<HTMLInputElement>("input[name=view]")) r.onchange = () => { preset = r.value as Preset; localStorage.setItem("view", preset); applyView(); };
 $("wave").onchange = () => { localStorage.setItem("wave", $<HTMLInputElement>("wave").checked ? "1" : "0"); applyView(); };
 $("tlFit").onchange = () => { localStorage.setItem("tlFit", $<HTMLInputElement>("tlFit").checked ? "1" : "0"); applyView(); };
+// column widths chosen by dragging a divider, per preset
+try { const c = JSON.parse(localStorage.getItem("colEm") || "null") as ColumnWidths | null; if (c) tview.opts.colEm = { text: c.text ?? null, time: c.time ?? null }; } catch { /* a bad value: the defaults */ }
+tview.onColumns = (c) => localStorage.setItem("colEm", JSON.stringify(c));
 applyView();
 function rerender() {
   shown.live ? renderLive(shown.finals, shown.tentative, shown.session, shown.pending) : shown.done.length || shown.partial ? render(shown.done, shown.partial) : null;

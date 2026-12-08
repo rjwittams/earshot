@@ -44,13 +44,17 @@ export interface TranscriptViewOptions {
   onSeek?: (t: number) => void;
 }
 /** pace: "text" | "time"; wave: draw the waveform; fit: time pace, one squeezed line of words per row;
- * columns: set in columns where the box is wide enough and has a fixed height. */
+ * columns: set in columns where the box is wide enough and has a fixed height; colEm: for each pace, the column
+ * width chosen by dragging a divider, in ems of the transcript's type (null: the default, filling the width; 0: one
+ * column). */
 export interface ViewOptions {
   pace: "text" | "time";
   wave: boolean;
   fit: boolean;
   columns: boolean;
+  colEm: ColumnWidths;
 }
+export type ColumnWidths = Record<"text" | "time", number | null>;
 
 /** A word as laid out. */
 interface PlacedWord {
@@ -100,8 +104,10 @@ interface Gap { x: number; y: number; from: number; to: number }
 /** A turn on the speaker lane. */
 interface Turn { speaker: number; start: number; end: number; guess?: boolean }
 interface Cols { n: number; colW: number; H: number }
+/** Column dividers: c is the divider's index (1 = after the first column); edge: the handle at the right of one column. */
 type Deco = ({ kind: "head" } & Head) | ({ kind: "gap" } & Gap)
-  | { kind: "page"; x?: number; y: number; h: number } | { kind: "rule"; x: number; y: number; h: number }
+  | { kind: "page"; x?: number; y: number; h: number } | { kind: "rule"; x: number; y: number; h: number; c: number }
+  | { kind: "edge"; x: number; y: number; h: number }
   | { kind: "bar"; x: number; w: number; y: number; speaker: number; guess?: boolean }
   | { kind: "chip"; cont: boolean; x: number; y: number; speaker: number; guess?: boolean };
 /** Every field a decoration may have, for its signature. */
@@ -118,8 +124,8 @@ const ELASTIC_REST_S = 2; // elastic time: pauses longer than this are squeezed
 const MIN_SCALE = 0.75; // elastic time: the narrowest a word is squeezed before time stretches instead
 const RULER_H = 11, LANE_GAP = 1, ROW_GAP = 12, GAP_H = 22, MAX_LANES = 3, SPK_H = 24, HEAD_H = 28, PARA_GAP = 14;
 const COL_GAP = 48; // between columns
-const COL_EM = 28; // text pace: the narrowest column, in ems of the transcript's type
-const COL_TIME = 480; // time pace: the narrowest column, px
+const COL_EM = { text: 28, time: 32 }; // the narrowest column by default, in ems of the transcript's type (~480 px in time)
+const MIN_COL_EM = 12; // the narrowest a divider can make a column
 const ROOMY = "(min-width: 861px) and (min-height: 600px)"; // the page's fit-to-window layout: the box has a fixed height
 
 export class TranscriptView {
@@ -143,7 +149,11 @@ export class TranscriptView {
   /** live: the audio's duration when last painted */
   painted = 0;
   pageH = 0;
-  opts: ViewOptions = { pace: "text", wave: false, fit: false, columns: true };
+  opts: ViewOptions = { pace: "text", wave: false, fit: false, columns: true, colEm: { text: null, time: null } };
+  /** A divider was dragged (or a column button pressed): the new widths, to remember. */
+  onColumns?: (widths: ColumnWidths) => void;
+  /** One column, but a divider could split it: the right-hand handle is shown. */
+  canSplit = false;
   measure: CanvasRenderingContext2D;
   /** text widths at the current font */
   widths = new Map<string, number>();
@@ -278,11 +288,47 @@ export class TranscriptView {
   boxH() { return this.el.parentElement?.clientHeight || 0; }
   /** Columns for this width, or null: { n, colW, H } where H is a page's height. */
   columns(W: number, font: string): Cols | null {
-    const H = this.boxH();
+    const H = this.boxH(), fs = parseFloat(font), pace = this.opts.pace, chosen = this.opts.colEm[pace];
+    const fits = (em: number) => Math.floor((W + COL_GAP) / (em * fs + COL_GAP));
+    this.canSplit = false;
     if (!this.opts.columns || H < 240 || !(matchMedia(ROOMY).matches || this.el.closest(".full"))) return null;
-    const min = this.opts.pace === "time" ? COL_TIME : COL_EM * parseFloat(font);
-    const n = Math.floor((W + COL_GAP) / (min + COL_GAP));
-    return n < 2 ? null : { n, colW: Math.floor((W - (n - 1) * COL_GAP) / n), H };
+    const n = chosen === 0 ? 1 : fits(chosen ?? COL_EM[pace]);
+    if (n < 2) { this.canSplit = fits(MIN_COL_EM) >= 2; return null; }
+    // a dragged width is kept as it is (the room left over stays on the right); the default fills the width
+    return { n, colW: chosen ? Math.round(chosen * fs) : Math.floor((W - (n - 1) * COL_GAP) / n), H };
+  }
+
+  /** Drag divider c (or the edge handle, c = 1) to set the column width; columns are added or dropped as they fit. */
+  dragColumns(e: PointerEvent, c: number) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const pace = this.opts.pace, fs = parseFloat(this.fontNow || "18"), left = this.el.getBoundingClientRect().left;
+    let frame = 0;
+    document.documentElement.classList.add("col-resizing");
+    const move = (ev: PointerEvent) => {
+      const colW = (ev.clientX - left + COL_GAP / 2) / c - COL_GAP; // the divider sits half a gap after its column
+      this.opts.colEm = { ...this.opts.colEm, [pace]: Math.max(MIN_COL_EM, Math.round((colW / fs) * 4) / 4) };
+      if (!frame) frame = requestAnimationFrame(() => { frame = 0; this.relayoutStill(); });
+    };
+    const up = () => {
+      removeEventListener("pointermove", move);
+      document.documentElement.classList.remove("col-resizing");
+      this.onColumns?.(this.opts.colEm);
+    };
+    addEventListener("pointermove", move);
+    addEventListener("pointerup", up, { once: true });
+  }
+  /** One column (0) or the default columns (null) for this pace. */
+  setColumns1(em: 0 | null) {
+    this.opts.colEm = { ...this.opts.colEm, [this.opts.pace]: em };
+    this.relayoutStill();
+    this.onColumns?.(this.opts.colEm);
+  }
+  /** Lay out again with words jumping to their places, not gliding (resizes). */
+  relayoutStill() {
+    this.el.classList.add("still");
+    this.layout();
+    requestAnimationFrame(() => requestAnimationFrame(() => this.el.classList.remove("still")));
   }
 
   layout() {
@@ -524,9 +570,9 @@ export class TranscriptView {
       const { n, colW, H } = this.cols;
       for (let p = 0; p < this.pages; p++) {
         items.push({ kind: "page", y: p * H, h: H });
-        for (let c = 1; c < n; c++) items.push({ kind: "rule", x: c * (colW + COL_GAP) - COL_GAP / 2, y: p * H, h: H - 12 });
+        for (let c = 1; c < n; c++) items.push({ kind: "rule", x: c * (colW + COL_GAP) - COL_GAP / 2, y: p * H, h: H - 12, c });
       }
-    }
+    } else if (this.canSplit) items.push({ kind: "edge", x: (this.fullW ?? 0) + 1, y: 0, h: parseFloat(this.el.style.height) || 0 });
     if (this.opts.pace === "time") {
       for (const row of this.rows) {
         const xOf = (t: number) => xIn(row, t);
@@ -568,12 +614,32 @@ export class TranscriptView {
         e.textContent = `${clock(i.from)}–${clock(i.to)}, no words`;
         e.style.width = `${W}px`;
         e.style.transform = `translate(${i.x || 0}px, ${i.y}px)`;
-      } else if (i.kind === "page" || i.kind === "rule") {
+      } else if (i.kind === "page") {
         e = document.createElement("div");
-        e.className = `tv-deco tv-${i.kind}`;
+        e.className = "tv-deco tv-page";
         e.setAttribute("aria-hidden", "true");
         e.style.height = `${i.h}px`;
-        e.style.transform = `translate(${i.x || 0}px, ${i.y}px)`;
+        e.style.transform = `translateY(${i.y}px)`;
+      } else if (i.kind === "rule" || i.kind === "edge") {
+        // a divider to drag; the first on each page (and the edge of one column) also has a button
+        const c = i.kind === "rule" ? i.c : 1;
+        e = document.createElement("div");
+        e.className = `tv-deco tv-rule${i.kind === "edge" ? " edge" : ""}`;
+        e.title = "Drag to make the columns wider or narrower";
+        e.style.height = `${i.h}px`;
+        e.style.transform = `translate(${i.x}px, ${i.y}px)`;
+        e.onpointerdown = (ev) => this.dragColumns(ev, c);
+        if (c === 1) {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "tv-cols";
+          const one = i.kind === "rule";
+          b.textContent = one ? "↔" : "⫼";
+          b.title = b.ariaLabel = one ? "One column, the full width" : "Columns";
+          b.onpointerdown = (ev) => ev.stopPropagation();
+          b.onclick = () => this.setColumns1(one ? 0 : null);
+          e.append(b);
+        }
       } else if (i.kind === "bar") {
         e = document.createElement("div");
         e.className = "tv-deco tv-turn" + (i.guess ? " guess" : "");
