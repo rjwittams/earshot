@@ -26,6 +26,7 @@ uv run python scripts/quantize.py onnx/q4 4 4 32/64 asym         # 4-bit asym: e
 uv run python scripts/fix_gather.py onnx/q4/decoder.onnx         # portable embedding lookup
 uv run python scripts/fuse_rmsnorm.py onnx/q4/encoder.onnx onnx/q4/encoder-fp16.onnx fp16  # fp16 encoder
 uv run python scripts/export_webgpu.py onnx/q4                   # decoder.bin for the hand-written decoder
+uv run python scripts/externalize.py onnx/q4                     # weights into <name>.onnx.data (browser memory)
 uv run python scripts/manifest.py onnx/q4                        # sizes + sha256; browser re-downloads on change
 PYTHONPATH=scripts uv run python scripts/export_assets.py        # mel filters, vocab, test fixtures
 PYTHONPATH=scripts uv run python scripts/export_align_assets.py  # CTC tokenizer, alignment fixtures
@@ -54,6 +55,7 @@ uv run python scripts/fix_gather.py onnx/large-q4/decoder.onnx
 uv run python scripts/fix_gather.py onnx/large-q4/align.onnx
 uv run python scripts/fuse_rmsnorm.py onnx/large-q4/encoder.onnx onnx/large-q4/encoder-fp16.onnx fp16
 uv run python scripts/export_webgpu.py onnx/large-q4
+uv run python scripts/externalize.py onnx/large-q4
 uv run python scripts/manifest.py onnx/large-q4
 ```
 
@@ -95,6 +97,12 @@ download them again.
   `scripts/ref_decoder.py` is its numpy twin.
 - Feature extraction (pre-emphasis, STFT, slaney mel, per-bin normalisation), the tokenizer decode, prompt
   construction and >35 s chunking at quiet points are in plain JS (`app/features.js`, `app/tokenizer.js`, `app/asr.js`).
+
+Each .onnx file ships as a small graph plus `<name>.onnx.data` with the weights. ONNX Runtime Web uploads external
+weights straight to the GPU; weights inside the .onnx are copied through its WebAssembly heap, which grew to
+~450 MB for Nano's encoder and never shrinks, and that was enough to get the tab killed on an iPhone 15 Pro.
+After loading, Nano holds ~85 MB of JS + WebAssembly memory and ~280-470 MB of GPU buffers (weights, plus
+ONNX Runtime's reusable activation buffers); the large model ~130 MB and ~1.2-1.4 GB.
 
 ## Size and accuracy
 

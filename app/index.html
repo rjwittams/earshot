@@ -172,7 +172,7 @@ Transcriber.load({
     `${t.decoderError ? ` (custom decoder failed: ${t.decoderError})` : ""}` +
     `${t.encoderError ? ` (fp16 encoder failed: ${t.encoderError})` : ""}`;
   $("benchOrtLabel").hidden = !t.gpuDecoder;
-  const ortSize = t.manifest.files["decoder.onnx"]?.size;
+  const ortSize = (t.manifest.files["decoder.onnx"]?.size || 0) + (t.manifest.files["decoder.onnx.data"]?.size || 0);
   if (ortSize) $("benchOrtSize").textContent = `~${Math.round(ortSize / 1e6)} MB`;
   updateButtons();
 }).catch((e) => {

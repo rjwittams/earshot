@@ -157,22 +157,32 @@ export class Transcriber {
     const custom = t.decoderDevice === "custom";
     // fp16 encoder where WebGPU has shader-f16 (~1.7x faster, same accuracy on the test clips); fp32 otherwise
     t.encoderFile = webgpu?.features?.has("shader-f16") && manifest.files["encoder-fp16.onnx"] ? "encoder-fp16.onnx" : "encoder.onnx";
-    const files = [t.encoderFile, ...(custom ? ["decoder.bin", "decoder.json"] : ["decoder.onnx"]), "align.onnx"];
+    // A model file may keep its weights in "<name>.data": ONNX Runtime then uploads them straight to the GPU
+    // instead of copying them through its WebAssembly heap, which never shrinks (~450 MB less memory for Nano).
+    const withData = (f) => (manifest.files[`${f}.data`] ? [f, `${f}.data`] : [f]);
+    const fetchFile = (f, onProg) => fetchCached(`${base}models/${model}/${f}`, manifest.files[f].sha256, onProg);
+    const session = (f, bufs, o) => ort.InferenceSession.create(bufs[f],
+      bufs[`${f}.data`] ? { ...o, externalData: [{ path: `${f}.data`, data: bufs[`${f}.data`] }] } : o);
+    const loadSession = async (f, o, onProg) => {
+      const bufs = {};
+      for (const x of withData(f)) bufs[x] = (await fetchFile(x, onProg)).buf;
+      return session(f, bufs, o);
+    };
+    const files = [...withData(t.encoderFile), ...(custom ? ["decoder.bin", "decoder.json"] : withData("decoder.onnx")), ...withData("align.onnx")];
     const progress = Object.fromEntries(files.map((f) => [f, [0, 0]]));
     const report = () => {
       const sum = (i) => files.reduce((a, f) => a + progress[f][i], 0);
       onProgress?.(sum(0), sum(1));
     };
     let t0 = performance.now();
-    const urls = files.map((f) => `${base}models/${model}/${f}`);
-    const got = await Promise.all(files.map((f, i) =>
-      fetchCached(urls[i], manifest.files[f].sha256, (g, n) => { progress[f] = [g, n]; report(); })));
-    const [enc, dec, aln] = [got[0], got[1], got.at(-1)];
-    const decJson = custom ? JSON.parse(new TextDecoder().decode(got[2].buf)) : null;
+    const got = await Promise.all(files.map((f) => fetchFile(f, (g, n) => { progress[f] = [g, n]; report(); })));
+    // no closure may reference `got` or `bufs`: t.loadOrtDecoder would keep the downloaded weights alive with them
+    let bufs = {};
+    for (let i = 0; i < files.length; i++) bufs[files[i]] = got[i].buf;
+    const decJson = custom ? JSON.parse(new TextDecoder().decode(bufs["decoder.json"])) : null;
     // keep every stored file of this model (e.g. the comparison decoder the benchmark loads); drop the rest
     pruneStore(new Set(Object.entries(manifest.files).map(([f, m]) => storeName(`${base}models/${model}/${f}`, m.sha256))), `${base}models/${model}/`);
     try { (await caches.open(CACHE_NAME)).keys().then((ks) => ks.forEach((k) => !/\?v=/.test(k.url) && caches.open(CACHE_NAME).then((c) => c.delete(k)))); } catch { /* no Cache API */ }
-    const encBuf = enc.buf, decBuf = dec.buf;
     const sources = [...new Set(got.map((x) => x.source))];
     t.source = sources.join("+");
     t.loadMs = performance.now() - t0;
@@ -185,38 +195,35 @@ export class Transcriber {
     // keep cross K/V on the GPU only if the decoder runs there too
     const encOuts = [...(t.decoderDevice !== "wasm" ? ["cross_k", "cross_v"] : []), "h_ts", "h_wb"];
     try {
-      t.encoder = await ort.InferenceSession.create(encBuf, opts(t.device, encOuts));
+      t.encoder = await session(t.encoderFile, bufs, opts(t.device, encOuts));
     } catch (e) {
       if (t.encoderFile === "encoder.onnx") throw e;
       // fp16 kernels missing on this browser: fall back to the fp32 encoder
       console.warn("fp16 encoder failed, using fp32:", e);
       t.encoderError = e.message;
       t.encoderFile = "encoder.onnx";
-      const f = await fetchCached(`${base}models/${model}/encoder.onnx`, manifest.files["encoder.onnx"].sha256, onProgress);
-      t.encoder = await ort.InferenceSession.create(f.buf, opts(t.device, encOuts));
+      t.encoder = await loadSession("encoder.onnx", opts(t.device, encOuts), onProgress);
     }
     // KV caches stay on the GPU; names cover both the traced and the fused (per-layer) decoder
     const caches = ["present_k", "present_v", ...[...Array(MAX_LAYERS).keys()].flatMap((i) => [`present_k_${i}`, `present_v_${i}`])];
     if (custom) {
       try {
-        t.gpuDecoder = await GpuDecoder.create(await ort.env.webgpu.device, decJson, decBuf.buffer ?? decBuf, MAX_LENGTH);
+        t.gpuDecoder = await GpuDecoder.create(await ort.env.webgpu.device, decJson, bufs["decoder.bin"].buffer ?? bufs["decoder.bin"], MAX_LENGTH);
       } catch (e) {
         // unexpected WebGPU limits etc.: fall back to ONNX Runtime's decoder
         console.warn("custom WebGPU decoder failed, using ONNX Runtime's:", e);
         t.decoderError = e.message;
         t.decoderDevice = "webgpu";
-        const url = `${base}models/${model}/decoder.onnx`;
-        const f = await fetchCached(url, manifest.files["decoder.onnx"].sha256, () => {});
-        t.decoder = await ort.InferenceSession.create(f.buf, opts("webgpu", caches));
+        t.decoder = await loadSession("decoder.onnx", opts("webgpu", caches));
       }
-    } else t.decoder = await ort.InferenceSession.create(decBuf, opts(t.decoderDevice, caches));
-    t.align = await ort.InferenceSession.create(aln.buf, opts(t.device, []));
+    } else t.decoder = await session("decoder.onnx", bufs, opts(t.decoderDevice, caches));
+    t.align = await session("align.onnx", bufs, opts(t.device, []));
+    bufs = null; // the weights live on the GPU (or in ONNX Runtime) now
     t.initMs = performance.now() - t0;
     // for the benchmark: ONNX Runtime's decoder alongside the hand-written one (downloaded once on demand)
     t.loadOrtDecoder = async (onProgress) => {
       if (t.decoder) return t.decoder;
-      const f = await fetchCached(`${base}models/${model}/decoder.onnx`, manifest.files["decoder.onnx"].sha256, onProgress);
-      t.decoder = await ort.InferenceSession.create(f.buf, opts(t.device, caches));
+      t.decoder = await loadSession("decoder.onnx", opts(t.device, caches), onProgress);
       return t.decoder;
     };
     return t;
