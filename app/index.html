@@ -11,12 +11,14 @@
   :root {
     --paper: #f1f2f4; --card: #ffffff; --ink: #202326; --graphite: #5f6670; --rule: #d9dce1;
     --tape: #2b59c3; --tape-soft: #e4ebf8; --signal: #d33a2c; --on-tape: #ffffff;
+    --spk0: #2b59c3; --spk1: #b45309; --spk2: #0f766e; --spk3: #7c3aed; --spk4: #be185d; --spk5: #4d7c0f;
     --font: "Recursive", ui-sans-serif, system-ui, sans-serif;
     --radius: 10px;
   }
   @media (prefers-color-scheme: dark) {
     :root { --paper: #121417; --card: #1a1d21; --ink: #e8eaed; --graphite: #9aa1ab; --rule: #2c3036;
-      --tape: #7fa2f0; --tape-soft: #1f2a40; --signal: #f0675a; --on-tape: #0d1424; }
+      --tape: #7fa2f0; --tape-soft: #1f2a40; --signal: #f0675a; --on-tape: #0d1424;
+      --spk0: #7fa2f0; --spk1: #f0a350; --spk2: #4fc4b4; --spk3: #b69cf5; --spk4: #f07fb4; --spk5: #a3c95a; }
   }
   * { box-sizing: border-box; }
   html { -webkit-text-size-adjust: 100%; }
@@ -111,6 +113,14 @@
   @media (prefers-reduced-motion: no-preference) {
     .tl-w { transition: transform .45s cubic-bezier(.2, .7, .2, 1), opacity .3s, color .4s; }
   }
+  /* speakers */
+  .spk { font: 600 12px/1 var(--font); color: var(--c); border: 1px solid currentColor; background: var(--card); border-radius: 10px;
+    padding: 3px 8px; margin: 0 6px 0 0; cursor: pointer; vertical-align: 3px; white-space: nowrap; }
+  .spk:hover { background: var(--tape-soft); }
+  .spk input { font: inherit; width: 9em; border: 0; padding: 0; background: none; color: var(--ink); outline: none; }
+  .score .spk { margin-top: 24px; vertical-align: top; }
+  .tl-w .who { font: 600 12px var(--font); color: var(--c); margin-right: 5px; }
+  #voices .btn { padding: 1px 8px; font-size: 12px; }
   .thead .btn { padding: 4px 10px; font-size: 13px; }
   #out { white-space: pre-wrap; min-height: 140px; font-size: 21px; line-height: 1.6; max-width: 62ch; }
   #out .empty { color: var(--graphite); font-size: 16px; margin: 0; white-space: normal; }
@@ -230,6 +240,7 @@
       <span class="spacer"></span>
       <label>Language <select id="lang"><option value="">Detect</option></select></label>
       <label>Style <select id="mode"><option value="verbatim">Verbatim</option><option value="clean">Clean</option></select></label>
+      <label title="Tells voices apart and labels who said what (downloads a 27 MB voice model the first time)"><input type="checkbox" id="spk"> Speakers</label>
     </div>
     <div class="tape">
       <canvas id="tape" aria-label="Audio timeline" tabindex="-1"></canvas>
@@ -277,6 +288,11 @@
       <section>
         <h3>Processors</h3>
         <dl id="proc"></dl>
+      </section>
+      <section id="voicesBox" hidden>
+        <h3>Voices</h3>
+        <p class="note">Click a speaker's label to name them. Named voices are remembered in this browser and recognised in later recordings.</p>
+        <dl id="voices"></dl>
       </section>
       <section id="benchPanel">
         <h3>Benchmark</h3>

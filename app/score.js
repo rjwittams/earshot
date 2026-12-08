@@ -35,7 +35,8 @@ export class Score {
     const keep = new Set();
     let prev = null;
     for (const s of segments) {
-      const key = `${s.start}|${s.end}|${s.text}|${s.words?.length || 0}`;
+      const spk = this.spk?.active() ? `${this.spk.version()}:${(s.words || []).map((w) => w.speaker ?? "").join(",")}` : "";
+      const key = `${s.start}|${s.end}|${s.text}|${s.words?.length || 0}|${spk}`;
       keep.add(key);
       let sys = this.systems.get(key);
       if (!sys) { sys = this.system(s, segments.length > 1 || pending.length > 0); this.systems.set(key, sys); }
@@ -73,8 +74,16 @@ export class Score {
     }
     // Each cell is a word plus whatever follows it up to the next word (punctuation), and the audio from its
     // start to the next word's start.
-    for (const w of labelled(s)) cells.push(this.cell(w, w.label, w.until, tentative));
-    el.append(...cells.map((c) => c.el));
+    // with speakers on, a label where the speaker changes (and at the start of each sentence)
+    const showSpk = !tentative && this.spk?.active();
+    let prev = null;
+    for (const w of labelled(s)) {
+      if (showSpk && w.speaker != null && w.speaker !== prev) { el.append(this.spk.chip(w.speaker)); prev = w.speaker; }
+      const cell = this.cell(w, w.label, w.until, tentative);
+      if (showSpk && w.speaker != null) cell.speaker = w.speaker;
+      cells.push(cell);
+      el.append(cell.el);
+    }
     return { el, cells, drawn: false };
   }
 
@@ -149,7 +158,7 @@ export class Score {
     g.save();
     shape();
     g.clip();
-    g.fillStyle = cell.tentative ? C.muted : C.tape;
+    g.fillStyle = cell.tentative ? C.muted : cell.speaker != null ? this.spk.color(this.el, cell.speaker) : C.tape;
     g.globalAlpha = cell.tentative ? 0.45 : 0.9;
     g.fillRect(0, 0, split, STRIP_H);
     g.globalAlpha = 0.3;

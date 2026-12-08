@@ -75,7 +75,7 @@ export class Timeline {
     const list = [];
     this.segments.forEach((s, i) => {
       const ws = s.words?.length ? labelled(s) : spread(s).map((w) => ({ ...w, label: w.text, tent: true }));
-      ws.forEach((w, k) => list.push({ key: `${i}:${k}:${w.label}`, label: w.label, start: w.start, end: w.end, tent: !!w.tent }));
+      ws.forEach((w, k) => list.push({ key: `${i}:${k}:${w.label}`, label: w.label, start: w.start, end: w.end, tent: !!w.tent, speaker: w.speaker }));
     });
     this.pending.forEach((p, i) => {
       const ws = p.words?.length ? labelled(p) : spread(p).map((w) => ({ ...w, label: w.text }));
@@ -83,6 +83,16 @@ export class Timeline {
     });
     list.sort((a, b) => a.start - b.start);
     list.forEach((w, i) => (w.until = list[i + 1]?.start ?? w.end + 0.3));
+    // speakers: the word where a new speaker starts carries their name
+    const spkOn = this.spk?.active();
+    let prevSpk = null;
+    this.spkSpans = [];
+    for (const w of list) {
+      w.who = null;
+      if (!spkOn || w.tent || w.speaker == null) continue;
+      if (w.speaker !== prevSpk) { w.who = this.spk.name(w.speaker); prevSpk = w.speaker; }
+      this.spkSpans.push([w.start, w.until, this.spk.color(this.el, w.speaker)]);
+    }
     this.list = list;
     const extent = Math.max(this.L.duration, list.at(-1)?.end || 0, 0.1);
     const nRows = Math.ceil(extent / this.rowDur);
@@ -103,7 +113,7 @@ export class Timeline {
       closeGap(r);
       const t0 = r * this.rowDur, ends = [];
       for (const w of ws) {
-        const width = this.width(w.label);
+        const width = this.width(w.label) + (w.who ? this.width(w.who) * 0.8 + 5 : 0);
         let x = Math.max(0, this.G + (w.start - t0) * this.pps);
         if (this.fit) { // one line: squeeze a word into the time before the next one starts (or the margin ends)
           const room = Math.min((w.until - w.start) * this.pps, W - x) - 5;
@@ -140,16 +150,28 @@ export class Timeline {
     for (const w of list) {
       let el = old.get(w.key);
       if (!el) {
-        const i = spare.findIndex((e) => e.textContent === w.label);
+        const i = spare.findIndex((e) => e._label === w.label);
         if (i >= 0) [el] = spare.splice(i, 1);
       }
       if (!el) {
         el = document.createElement("span");
         el.className = "tl-w enter";
-        el.textContent = w.label;
+        el._label = null;
         el.style.transform = `translate(${w.x}px, ${w.y + 6}px)`;
         this.el.append(el);
         requestAnimationFrame(() => el.classList.remove("enter"));
+      }
+      if (el._label !== w.label || el._who !== w.who) {
+        el.textContent = "";
+        if (w.who) {
+          const who = document.createElement("span");
+          who.className = "who";
+          who.textContent = w.who;
+          who.style.setProperty("--c", `var(--spk${w.speaker % 6})`);
+          el.append(who);
+        }
+        el.append(w.label);
+        el._label = w.label; el._who = w.who;
       }
       el.classList.toggle("tent", w.tent);
       el.style.setProperty("--lane", w.lane);
@@ -225,7 +247,8 @@ export class Timeline {
       const sp = spans.find((s) => t >= s[0] && t <= s[1]);
       const a = Math.max(0.5, this.L.amp(t) * half);
       const margin = t < t0 || t >= t1;
-      g.fillStyle = !sp ? C.muted : sp[2] ? C.muted : C.tape;
+      const who = sp && !sp[2] ? this.spkSpans?.find((x) => t >= x[0] && t < x[1]) : null;
+      g.fillStyle = !sp ? C.muted : sp[2] ? C.muted : who ? who[2] : C.tape;
       g.globalAlpha = (!sp ? 0.35 : sp[2] ? 0.55 : 0.9) * (margin ? 0.3 : x > ph ? 0.4 : 1);
       g.fillRect(x, mid - a, 1, a * 2);
     }

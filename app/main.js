@@ -9,6 +9,9 @@ import { Tape } from "./tape.js";
 import { Score } from "./score.js";
 import { Timeline } from "./timeline.js";
 import { Loudness } from "./loudness.js";
+import { VoiceModel } from "./speaker.js";
+import { Speakers } from "./speakers.js";
+import { labelled } from "./score.js";
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -51,9 +54,104 @@ for (const r of document.querySelectorAll("input[name=view]")) {
     view = r.value;
     localStorage.setItem("view", view);
     showView();
-    shown.live ? renderLive(shown.finals, shown.tentative, shown.session, shown.pending) : shown.done.length || shown.partial ? render(shown.done, shown.partial) : null;
+    rerender();
   };
 }
+function rerender() {
+  shown.live ? renderLive(shown.finals, shown.tentative, shown.session, shown.pending) : shown.done.length || shown.partial ? render(shown.done, shown.partial) : null;
+}
+// ---- speakers ---------------------------------------------------------------------------------------------
+let speakers = null, voiceModel = null, labelling = Promise.resolve();
+const spkUI = { // what the views need to show speakers
+  active: () => !!speakers,
+  name: (id) => speakers.nameOf(id),
+  color: (el, id) => getComputedStyle(el).getPropertyValue(`--spk${id % 6}`).trim(),
+  chip: (id) => chip(id),
+  version: () => speakers?.version || 0,
+};
+score.spk = timeline.spk = spkUI;
+function chip(id) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "spk";
+  b.style.setProperty("--c", `var(--spk${id % 6})`);
+  b.textContent = speakers.nameOf(id);
+  b.title = speakers.named(id) ? "Rename" : "Name this speaker";
+  b.onclick = (e) => { e.stopPropagation(); nameChip(b, id); };
+  return b;
+}
+function nameChip(b, id) {
+  const inp = document.createElement("input");
+  inp.value = speakers.named(id) ? speakers.nameOf(id) : "";
+  inp.placeholder = speakers.nameOf(id);
+  inp.setAttribute("aria-label", `Name for ${speakers.nameOf(id)}`);
+  b.onclick = null;
+  b.textContent = "";
+  b.append(inp);
+  inp.focus();
+  let done = false;
+  const finish = (save) => {
+    if (done) return;
+    done = true;
+    if (save && inp.value.trim()) speakers.rename(id, inp.value);
+    score.clear();
+    rerender();
+    voicesReadout();
+  };
+  inp.onkeydown = (e) => { if (e.key === "Enter") finish(true); else if (e.key === "Escape") finish(false); };
+  inp.onblur = () => finish(true);
+}
+function voicesReadout() {
+  const saved = Speakers.saved();
+  $("voicesBox").hidden = !speakers && !saved.length;
+  const dlEl = $("voices");
+  dlEl.textContent = "";
+  if (!saved.length) { dlEl.innerHTML = '<dt>None named yet</dt><dd></dd>'; return; }
+  for (const v of saved) {
+    const dt = document.createElement("dt"), dd = document.createElement("dd"), b = document.createElement("button");
+    dt.textContent = v.name;
+    b.className = "btn"; b.textContent = "Forget";
+    b.onclick = () => { Speakers.forget(v.name); voicesReadout(); };
+    dd.append(b);
+    dlEl.append(dt, dd);
+  }
+}
+/** Label segments' words with speakers (queued, one batch at a time), then redraw. */
+function labelSpeakers(segs, audioOf) {
+  if (!speakers) return labelling;
+  labelling = labelling.then(() => speakers?.label(segs, audioOf)).then(() => { score.clear(); rerender(); }).catch((e) => console.error(e));
+  return labelling;
+}
+const audioOfClip = (a) => (t0, t1) => a.subarray(Math.floor(t0 * SAMPLE_RATE), Math.floor(t1 * SAMPLE_RATE));
+$("spk").checked = localStorage.getItem("speakers") === "1";
+$("spk").onchange = () => setSpeakers($("spk").checked);
+async function setSpeakers(on) {
+  localStorage.setItem("speakers", on ? "1" : "0");
+  if (!on) { speakers = null; score.clear(); rerender(); voicesReadout(); return; }
+  if (!voiceModel) {
+    const was = $("status").textContent;
+    $("status").textContent = "Loading the voice model (27 MB the first time)…";
+    try {
+      voiceModel = await VoiceModel.load(undefined, { device: choice.device });
+    } catch (e) {
+      $("status").innerHTML = "";
+      const err = document.createElement("span");
+      err.className = "err";
+      err.textContent = `The voice model could not be loaded (${e.message}).`;
+      $("status").append(err);
+      $("spk").checked = false;
+      return;
+    }
+    $("status").textContent = was;
+  }
+  speakers = new Speakers(voiceModel);
+  voicesReadout();
+  if (!live && audio && segments.length) {
+    for (const s of segments) s.speakersDone = false;
+    await labelSpeakers(segments, audioOfClip(audio));
+  }
+}
+
 function showView() {
   const empty = $("out").querySelector(".empty");
   $("score").hidden = view !== "score" || !!empty;
@@ -168,6 +266,7 @@ async function setAudio(blob, name) {
     tape.clip(audio, SAMPLE_RATE);
     tape.setSegments([], 0);
     loudness.fromAudio(audio, SAMPLE_RATE);
+    speakers?.reset();
     score.clear(); timeline.clear();
     showTape(true);
     $("status").textContent = `${name}, ${(audio.length / SAMPLE_RATE).toFixed(1)} s`;
@@ -218,6 +317,11 @@ async function run() {
     });
     segments = result;
     render(segments);
+    if (speakers) {
+      speakers.reset();
+      $("status").textContent = "Telling the voices apart…";
+      await labelSpeakers(segments, audioOfClip(audio));
+    }
     tape.setSegments(segments);
     const secs = (performance.now() - start) / 1000;
     const sum = (k) => segments.reduce((a, s) => a + (s.timing[k] || 0), 0);
@@ -243,6 +347,7 @@ const ts = (s, sep = ".") => {
 };
 
 /** A segment's text, with each timed word as a clickable span (untimed text, e.g. punctuation, stays plain). */
+let lastSpk = null; // the speaker of the last word rendered, so a label goes in where it changes
 function segmentContent(s) {
   const frag = document.createDocumentFragment();
   if (!s.words?.length) { frag.append(s.text || "…"); return frag; }
@@ -259,6 +364,7 @@ function segmentContent(s) {
     el.dataset.end = w.end;
     el.title = `${w.start.toFixed(2)}–${w.end.toFixed(2)} s`;
     el.onclick = () => { seek(w.start); player.play(); };
+    if (speakers && w.speaker != null && w.speaker !== lastSpk) { frag.append(chip(w.speaker)); lastSpk = w.speaker; }
     frag.append(el);
     at = i + w.text.length;
   }
@@ -279,6 +385,7 @@ function render(done, partial) {
   const out = $("out");
   out.textContent = "";
   const all = partial ? [...done, partial] : done;
+  lastSpk = null;
   for (const s of all) {
     const el = document.createElement("span");
     el.className = "seg";
@@ -360,6 +467,7 @@ async function toggleLive(demoClip) {
     tape.clip(rec, SAMPLE_RATE);
     tape.setSegments(segments);
     loudness.fromAudio(rec, SAMPLE_RATE);
+    if (speakers) await labelSpeakers(segments, audioOfClip(rec));
     timeline.live(false);
     score.clear(); timeline.clear();
     render(segments);
@@ -378,6 +486,7 @@ async function toggleLive(demoClip) {
     onFrame: (t, rms) => { tape.frame(t, rms); loudness.frame(t, rms); },
     onUpdate: ({ finals, tentative, pending, latencyMs, error }) => {
       renderLive(finals, tentative, session, pending);
+      if (speakers && finals.some((f) => !f.speakersDone)) labelSpeakers(finals, (a, b) => session.audioRange(a, b));
       if (tentative) tape.tick();
       if (live === session && latencyMs) lastLive = { latencyMs };
       if (error) $("status").innerHTML = `<span class="err">${error.message}</span>`;
@@ -394,6 +503,7 @@ async function toggleLive(demoClip) {
   $("stats").textContent = "";
   kinetic.reset();
   loudness.startLive();
+  speakers?.reset();
   score.clear(); timeline.clear(); timeline.live(true);
   shown = { done: [] };
   $("out").innerHTML = `<p class="empty">${demoClip ? "Playing the demo clip…" : "Listening… start speaking."}</p>`;
@@ -426,7 +536,16 @@ const save = (name, text, type) => {
   a.download = name;
   a.click();
 };
-const plain = () => segments.map((s) => s.text).join(" ");
+/** The transcript as text; with speakers, one paragraph per turn, each starting with the speaker's name. */
+function plain() {
+  if (!speakers || !segments.some((s) => s.words?.some((w) => w.speaker != null))) return segments.map((s) => s.text).join(" ");
+  const turns = [];
+  for (const s of segments) for (const w of labelled(s)) {
+    if (!turns.length || turns.at(-1).id !== w.speaker) turns.push({ id: w.speaker, words: [] });
+    turns.at(-1).words.push(w.label);
+  }
+  return turns.map((t) => `${speakers.nameOf(t.id)}: ${t.words.join(" ")}`).join("\n\n");
+}
 $("copy").onclick = async () => {
   await navigator.clipboard.writeText(plain());
   $("copy").textContent = "Copied";
@@ -463,7 +582,8 @@ const srtTime = (t) => ts(t, ",").padStart(12, "00:");
 $("srt").onclick = () => save(`${audioName}.srt`,
   cues().map((c, i) => `${i + 1}\n${srtTime(c.start)} --> ${srtTime(c.end)}\n${c.text}\n`).join("\n"), "application/x-subrip");
 $("json").onclick = () => save(`${audioName}.json`,
-  JSON.stringify({ text: plain(), segments: segments.map(({ start, end, text, words }) => ({ start, end, text, words })) }, null, 2), "application/json");
+  JSON.stringify({ text: plain(), segments: segments.map(({ start, end, text, words }) => ({ start, end, text, words })),
+    ...(speakers ? { speakers: Object.fromEntries(speakers.clusters.map((_, i) => [i, speakers.nameOf(i)])) } : {}) }, null, 2), "application/json");
 
 // ---- readout ----------------------------------------------------------------------------------------------
 const STAGES = [["features", "Sound features", "var(--graphite)"], ["encoder", "Encoder", "var(--tape)"],
@@ -605,3 +725,6 @@ $("benchCopy").onclick = async () => {
   $("benchCopy").textContent = "Copied";
   setTimeout(() => ($("benchCopy").textContent = "Copy results"), 1500);
 };
+
+voicesReadout();
+if ($("spk").checked) setSpeakers(true);

@@ -21,7 +21,8 @@ the last 20 s scrolling past in live mode, the whole clip with word marks and a 
 `app/kinetic.js` (the animated live transcript), `app/score.js` (the Score view: each word under its own stretch of waveform, like lyrics under
 notes, with long pauses squeezed and marked //), `app/timeline.js` (the Timeline view: the waveform on a fixed
 time scale wrapped into rows, words hanging from their start times and gliding as live mode revises them),
-`app/loudness.js` (the level data both views draw) and `app/meters.js` (the readout's measurements: GPU buffers
+`app/loudness.js` (the level data both views draw),
+`app/speaker.js` + `app/fbank.js` + `app/speakers.js` (the Speakers option; see below) and `app/meters.js` (the readout's measurements: GPU buffers
 allocated through WebGPU, JS + WebAssembly memory via `measureUserAgentSpecificMemory` where the page is
 cross-origin isolated, main-thread busy time, model busy time, CPU pressure where `PressureObserver` exists,
 and storage use). GPU memory is what the page allocated, not what the driver reports; no browser exposes GPU
@@ -164,3 +165,19 @@ gives a text summary with the GPU and browser.
 Record with "Live" ticked transcribes while you speak, following simonw/cohere-transcribe-ui: an energy VAD
 splits speech into utterances, the open utterance is re-transcribed every 0.3 s of new audio, and it is
 committed (with word timestamps) after 1 s of silence or force-split at a quiet point after 20 s.
+
+## Speakers
+
+The Speakers checkbox labels who said what. Each sentence is cut into phrases at pauses; every phrase of 1 s or
+more gets a 256-number voice print from WeSpeaker's ResNet34 (`Wespeaker/wespeaker-voxceleb-resnet34-LM`,
+CC BY 4.0, 26.5 MB, downloaded on first use to `app/models/wespeaker/`) and joins the closest speaker so far
+(cosine >= 0.42) or starts a new one. Shorter phrases take their neighbour's speaker. `app/fbank.js` is a JS port
+of the Kaldi filterbank WeSpeaker was trained on; it matches torchaudio to 2e-4 and gives the same embedding
+(cosine 1.000). Naming a speaker (click their label) saves their average voice print in localStorage; later
+recordings name a speaker whose print is within 0.5 of a saved one. Saved voices are listed under Voices, with Forget.
+
+`scripts/diar/` is the study behind this, on VoxConverse dev (73 recordings, 305 speakers, CC BY 4.0): pooled
+layers of the ASR encoder carry little speaker identity (layer 2-3 best; with a trained LDA projection, 9.6% EER and
+94% of sentences right), against WeSpeaker's 2.3% EER and 98%. On a 75 s, 4-speaker VoxConverse excerpt the page
+labels 98% of words with the right speaker (the misses are a fourth speaker's one-word interjections).
+

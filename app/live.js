@@ -284,6 +284,19 @@ export class LiveSession {
     this.onUpdate({ finals: this.finals, tentative: [...pending, this.tentative].filter(Boolean).join(" "), pending: pendingSegs, latencyMs: this.latencyMs });
   }
 
+  /** The recorded audio between two times (s), e.g. to take a voice print of a committed sentence. */
+  audioRange(t0, t1) {
+    const a = Math.max(0, Math.floor(t0 * SAMPLE_RATE)), b = Math.floor(t1 * SAMPLE_RATE), out = new Float32Array(Math.max(0, b - a));
+    let pos = 0;
+    for (const c of this.recording) {
+      const lo = Math.max(a, pos), hi = Math.min(b, pos + c.length);
+      if (hi > lo) out.set(c.subarray(lo - pos, hi - pos), lo - a);
+      pos += c.length;
+      if (pos >= b) break;
+    }
+    return out;
+  }
+
   /** Stop capturing, flush the open utterance; resolves with { finals, audio } when done. */
   stop() {
     this.running = false;
