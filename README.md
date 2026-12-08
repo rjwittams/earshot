@@ -178,7 +178,9 @@ more than one microphone, a second menu picks the input. The browser hides their
 microphone, so the menu offers "Show their names…" (it asks once) or fills them in after the first recording. The
 choice is remembered by device id, or by name if the id changed, and a microphone that has gone falls back to the
 default. On a
-large enough window the page is one screen and only the transcript scrolls; its full-screen button shows the
+large enough window the page is one screen and only the transcript scrolls; on a wide one the transcript is set in
+columns, filled to the box's height and cut between lines, paragraphs or gaps, and scrolling moves a page (a screen of
+columns) at a time, so following the latest words shows the newest page; its full-screen button shows the
 transcript alone, in larger type. Media plays along (transcribed as it plays, the same path as live audio) or
 runs ahead (transcribed as fast as the device allows, then played back). Speed (0.75× to 3×) sets the playback rate, and when media
 plays along, how fast it is fed to the model. Live mode re-reads the sentence in progress every 0.3 s of new audio,

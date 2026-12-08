@@ -16,6 +16,10 @@
 // second of audio gets at least, how far a word may be squeezed, which pauses are folded, and whether a new
 // speaker starts a paragraph or is marked on a lane.
 //
+// On a wide, fixed-height box the view is set in columns, newspaper style: the transcript is laid out at column
+// width and then cut where a row, paragraph or gap starts, filling each column to the box's height; a screen of
+// columns is a page, and scrolling moves down pages. Following the latest words shows the newest page.
+//
 // Every row keeps pieces mapping x to time, so the waveform, hover, the playhead and seeking work the same in
 // both. Words are positioned elements that glide to their new place when a revision moves them, which is what
 // live mode looks like: tentative words are faint and settle where they land once committed.
@@ -27,29 +31,36 @@ const TEXT_PPS = 90; // text pace with the waveform: the fewest pixels a second 
 const ELASTIC_REST_S = 2; // elastic time: pauses longer than this are squeezed
 const MIN_SCALE = 0.75; // elastic time: the narrowest a word is squeezed before time stretches instead
 const RULER_H = 11, LANE_GAP = 1, ROW_GAP = 12, GAP_H = 22, MAX_LANES = 3, SPK_H = 24, HEAD_H = 28, PARA_GAP = 14;
+const COL_GAP = 48; // between columns
+const COL_EM = 28; // text pace: the narrowest column, in ems of the transcript's type
+const COL_TIME = 480; // time pace: the narrowest column, px
+const ROOMY = "(min-width: 861px) and (min-height: 600px)"; // the page's fit-to-window layout: the box has a fixed height
 
 export class TranscriptView {
   /** el: the container. loudness: a Loudness (loudness.js). spk (set later): what the page knows about speakers. */
   constructor(el, { onSeek, loudness } = {}) {
     Object.assign(this, { el, onSeek, L: loudness, segments: [], pending: [], words: new Map(), rows: [], canvases: [],
-      playhead: null, hover: null, liveMode: false, painted: 0, opts: { pace: "text", wave: false, fit: false } });
+      playhead: null, hover: null, liveMode: false, painted: 0, pageH: 0, opts: { pace: "text", wave: false, fit: false, columns: true } });
     el.classList.add("tview");
     this.measure = document.createElement("canvas").getContext("2d");
     this.widths = new Map();
     this.sr = document.createElement("div");
     this.sr.className = "sr-only";
     el.append(this.sr);
-    new ResizeObserver(() => { // a new width (or full screen's larger type): words jump to their places, not glide
-      if (this.el.clientWidth === this.W) return;
+    const resized = new ResizeObserver(() => { // a new width or box height (or full screen's larger type): words jump, not glide
+      if (this.el.clientWidth === this.fullW && this.boxH() === this.laidBoxH) return;
       el.classList.add("still");
       this.layout();
       requestAnimationFrame(() => requestAnimationFrame(() => el.classList.remove("still")));
-    }).observe(el);
+    });
+    resized.observe(el);
+    if (el.parentElement) resized.observe(el.parentElement);
     document.fonts?.addEventListener("loadingdone", () => { this.widths.clear(); this.layout(); });
     matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => this.paintAll(true));
   }
 
-  /** pace: "text" | "time"; wave: draw the waveform; fit: time pace, one squeezed line of words per row. */
+  /** pace: "text" | "time"; wave: draw the waveform; fit: time pace, one squeezed line of words per row;
+   * columns: set in columns where the box is wide enough and has a fixed height. */
   set(opts) {
     Object.assign(this.opts, opts);
     this.el.dataset.pace = this.opts.pace;
@@ -130,11 +141,25 @@ export class TranscriptView {
     return list;
   }
 
+  /** The height of the scrolling box the view sits in. */
+  boxH() { return this.el.parentElement?.clientHeight || 0; }
+  /** Columns for this width, or null: { n, colW, H } where H is a page's height. */
+  columns(W, font) {
+    const H = this.boxH();
+    if (!this.opts.columns || H < 240 || !(matchMedia(ROOMY).matches || this.el.closest(".full"))) return null;
+    const min = this.opts.pace === "time" ? COL_TIME : COL_EM * parseFloat(font);
+    const n = Math.floor((W + COL_GAP) / (min + COL_GAP));
+    return n < 2 ? null : { n, colW: Math.floor((W - (n - 1) * COL_GAP) / n), H };
+  }
+
   layout() {
-    const W = (this.W = this.el.clientWidth);
-    if (!W) return;
+    const fullW = (this.fullW = this.el.clientWidth);
+    if (!fullW) return;
     const font = this.font();
     if (font !== this.fontNow) { this.fontNow = font; this.widths.clear(); } // e.g. full screen sets a larger size
+    this.laidBoxH = this.boxH();
+    const cols = this.columns(fullW, font);
+    const W = (this.W = cols ? cols.colW : fullW); // rows are laid out at column width
     const list = (this.list = this.wordList());
     const spkOn = !!this.spk?.active();
     // speaker of each word as drawn: committed labels, and live guesses for words still being revised
@@ -150,6 +175,7 @@ export class TranscriptView {
     if (this.opts.pace === "text") this.layoutFlow(list, W, spkOn, { pps: this.wave ? TEXT_PPS : 0, minScale: 1, rest: REST_S, gap: space, paragraphs: true });
     else if (this.opts.fit) this.layoutFlow(list, W, spkOn, { pps: Math.min(170, Math.max(80, W / 5)), minScale: MIN_SCALE, rest: ELASTIC_REST_S, gap: Math.max(space, 5) });
     else this.layoutTime(list, W, spkOn);
+    this.setColumns(cols);
     this.laidOut = performance.now();
     this.sr.textContent = this.segments.map((s) => s.text).join(" ");
     this.place(list);
@@ -267,6 +293,49 @@ export class TranscriptView {
     this.el.style.height = `${y}px`;
   }
 
+  /** Cut the one-column layout into columns of the page's height where a row, paragraph or gap starts (a speaker's
+   * head stays with its first line), and move everything to its column and page. */
+  setColumns(cols) {
+    this.cols = cols;
+    this.pageH = cols ? cols.H : 0;
+    for (const r of this.rows) r.dx = 0;
+    for (const h of this.heads) h.x = 0;
+    for (const g of this.gaps) g.x = 0;
+    if (!cols) return;
+    const { n, colW, H } = cols, total = parseFloat(this.el.style.height) || 0;
+    const kept = new Set(this.heads.map((h) => h.y + HEAD_H)); // first lines of paragraphs
+    const starts = [...new Set([...this.heads.map((h) => h.y), ...this.gaps.map((g) => g.y),
+      ...this.rows.filter((r) => !kept.has(r.top)).map((r) => r.top)])].sort((a, b) => a - b);
+    const cuts = []; // [from y, dx, dy]
+    let col = 0, colTop = starts[0] ?? 0;
+    starts.forEach((y0, i) => {
+      const y1 = starts[i + 1] ?? total;
+      if (y1 - colTop > H - 12 && y0 > colTop) { col++; colTop = y0; }
+      const c = col % n;
+      cuts.push([y0, (this.rtl ? n - 1 - c : c) * (colW + COL_GAP), Math.floor(col / n) * H - colTop]);
+    });
+    const at = (y) => {
+      let lo = 0, hi = cuts.length - 1, f = 0;
+      while (lo <= hi) { const m = (lo + hi) >> 1; if (cuts[m][0] <= y + 0.5) { f = m; lo = m + 1; } else hi = m - 1; }
+      return cuts[f] || [0, 0, 0];
+    };
+    for (const r of this.rows) {
+      const [, dx, dy] = at(r.top);
+      r.dx = dx; r.top += dy; r.y += dy; r.textY += dy;
+      for (const w of r.words) { w.x += dx; w.y += dy; }
+    }
+    for (const h of this.heads) { const [, dx, dy] = at(h.y); h.x = dx; h.y += dy; }
+    for (const g of this.gaps) { const [, dx, dy] = at(g.y); g.x = dx; g.y += dy; }
+    this.pages = Math.floor(col / n) + 1;
+    this.el.style.height = `${this.pages * H}px`;
+  }
+
+  /** Where to scroll to show time t: the top of its page in columns, else with it a third of the way down. */
+  scrollTarget(t, viewH) {
+    const y = this.heightAt(t);
+    return this.pageH ? Math.floor(y / this.pageH) * this.pageH : y - viewH / 3;
+  }
+
   /** Move word elements to their places, reusing an element of the same text where the key changed (a
    * tentative word that has just been committed glides instead of popping). */
   place(list) {
@@ -314,6 +383,13 @@ export class TranscriptView {
     const items = [], W = this.W;
     for (const h of this.heads) items.push({ kind: "head", ...h });
     for (const g of this.gaps || []) if (this.opts.pace === "time") items.push({ kind: "gap", ...g });
+    if (this.cols) { // a rule between columns and a scroll stop at each page
+      const { n, colW, H } = this.cols;
+      for (let p = 0; p < this.pages; p++) {
+        items.push({ kind: "page", y: p * H, h: H });
+        for (let c = 1; c < n; c++) items.push({ kind: "rule", x: c * (colW + COL_GAP) - COL_GAP / 2, y: p * H, h: H - 12 });
+      }
+    }
     if (this.opts.pace === "time") {
       for (const row of this.rows) {
         const xOf = (t) => xIn(row, t);
@@ -321,17 +397,17 @@ export class TranscriptView {
         for (const tn of this.lane) {
           if (tn.end <= row.t0 || tn.start >= row.t1) continue;
           const x0 = xOf(Math.max(tn.start, row.t0)), x1 = Math.min(W, xOf(Math.min(tn.end, row.t1)));
-          items.push({ kind: "bar", x: x0, w: Math.max(2, x1 - x0), y: row.top + 9, speaker: tn.speaker, guess: tn.guess });
+          items.push({ kind: "bar", x: row.dx + x0, w: Math.max(2, x1 - x0), y: row.top + 9, speaker: tn.speaker, guess: tn.guess });
           const cont = tn.start < row.t0;
           const cw = this.spk.name(tn.speaker).length * 7 + 18;
           let x = Math.min(x0, W - cw);
           if (x < chipEnd + 4) { if (cont) continue; x = chipEnd + 4; } // a continuation label gives way
           chipEnd = x + cw;
-          items.push({ kind: "chip", cont, x, y: row.top, speaker: tn.speaker, guess: tn.guess });
+          items.push({ kind: "chip", cont, x: row.dx + x, y: row.top, speaker: tn.speaker, guess: tn.guess });
         }
       }
     }
-    const sig = `${this.spk?.version?.() ?? 0}|${W}|${this.opts.pace}|` + items.map((i) => `${i.kind}${i.speaker ?? ""}${i.guess ? "?" : ""}${i.tent ? "~" : ""}${i.cont ? "c" : ""}@${i.x | 0},${i.y | 0},${i.w | 0},${i.start ?? i.from ?? ""}`).join(";");
+    const sig = `${this.spk?.version?.() ?? 0}|${W}|${this.opts.pace}|` + items.map((i) => `${i.kind}${i.speaker ?? ""}${i.guess ? "?" : ""}${i.tent ? "~" : ""}${i.cont ? "c" : ""}@${i.x | 0},${i.y | 0},${i.w | 0},${i.h | 0},${i.start ?? i.from ?? ""}`).join(";");
     if (sig === this.decorSig) return;
     this.decorSig = sig;
     this.el.querySelectorAll(".tv-deco").forEach((e) => e.remove());
@@ -348,12 +424,19 @@ export class TranscriptView {
         t.title = "Play from here";
         t.onclick = () => this.onSeek?.(i.start);
         e.append(t);
-        e.style.transform = `translateY(${i.y}px)`;
+        e.style.transform = `translate(${i.x || 0}px, ${i.y}px)`;
       } else if (i.kind === "gap") {
         e = document.createElement("div");
         e.className = "tv-deco tv-gap";
         e.textContent = `${clock(i.from)}–${clock(i.to)}, no words`;
-        e.style.transform = `translateY(${i.y}px)`;
+        e.style.width = `${W}px`;
+        e.style.transform = `translate(${i.x || 0}px, ${i.y}px)`;
+      } else if (i.kind === "page" || i.kind === "rule") {
+        e = document.createElement("div");
+        e.className = `tv-deco tv-${i.kind}`;
+        e.setAttribute("aria-hidden", "true");
+        e.style.height = `${i.h}px`;
+        e.style.transform = `translate(${i.x || 0}px, ${i.y}px)`;
       } else if (i.kind === "bar") {
         e = document.createElement("div");
         e.className = "tv-deco tv-turn" + (i.guess ? " guess" : "");
@@ -412,13 +495,14 @@ export class TranscriptView {
     const [a, b] = span(row);
     const inRow = (t) => t != null && t >= a && t <= b;
     const live = this.liveMode && this.L.duration >= a - 1 && this.L.duration <= b + 1 ? this.L.duration.toFixed(2) : "";
-    const sig = [W, H, row.y, row.pieces.map((p) => `${p.x0 | 0}:${p.x1 | 0}:${p.t0.toFixed(2)}:${p.t1.toFixed(2)}`).join(","),
+    const sig = [W, H, row.y, row.dx, row.pieces.map((p) => `${p.x0 | 0}:${p.x1 | 0}:${p.t0.toFixed(2)}:${p.t1.toFixed(2)}`).join(","),
       row.words.map((w) => `${w.key}${w.tent ? "~" : ""}${w.who ?? ""}`).join(","), inRow(this.playhead) ? this.playhead.toFixed(2) : this.playhead != null && this.playhead > b ? "after" : "",
       this.hover && this.hover[1] > a && this.hover[0] < b ? this.hover.join() : "", live].join("|");
     if (!force && c._sig === sig) return;
     c._sig = sig;
     if (c.width !== Math.round(W * dpr) || c.height !== Math.round(H * dpr)) { c.width = Math.round(W * dpr); c.height = Math.round(H * dpr); }
-    c.style.transform = `translateY(${row.y}px)`;
+    c.style.width = `${W}px`;
+    c.style.transform = `translate(${row.dx || 0}px, ${row.y}px)`;
     const g = c.getContext("2d");
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.clearRect(0, 0, W, H);

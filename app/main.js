@@ -211,12 +211,12 @@ function follow() {
   highlight();
   // keep the words being played in sight
   const y = tview.heightAt(player.currentTime);
-  if (y < tbody.scrollTop || y > tbody.scrollTop + tbody.clientHeight - 60) tbody.scrollTo({ top: y - tbody.clientHeight / 3, behavior: "smooth" });
+  if (y < tbody.scrollTop || y > tbody.scrollTop + tbody.clientHeight - 60) tbody.scrollTo({ top: tview.scrollTarget(player.currentTime, tbody.clientHeight), behavior: "smooth" });
   if (!player.paused) requestAnimationFrame(follow);
 }
 function scrollToTime(t, instant) {
   pinned = live && t > loudness.duration - 2;
-  tbody.scrollTo({ top: tview.heightAt(t) - tbody.clientHeight / 3, behavior: instant ? "instant" : "smooth" });
+  tbody.scrollTo({ top: tview.scrollTarget(t, tbody.clientHeight), behavior: instant ? "instant" : "smooth" });
 }
 function syncOverview() {
   overview.setTranscript(tview.spans(), doneTo);
