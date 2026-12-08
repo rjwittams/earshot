@@ -43,9 +43,11 @@ setInterval(() => {
 
 // The model's own busy time: intervals spent inside transcribeChunkNow (not counting waits for the model lock).
 const runs = [];
-export function trackModel(asr) {
-  const inner = asr.transcribeChunkNow.bind(asr);
-  asr.transcribeChunkNow = async (...a) => {
+export function trackModel(asr) { trackRuns(asr, "transcribeChunkNow"); }
+/** Count obj[method]'s time as model busy time too (e.g. the voice model's run). */
+export function trackRuns(obj, method) {
+  const inner = obj[method].bind(obj);
+  obj[method] = async (...a) => {
     const t0 = performance.now();
     try { return await inner(...a); } finally { runs.push([t0, performance.now()]); }
   };

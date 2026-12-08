@@ -15,7 +15,11 @@ export class VoiceModel {
   /** A unit-length voice print for 16 kHz audio (at least ~1 s for a useful one). */
   async embed(audio) {
     const { data, frames } = fbank(audio);
-    const out = await exclusive(() => this.session.run({ feats: new ort.Tensor("float32", data, [1, frames, NMEL]) }));
+    const out = await exclusive(async () => {
+      const t0 = performance.now();
+      try { return await this.session.run({ feats: new ort.Tensor("float32", data, [1, frames, NMEL]) }); }
+      finally { this.lastRunMs = performance.now() - t0; } // the model's own time, not the wait for the lock
+    });
     const e = out.embs.data;
     let n = 0;
     for (const v of e) n += v * v;

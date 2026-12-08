@@ -1,5 +1,5 @@
 // The demo page. meters.js must load first: it counts GPU and WebAssembly memory as they are created.
-import { snapshot, trackModel } from "./meters.js";
+import { snapshot, trackModel, trackRuns } from "./meters.js";
 import { Transcriber, LANGUAGES, storedModels, deleteStoredModel } from "./asr.js";
 import { SAMPLE_RATE } from "./features.js";
 import { LiveSession, wavBlob } from "./live.js";
@@ -23,7 +23,7 @@ const names = new Intl.DisplayNames(["en"], { type: "language" });
 for (const l of LANGUAGES) $("lang").append(new Option(names.of(l), l));
 
 let asr = null, audio = null, audioName = "audio", segments = [], busy = false, live = null, lastRun = null, lastLive = null;
-window.app = { get asr() { return asr; }, get segments() { return segments; }, get timeline() { return timeline; } }; // for the console and tests
+window.app = { get asr() { return asr; }, get segments() { return segments; }, get timeline() { return timeline; }, get speakers() { return speakers; }, snapshot }; // for the console and tests
 
 const mb = (b) => (b >= 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${Math.round(b / 1e6)} MB`);
 const ms = (x) => `${Math.round(x)} ms`;
@@ -117,6 +117,30 @@ function voicesReadout() {
   }
 }
 /** Label segments' words with speakers (queued, one batch at a time), then redraw. */
+// Early guesses for the sentence still being spoken, on a budget. A voice print costs ~15-45 ms on a laptop GPU,
+// against hundreds for re-reading a long sentence, so the budget is the guesses' own share: at most GUESS_SHARE of
+// the last 10 s, never while a committed sentence waits for the model (live mode is falling behind), and not when
+// the models are nearly saturated. One voice print per update, so a loaded GPU simply gets fewer guesses.
+const GUESS_SHARE = 0.1, GUESS_MAX_BUSY = 0.9;
+let guessing = false;
+const guessRuns = [];
+function guessSpeakers(session, pending) {
+  if (!speakers || guessing || !pending?.length || session.queue.length) return;
+  const now = performance.now();
+  while (guessRuns.length && guessRuns[0][0] < now - 10000) guessRuns.shift();
+  const spent = guessRuns.reduce((a, [t, ms]) => a + ms, 0);
+  if (spent > GUESS_SHARE * 10000 || snapshot().modelBusy > GUESS_MAX_BUSY) return;
+  guessing = true;
+  const s = speakers;
+  s.guess(pending, (a, b) => session.audioRange(a, b), session.total / SAMPLE_RATE)
+    .then((changed) => {
+      if (!changed) return;
+      guessRuns.push([performance.now(), voiceModel.lastRunMs || 0]);
+      if (s === speakers && live === session) { s.annotate(shown.pending || []); rerender(); }
+    })
+    .catch((e) => console.error(e))
+    .finally(() => { guessing = false; });
+}
 function labelSpeakers(segs, audioOf) {
   if (!speakers) return labelling;
   labelling = labelling.then(() => speakers?.label(segs, audioOf)).then(() => { score.clear(); rerender(); }).catch((e) => console.error(e));
@@ -133,6 +157,7 @@ async function setSpeakers(on) {
     $("status").textContent = "Loading the voice model (27 MB the first time)…";
     try {
       voiceModel = await VoiceModel.load(undefined, { device: choice.device });
+      trackRuns(voiceModel.session, "run");
     } catch (e) {
       $("status").innerHTML = "";
       const err = document.createElement("span");
@@ -521,8 +546,10 @@ async function toggleLive(demoClip, { tab = false, meta = null } = {}) {
     mode: $("mode").value,
     onFrame: (t, rms) => { tape.frame(t, rms); loudness.frame(t, rms); },
     onUpdate: ({ finals, tentative, pending, latencyMs, error }) => {
+      speakers?.annotate(pending || []);
       renderLive(finals, tentative, session, pending);
       if (speakers && finals.some((f) => !f.speakersDone)) labelSpeakers(finals, (a, b) => session.audioRange(a, b));
+      else guessSpeakers(session, pending);
       if (tentative) tape.tick();
       if (live === session && latencyMs) lastLive = { latencyMs };
       if (error) $("status").innerHTML = `<span class="err">${error.message}</span>`;

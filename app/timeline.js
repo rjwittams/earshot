@@ -79,7 +79,7 @@ export class Timeline {
     });
     this.pending.forEach((p, i) => {
       const ws = p.words?.length ? labelled(p) : spread(p).map((w) => ({ ...w, label: w.text }));
-      ws.forEach((w, k) => list.push({ key: `p${i}:${k}:${w.label}`, label: w.label, start: w.start, end: w.end, tent: true }));
+      ws.forEach((w, k) => list.push({ key: `p${i}:${k}:${w.label}`, label: w.label, start: w.start, end: w.end, tent: true, speaker: w.speaker, guess: !!w.guess }));
     });
     list.sort((a, b) => a.start - b.start);
     list.forEach((w, i) => (w.until = list[i + 1]?.start ?? w.end + 0.3));
@@ -88,11 +88,11 @@ export class Timeline {
     this.spkSpans = [];
     this.turns = [];
     for (const w of list) {
-      if (!spkOn || w.tent || w.speaker == null) continue;
-      this.spkSpans.push([w.start, w.until, this.spk.color(this.el, w.speaker)]);
+      if (!spkOn || w.speaker == null || (w.tent && !w.guess)) continue;
+      if (!w.tent) this.spkSpans.push([w.start, w.until, this.spk.color(this.el, w.speaker)]);
       const last = this.turns.at(-1);
       if (last?.speaker === w.speaker) last.end = w.end;
-      else this.turns.push({ speaker: w.speaker, start: w.start, end: w.end });
+      else this.turns.push({ speaker: w.speaker, start: w.start, end: w.end, guess: w.guess });
     }
     this.list = list;
     const extent = Math.max(this.L.duration, list.at(-1)?.end || 0, 0.1);
@@ -203,17 +203,17 @@ export class Timeline {
         for (const tn of this.turns) {
           if (tn.end <= row.t0 || tn.start >= t1) continue;
           const x0 = xOf(Math.max(tn.start, row.t0)), x1 = Math.min(W, xOf(Math.min(tn.end, t1)));
-          items.push({ bar: true, x: x0, w: Math.max(2, x1 - x0), y: row.top + 9, id: tn.speaker });
+          items.push({ bar: true, x: x0, w: Math.max(2, x1 - x0), y: row.top + 9, id: tn.speaker, guess: tn.guess });
           const cont = tn.start < row.t0;
           const name = this.spk.name(tn.speaker), cw = this.width(name) * 0.8 + 18;
           let x = Math.min(x0, W - cw);
           if (x < chipEnd + 4) { if (cont) continue; x = chipEnd + 4; } // a continuation chip gives way
           chipEnd = x + cw;
-          items.push({ chip: true, cont, x, y: row.top, id: tn.speaker });
+          items.push({ chip: true, cont, x, y: row.top, id: tn.speaker, guess: tn.guess });
         }
       }
     }
-    const sig = `${this.spk?.version?.() ?? 0}|${this.W}|` + items.map((i) => `${i.bar ? "b" : i.cont ? "c" : "s"}${i.id}@${i.x | 0},${i.y}${i.bar ? `+${i.w | 0}` : ""}`).join(";");
+    const sig = `${this.spk?.version?.() ?? 0}|${this.W}|` + items.map((i) => `${i.bar ? "b" : i.cont ? "c" : "s"}${i.guess ? "?" : ""}${i.id}@${i.x | 0},${i.y}${i.bar ? `+${i.w | 0}` : ""}`).join(";");
     if (sig === this.spkSig) return;
     this.spkSig = sig;
     this.el.querySelectorAll(".tl-turn, .tl-spk").forEach((e) => e.remove());
@@ -221,12 +221,13 @@ export class Timeline {
       let e;
       if (i.bar) {
         e = document.createElement("div");
-        e.className = "tl-turn";
+        e.className = i.guess ? "tl-turn guess" : "tl-turn";
         e.style.width = `${i.w}px`;
         e.style.setProperty("--c", `var(--spk${i.id % 6})`);
       } else {
         e = this.spk.chip(i.id);
         e.classList.add("tl-spk");
+        if (i.guess) { e.classList.add("guess"); e.title = `Early guess, checked when the sentence is done. ${e.title}`; }
         if (i.cont) { e.classList.add("cont"); e.title = `${this.spk.name(i.id)}, continued. ${e.title}`; }
       }
       e.style.transform = `translate(${i.x}px, ${i.y}px)`;

@@ -176,6 +176,14 @@ of the Kaldi filterbank WeSpeaker was trained on; it matches torchaudio to 2e-4 
 (cosine 1.000). Naming a speaker (click their label) saves their average voice print in localStorage; later
 recordings name a speaker whose print is within 0.5 of a saved one. Saved voices are listed under Voices, with Forget.
 
+In live mode a sentence is labelled once it is committed (after a 1 s pause, or 20 s), which can leave the labels
+well behind the words. So the Timeline also guesses early: each finished phrase of the sentence still being spoken
+goes to the closest voice heard so far (dotted label; nobody's voice print changes), and the committed sentence's
+labelling replaces the guess. A voice print costs ~15-45 ms on an M-series GPU, so guesses are budgeted by their own
+share of the GPU (at most 10% of the last 10 s), and skip entirely while committed sentences wait for the model or
+the models are over 90% busy. On the first 2.7 min of the Kennedy clip this cut the median label lag from 3.5 s to
+1.9 s (90th percentile 13.6 s to 3.6 s), and 249 of 250 guessed words matched their final label.
+
 `scripts/diar/` is the study behind this, on VoxConverse dev (73 recordings, 305 speakers, CC BY 4.0): pooled
 layers of the ASR encoder carry little speaker identity (layer 2-3 best; with a trained LDA projection, 9.6% EER and
 94% of sentences right), against WeSpeaker's 2.3% EER and 98%. On a 75 s, 4-speaker VoxConverse excerpt the page

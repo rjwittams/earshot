@@ -2,7 +2,10 @@
 // gets a voice print (speaker.js) and joins the closest speaker heard so far, or starts a new one. Shorter
 // phrases (0.6-1 s, often a short answer like "Yes, sir") go to the closest speaker already heard without
 // changing anyone's voice print; anything shorter takes the speaker of the phrase before it.
-// Words are labelled in place with `speaker` (a number). Naming a speaker saves its average voice print in this
+// Words are labelled in place with `speaker` (a number).
+// In live mode, phrases of the sentence still being spoken can be guessed early (guess()): each finished phrase is
+// matched to the closest voice heard so far, without changing anyone's voice print; the committed sentence's
+// labelling replaces the guesses. Naming a speaker saves its average voice print in this
 // browser (localStorage), so the same voice is recognised by name in later recordings.
 //
 // Thresholds are cosine similarities measured on VoxConverse (73 recordings, 305 speakers): different speakers
@@ -18,7 +21,7 @@ export class Speakers {
     this.model = model;
     this.reset();
   }
-  reset() { this.clusters = []; this.version = 0; this.lastSpeaker = null; }
+  reset() { this.clusters = []; this.version = 0; this.lastSpeaker = null; this.guesses = []; this.guessStats = { agree: 0, total: 0 }; }
 
   /** Saved voices: [{ name, print: number[], n }]. */
   static saved() { try { return JSON.parse(localStorage.getItem(STORE)) || []; } catch { return []; } }
@@ -63,7 +66,12 @@ export class Speakers {
       for (const p of ps) { if (p.speaker == null) p.speaker = last; else last = p.speaker; }
       const firstKnown = ps.find((p) => p.speaker != null)?.speaker;
       for (const p of ps) if (p.speaker == null) p.speaker = firstKnown ?? 0;
-      for (const p of ps) for (const w of p.words) w.speaker = p.speaker;
+      for (const p of ps) for (const w of p.words) {
+        w.speaker = p.speaker;
+        const g = this.guessAt((w.start + w.end) / 2);
+        if (g) { this.guessStats.total++; if (g.speaker === w.speaker) this.guessStats.agree++; }
+      }
+      this.guesses = this.guesses.filter((g) => g.end > s.end);
       if (ps.length) this.lastSpeaker = ps.at(-1).speaker;
       if (this.clusters.length === 0) this.clusters.push({ sum: new Float32Array(256), n: 0 }); // nothing long enough
       s.speakersDone = true;
@@ -71,10 +79,42 @@ export class Speakers {
     }
   }
 
-  closest(print) {
+  closest(print) { return this.nearest(print)[0]; }
+  nearest(print) {
     let best = 0, bestSim = -2;
     this.clusters.forEach((c, i) => { if (c.n > 0) { const sim = cosine(print, unit(c.sum)); if (sim > bestSim) { bestSim = sim; best = i; } } });
-    return best;
+    return [best, bestSim];
+  }
+
+  /** Guess the speaker of one finished phrase of the not-yet-committed `pending` segments (the earliest one not
+   * guessed yet), given that audio up to `now` (s) has been heard. Returns whether it guessed anything, so a
+   * caller can run it once per update and stay within a budget. A voice not close to anyone heard is left
+   * unlabelled until its sentence is committed. */
+  async guess(pending, audioOf, now) {
+    if (!this.clusters.some((c) => c.n > 0)) return false;
+    for (const [k, s] of pending.entries()) {
+      if (!s?.words?.length) continue;
+      const ps = phrases(s.words);
+      for (const [i, p] of ps.entries()) {
+        const len = p.end - p.start;
+        const finished = i < ps.length - 1 || k < pending.length - 1 || now - p.end >= PAUSE_S;
+        if (!finished || len < SHORT_PHRASE_S) continue;
+        if (this.guesses.some((g) => Math.min(g.end, p.end) - Math.max(g.start, p.start) > len / 2)) continue;
+        const print = await this.model.embed(audioOf(Math.max(0, p.start - 0.05), p.end + 0.05));
+        const [id, sim] = this.nearest(print);
+        this.guesses.push({ start: p.start, end: p.end, speaker: sim >= JOIN ? id : null });
+        return true;
+      }
+    }
+    return false;
+  }
+  guessAt(t) { return this.guesses.find((g) => t >= g.start && t <= g.end && g.speaker != null); }
+  /** Mark pending words with guessed speakers (`speaker`, `guess: true`). */
+  annotate(pending) {
+    for (const s of pending) for (const w of s?.words || []) {
+      const g = this.guessAt((w.start + w.end) / 2);
+      if (g) Object.assign(w, { speaker: g.speaker, guess: true });
+    }
   }
 
   /** Start from known voices (e.g. bundled with a demo clip): [{ name, print }]. They're named from the start and
