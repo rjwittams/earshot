@@ -77,19 +77,26 @@ export class Tape {
 
   // shared pieces --------------------------------------------------------------------------------------------
   hatch(col) {
+    if (this._hatch?.col === col) return this._hatch.pat;
     const p = document.createElement("canvas");
     p.width = p.height = 8;
     const g = p.getContext("2d");
     g.strokeStyle = col; g.globalAlpha = 0.35; g.lineWidth = 1.5;
     g.beginPath(); g.moveTo(0, 8); g.lineTo(8, 0); g.stroke();
-    return this.ctx.createPattern(p, "repeat");
+    const pat = this.ctx.createPattern(p, "repeat");
+    this._hatch = { col, pat };
+    return pat;
   }
-  band(x0, x1, committed, C) {
+  // `origin` is where t = 0 falls, so the hatching moves with the audio instead of sliding under it.
+  band(x0, x1, committed, C, origin = 0) {
     const { ctx } = this, top = 4, bot = this.h - WORDS_H;
     if (x1 < 0 || x0 > this.w) return;
     ctx.save();
     if (committed) { ctx.fillStyle = C.tape; ctx.globalAlpha = 0.1; ctx.fillRect(x0, top, x1 - x0, bot - top); }
-    else { ctx.fillStyle = this.hatch(C.tape); ctx.fillRect(x0, top, x1 - x0, bot - top); }
+    else {
+      const pat = this.hatch(C.tape);
+      pat.setTransform(new DOMMatrix([1, 0, 0, 1, origin, 0]));
+      ctx.fillStyle = pat; ctx.fillRect(x0, top, x1 - x0, bot - top); }
     ctx.globalAlpha = committed ? 0.9 : 0.5;
     ctx.fillStyle = C.tape;
     ctx.fillRect(x0, bot - 2, Math.max(1, x1 - x0), 2); // a baseline under the band
@@ -133,7 +140,7 @@ export class Tape {
     for (const f of s.finals) { spans.push([f.start, f.end, true]); }
     for (const q of s.queue) spans.push([q.start / 16000, q.start / 16000 + q.audio.length / 16000, false]);
     if (s.seg) spans.push([s.seg.start / 16000, this.now, false]);
-    for (const [a, b, done] of spans) this.band(xOf(a), xOf(b), done, C);
+    for (const [a, b, done] of spans) this.band(xOf(a), xOf(b), done, C, xOf(0));
     const inSpeech = (t) => spans.some(([a, b]) => t >= a && t <= b);
     this.bars(this.frames.length, (i) => xOf((this.f0 + i) * FRAME_S), (i) => Math.min(1, Math.sqrt(this.frames[i]) * 3.2),
       (i) => (inSpeech((this.f0 + i) * FRAME_S) ? C.tape : C.muted));
