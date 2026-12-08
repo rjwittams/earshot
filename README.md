@@ -167,7 +167,11 @@ committed (with word timestamps) after 1 s of silence or force-split at a quiet 
 
 The audio comes from the microphone, another tab (or the screen), or media: an example, a file opened or dropped
 on the page, or an earlier recording. The media menu (`app/picker.js`, a small listbox) ends with "Open a file…",
-which a native select can't offer reliably: the file dialog has to open inside the click that asked for it. On a
+which a native select can't offer reliably: the file dialog has to open inside the click that asked for it. With
+more than one microphone, a second menu picks the input. The browser hides their names until the page may use the
+microphone, so the menu offers "Show their names…" (it asks once) or fills them in after the first recording. The
+choice is remembered by device id, or by name if the id changed, and a microphone that has gone falls back to the
+default. On a
 large enough window the page is one screen and only the transcript scrolls; its full-screen button shows the
 transcript alone, in larger type. Media plays along (transcribed as it plays, the same path as live audio) or
 runs ahead (transcribed as fast as the device allows, then played back). Speed (0.75× to 3×) sets the playback rate, and when media

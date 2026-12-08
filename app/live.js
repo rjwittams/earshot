@@ -103,9 +103,10 @@ export class LiveSession {
   /**
    * Must be called synchronously from a user gesture (iOS keeps late AudioContexts suspended).
    * tab: listen to another browser tab instead of the microphone (Chrome and Edge on desktop: the share dialog
-   * offers "Also share tab audio"); onEnded is called if the user stops sharing.
+   * offers "Also share tab audio"); onEnded is called if the user stops sharing. deviceId: which microphone
+   * (the default if absent or no longer there).
    */
-  async start({ tab = false, onEnded } = {}) {
+  async start({ tab = false, onEnded, deviceId = null } = {}) {
     this.ctx = new AudioContext();
     this.ctx.resume();
     if (tab) {
@@ -122,9 +123,13 @@ export class LiveSession {
       this.stream.getVideoTracks().forEach((t) => t.stop());
       track.onended = () => onEnded?.();
     } else {
-      this.stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-      });
+      const audio = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+      try {
+        this.stream = await navigator.mediaDevices.getUserMedia({ audio: deviceId ? { ...audio, deviceId: { exact: deviceId } } : audio });
+      } catch (e) {
+        if (!deviceId || (e.name !== "OverconstrainedError" && e.name !== "NotFoundError")) throw e;
+        this.stream = await navigator.mediaDevices.getUserMedia({ audio }); // that microphone is gone: the default
+      }
     }
     const url = URL.createObjectURL(new Blob([WORKLET], { type: "text/javascript" }));
     await this.ctx.audioWorklet.addModule(url);

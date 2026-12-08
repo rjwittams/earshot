@@ -277,6 +277,7 @@ function updateButtons() {
   const idle = asr && !busy && !live;
   for (const r of document.querySelectorAll("input[name=source], input[name=pace]")) r.disabled = !!live || busy;
   mediaPicker.disabled = !!live || busy;
+  micPicker.disabled = !!live || busy;
   const st = $("start");
   st.disabled = !asr || (busy && !live) || (source === "tab" && !canShareTab);
   st.classList.toggle("on", !!live);
@@ -335,6 +336,37 @@ function addMedia(item) {
   mediaOptions(item.id);
 }
 
+// Which microphone. Browsers hide their names until the page may use one, so until then they're numbered.
+let mics = [];
+const micPicker = new Picker($("micBtn"), {
+  label: "Microphone",
+  onPick: (id) => {
+    localStorage.setItem("mic", id);
+    localStorage.setItem("micLabel", mics.find((m) => m.deviceId === id)?.label || "");
+  },
+  onAction: async () => { // "Show their names": ask to use the microphone, then let it go again
+    try { (await navigator.mediaDevices.getUserMedia({ audio: true })).getTracks().forEach((t) => t.stop()); } catch { /* declined */ }
+    listMics();
+  },
+});
+async function listMics() {
+  let all = [];
+  try { all = (await navigator.mediaDevices?.enumerateDevices?.()) || []; } catch { /* not allowed */ }
+  mics = all.filter((d) => d.kind === "audioinput" && d.deviceId !== "communications");
+  const named = mics.some((m) => m.label);
+  const items = mics.map((m, i) => ({ id: m.deviceId || "default",
+    label: m.deviceId === "default" || !m.deviceId ? `Default${m.label ? `: ${m.label.replace(/^Default - /, "")}` : " microphone"}` : m.label || `Microphone ${i + 1}` }));
+  // the saved choice: by id, or by name if the browser has since given the device a new id
+  const saved = localStorage.getItem("mic"), savedLabel = localStorage.getItem("micLabel");
+  const pick = mics.find((m) => m.deviceId === saved) || (savedLabel && mics.find((m) => m.label === savedLabel));
+  micPicker.set([{ items }, ...(named ? [] : [{ items: [{ id: "names", label: "Show their names…", note: "asks to use the microphone", action: true }] }])],
+    pick?.deviceId || items[0]?.id);
+  // before the microphone is allowed, browsers list one nameless input however many there are
+  $("micOpts").hidden = source !== "mic" || !mics.length || (named && mics.length < 2);
+}
+const micId = () => (micPicker.value && micPicker.value !== "default" ? micPicker.value : null);
+navigator.mediaDevices?.addEventListener?.("devicechange", listMics);
+
 const SOURCE_NOTES = {
   mic: "Transcribes what this device's microphone hears, as you speak.",
   tab: canShareTab
@@ -349,6 +381,8 @@ function setSource(v) {
   for (const r of document.querySelectorAll("input[name=source]")) r.checked = r.value === v;
   for (const r of document.querySelectorAll("input[name=pace]")) r.checked = r.value === pace;
   $("mediaOpts").hidden = v !== "media";
+  if (v === "mic") listMics();
+  else $("micOpts").hidden = true;
   $("sourceNote").textContent = SOURCE_NOTES[v === "media" ? pace : v];
   updateButtons();
 }
@@ -611,7 +645,7 @@ async function toggleLive(demoClip, { tab = false, meta = null } = {}) {
   const ended = () => live === session && toggleLive();
   const starting = demoClip
     ? live.startFromAudio(demoClip, { onEnded: ended, rate })
-    : live.start({ tab, onEnded: ended }); // creates the AudioContext synchronously inside the click (iOS)
+    : live.start({ tab, onEnded: ended, deviceId: tab ? null : micId() }); // creates the AudioContext synchronously inside the click (iOS)
   live.tab = tab;
   demoMeta = meta;
   showTape(true);
@@ -637,6 +671,7 @@ async function toggleLive(demoClip, { tab = false, meta = null } = {}) {
   }, 250);
   try {
     await starting;
+    if (!tab && !demoClip && !mics.some((m) => m.label)) listMics(); // allowed now, so the names are there
   } catch (e) {
     live = null; busy = false;
     overview.clear(); showTape(false); tview.live(false);
