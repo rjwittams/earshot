@@ -50,6 +50,13 @@
   .w { border-radius: 3px; cursor: pointer; }
   .w:hover { background: var(--hl); }
   .w.now { background: var(--accent); color: var(--accent-ink); }
+  details.panel > summary { cursor: pointer; font-weight: 600; }
+  .note { color: var(--muted); font-size: 13px; margin: 8px 0 0; }
+  .tablewrap { overflow-x: auto; margin-top: 12px; }
+  #benchTable { border-collapse: collapse; font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; }
+  #benchTable th, #benchTable td { padding: 4px 10px 4px 0; text-align: right; border-bottom: 1px solid var(--line); }
+  #benchTable th:first-child, #benchTable td:first-child { text-align: left; }
+  #benchTable th { color: var(--muted); font-weight: normal; }
 </style>
 </head>
 <body>
@@ -90,6 +97,21 @@
     </div>
     <div class="stats" id="stats"></div>
   </div>
+
+  <details class="panel" id="benchPanel">
+    <summary>Benchmark</summary>
+    <p class="note">Transcribes a bundled 25 s English clip (FLEURS, CC BY 4.0) once to warm up, then three times,
+      and reports the median time of each stage.</p>
+    <div class="row">
+      <button id="benchRun" disabled>Run benchmark</button>
+      <label id="benchOrtLabel"><input type="checkbox" id="benchOrt"> Also ONNX Runtime's decoder (one-off ~52 MB download)</label>
+      <span class="grow"></span>
+      <button id="benchCopy" hidden>Copy results</button>
+    </div>
+    <div class="status" id="benchStatus"></div>
+    <div class="tablewrap"><table id="benchTable" hidden></table></div>
+    <div class="stats" id="benchInfo"></div>
+  </details>
 </main>
 
 <script src="bench.js"></script>
@@ -97,6 +119,7 @@
 import { Transcriber, LANGUAGES } from "./asr.js";
 import { SAMPLE_RATE } from "./features.js";
 import { LiveSession, wavBlob } from "./live.js";
+import { runBenchmark, formatResults, deviceInfo } from "./benchmark.js";
 
 const $ = (id) => document.getElementById(id);
 const names = new Intl.DisplayNames(["en"], { type: "language" });
@@ -126,6 +149,7 @@ Transcriber.load({
     `(${from} ${(t.loadMs / 1000).toFixed(1)} s, initialised ${(t.initMs / 1000).toFixed(1)} s${t.persisted ? "" : ", storage not persistent"})` +
     `${t.decoderDevice === "custom" ? " · hand-written WebGPU decoder" : t.decoderDevice !== t.device ? ` · decoder on ${t.decoderDevice}` : ""}` +
     `${t.decoderError ? ` (custom decoder failed: ${t.decoderError})` : ""}`;
+  $("benchOrtLabel").hidden = !t.gpuDecoder;
   updateButtons();
 }).catch((e) => {
   console.error(e);
@@ -137,6 +161,7 @@ function updateButtons() {
   $("rec").disabled = live ? false : !!recorder ? false : busy || ($("liveMode").checked && !asr);
   $("liveMode").disabled = !!live || !!recorder;
   for (const id of ["copy", "srt", "json"]) $(id).disabled = !segments.length || busy;
+  $("benchRun").disabled = !asr || busy || !!live || !!recorder;
 }
 
 async function decode(blob) {
@@ -432,6 +457,44 @@ $("srt").onclick = () => save(`${audioName}.srt`,
 $("json").onclick = () => save(`${audioName}.json`,
   JSON.stringify({ text: plain(), segments: segments.map(({ start, end, text, words }) => ({ start, end, text, words })) }, null, 2),
   "application/json");
+
+// ---- benchmark ----
+let benchText = "";
+$("benchRun").onclick = async () => {
+  busy = true;
+  updateButtons();
+  $("benchCopy").hidden = true;
+  $("benchTable").hidden = true;
+  const status = (t) => ($("benchStatus").textContent = t);
+  try {
+    status("Decoding the benchmark clip…");
+    const clip = await decode(await (await fetch("assets/bench.wav")).blob());
+    const results = await runBenchmark(asr, clip, { compareOrt: $("benchOrt").checked, onStatus: status });
+    const info = await deviceInfo(asr);
+    const ms = (x) => `${Math.round(x)}`;
+    $("benchTable").innerHTML =
+      "<tr><th>decoder</th><th>total ms</th><th>× real time</th><th>encoder ms</th><th>decoder ms</th><th>ms/token</th><th>features ms</th><th>timestamps ms</th></tr>" +
+      results.map((r) => `<tr><td>${r.name}</td><td>${ms(r.total)}</td><td>${r.realtime.toFixed(1)}</td><td>${ms(r.encoder)}</td>` +
+        `<td>${ms(r.decoder)}</td><td>${r.msPerToken.toFixed(1)}</td><td>${ms(r.features)}</td><td>${ms(r.align)}</td></tr>`).join("");
+    $("benchTable").hidden = false;
+    $("benchInfo").textContent = `${(clip.length / SAMPLE_RATE).toFixed(1)} s clip, ${results[0].tokens} tokens · ${info}`;
+    benchText = formatResults(results, info, clip.length / SAMPLE_RATE);
+    $("benchCopy").hidden = false;
+    status("Done.");
+  } catch (e) {
+    console.error(e);
+    status("");
+    $("benchStatus").innerHTML = `<span class="err">Benchmark failed: ${e.message}</span>`;
+  } finally {
+    busy = false;
+    updateButtons();
+  }
+};
+$("benchCopy").onclick = async () => {
+  await navigator.clipboard.writeText(benchText);
+  $("benchCopy").textContent = "Copied";
+  setTimeout(() => ($("benchCopy").textContent = "Copy results"), 1500);
+};
 </script>
 </body>
 </html>

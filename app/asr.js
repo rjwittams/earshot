@@ -161,7 +161,8 @@ export class Transcriber {
       fetchCached(urls[i], manifest.files[f].sha256, (g, n) => { progress[f] = [g, n]; report(); })));
     const [enc, dec, aln] = [got[0], got[1], got.at(-1)];
     const decJson = custom ? JSON.parse(new TextDecoder().decode(got[2].buf)) : null;
-    pruneStore(new Set(files.map((f, i) => storeName(urls[i], manifest.files[f].sha256))));
+    // keep every stored file of this model (e.g. the comparison decoder the benchmark loads); drop the rest
+    pruneStore(new Set(Object.entries(manifest.files).map(([f, m]) => storeName(`${base}models/${model}/${f}`, m.sha256))));
     try { (await caches.open(CACHE_NAME)).keys().then((ks) => ks.forEach((k) => !/\?v=/.test(k.url) && caches.open(CACHE_NAME).then((c) => c.delete(k)))); } catch { /* no Cache API */ }
     const encBuf = enc.buf, decBuf = dec.buf;
     const sources = [...new Set(got.map((x) => x.source))];
@@ -193,6 +194,13 @@ export class Transcriber {
     } else t.decoder = await ort.InferenceSession.create(decBuf, opts(t.decoderDevice, caches));
     t.align = await ort.InferenceSession.create(aln.buf, opts(t.device, []));
     t.initMs = performance.now() - t0;
+    // for the benchmark: ONNX Runtime's decoder alongside the hand-written one (downloaded once on demand)
+    t.loadOrtDecoder = async (onProgress) => {
+      if (t.decoder) return t.decoder;
+      const f = await fetchCached(`${base}models/${model}/decoder.onnx`, manifest.files["decoder.onnx"].sha256, onProgress);
+      t.decoder = await ort.InferenceSession.create(f.buf, opts(t.device, caches));
+      return t.decoder;
+    };
     return t;
   }
 
@@ -228,7 +236,7 @@ export class Transcriber {
 
     t0 = performance.now();
     const prompt = this.prompt(language, mode);
-    if (this.gpuDecoder) {
+    if (this.gpuDecoder && !this.useOrtDecoder) {
       let out;
       try {
         this.gpuDecoder.setCross(crossK.gpuBuffer, crossV.gpuBuffer, crossK.dims[2]);

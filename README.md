@@ -94,6 +94,10 @@ it), which is why the default mixes block sizes.
 
 Live mode updates take ~0.2 s median.
 
+The Benchmark panel at the bottom of the page measures this on any device: it transcribes a bundled 25 s
+FLEURS clip (`app/assets/bench.wav`, CC BY 4.0) and can compare against ONNX Runtime's decoder. "Copy results"
+gives a text summary with the GPU and browser.
+
 ## Live mode
 
 Record with "Live" ticked transcribes while you speak, following simonw/cohere-transcribe-ui: an energy VAD
