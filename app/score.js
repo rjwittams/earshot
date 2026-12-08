@@ -12,7 +12,7 @@ const STRIP_H = 22;
 export class Score {
   /** loudness: a Loudness (loudness.js), shared with the other views. */
   constructor(el, { onSeek, loudness } = {}) {
-    Object.assign(this, { el, onSeek, L: loudness, systems: new Map(), tail: null, playhead: null, active: null });
+    Object.assign(this, { el, onSeek, L: loudness, systems: new Map(), tails: [], playhead: null, active: null });
     el.classList.add("score");
     document.fonts?.addEventListener("loadingdone", () => this.redrawAll());
     matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => this.redrawAll());
@@ -22,34 +22,33 @@ export class Score {
   clear() {
     this.el.textContent = "";
     this.systems.clear();
-    this.tail = null; this.active = null;
+    for (const t of this.tails || []) t.el.remove();
+    this.tails = []; this.active = null;
   }
 
   /**
-   * segments: [{start, end, text, words?}]. Those with words are drawn exactly; `pending` (a segment without
-   * words, e.g. the sentence live mode is still revising) gets its words spread over [pending.start, pending.end].
+   * segments: [{start, end, text, words?}], drawn exactly. pending: [{start, end, text, words?}], what live mode
+   * is still revising, drawn faint; one without words gets its words spread over [start, end].
    */
-  update(segments, pending) {
+  update(segments, pending = []) {
+    pending = pending.filter((p) => p?.text?.trim());
     const keep = new Set();
     let prev = null;
     for (const s of segments) {
       const key = `${s.start}|${s.end}|${s.text}|${s.words?.length || 0}`;
       keep.add(key);
       let sys = this.systems.get(key);
-      if (!sys) { sys = this.system(s, segments.length > 1 || !!pending); this.systems.set(key, sys); }
+      if (!sys) { sys = this.system(s, segments.length > 1 || pending.length > 0); this.systems.set(key, sys); }
       if (sys.el.previousElementSibling !== prev || (!prev && this.el.firstElementChild !== sys.el)) {
         prev ? prev.after(sys.el) : this.el.prepend(sys.el);
       }
       prev = sys.el;
     }
     for (const [key, sys] of this.systems) if (!keep.has(key)) { sys.el.remove(); this.systems.delete(key); }
-    this.tail?.el.remove();
-    this.tail = null;
-    if (pending?.text?.trim()) {
-      this.tail = this.system({ ...pending, words: spread(pending) }, true, true);
-      prev ? prev.after(this.tail.el) : this.el.prepend(this.tail.el);
-    }
-    this.draw([...this.systems.values(), this.tail].filter(Boolean).filter((s) => !s.drawn));
+    for (const t of this.tails) t.el.remove();
+    this.tails = pending.map((p) => this.system(p.words?.length ? p : { ...p, words: spread(p) }, true, true));
+    for (const t of this.tails) { prev ? prev.after(t.el) : this.el.prepend(t.el); prev = t.el; }
+    this.draw([...this.systems.values(), ...this.tails].filter((s) => !s.drawn));
   }
 
   system(s, stamp, tentative = false) {
@@ -103,7 +102,7 @@ export class Score {
     const cs = getComputedStyle(this.el), v = (n) => cs.getPropertyValue(n).trim();
     return { tape: v("--tape"), muted: v("--graphite"), rule: v("--rule"), ink: v("--ink") };
   }
-  redrawAll() { this.draw([...this.systems.values(), this.tail].filter(Boolean)); }
+  redrawAll() { this.draw([...this.systems.values(), ...this.tails]); }
 
   draw(systems) {
     if (!systems.length) return;

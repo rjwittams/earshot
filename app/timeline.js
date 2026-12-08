@@ -9,7 +9,7 @@ const STRIP_H = 36, RULER_H = 11, LINE_H = 21, ROW_GAP = 12, GAP_H = 22, MAX_LAN
 
 export class Timeline {
   constructor(el, { onSeek, loudness } = {}) {
-    Object.assign(this, { el, onSeek, L: loudness, segments: [], pending: null, words: new Map(), rows: [],
+    Object.assign(this, { el, onSeek, L: loudness, segments: [], pending: [], words: new Map(), rows: [],
       canvases: new Map(), playhead: null, hover: null, liveMode: false, painted: 0 });
     el.classList.add("timeline");
     this.measure = document.createElement("canvas").getContext("2d");
@@ -19,9 +19,12 @@ export class Timeline {
     matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => this.paintAll());
   }
 
+  /** Squeeze words onto one line per row instead of stacking them where they collide. */
+  setFit(on) { this.fit = on; this.layout(); }
+
   clear() {
     this.el.textContent = "";
-    Object.assign(this, { segments: [], pending: null, rows: [], hover: null, playhead: null });
+    Object.assign(this, { segments: [], pending: [], rows: [], hover: null, playhead: null });
     this.words.clear(); this.canvases.clear();
     this.el.style.height = "";
   }
@@ -41,10 +44,11 @@ export class Timeline {
     requestAnimationFrame(loop);
   }
 
-  /** segments: [{start, end, text, words}]; pending: {start, end, text} not yet aligned (spread over its span). */
-  update(segments, pending) {
+  /** segments: [{start, end, text, words}]; pending: the same, still being revised (drawn faint; one without
+   * words gets them spread over its span). */
+  update(segments, pending = []) {
     this.segments = segments;
-    this.pending = pending?.text?.trim() ? pending : null;
+    this.pending = pending.filter((p) => p?.text?.trim());
     this.layout();
   }
 
@@ -63,14 +67,20 @@ export class Timeline {
   layout() {
     const W = (this.W = this.el.clientWidth);
     if (!W) return;
-    this.pps = Math.min(120, Math.max(55, W / 7)); // ~7 s a row on a laptop, ~5 s on a phone
+    // stacked: ~7 s a row on a laptop, ~5 s on a phone. squeezed: one line of words, so a larger scale
+    this.pps = this.fit ? Math.min(170, Math.max(80, W / 5)) : Math.min(120, Math.max(55, W / 7));
     this.rowDur = W / this.pps;
     const list = [];
     this.segments.forEach((s, i) => {
       const ws = s.words?.length ? labelled(s) : spread(s).map((w) => ({ ...w, label: w.text, tent: true }));
       ws.forEach((w, k) => list.push({ key: `${i}:${k}:${w.label}`, label: w.label, start: w.start, end: w.end, tent: !!w.tent }));
     });
-    if (this.pending) spread(this.pending).forEach((w, k) => list.push({ key: `p:${k}:${w.text}`, label: w.text, start: w.start, end: w.end, tent: true }));
+    this.pending.forEach((p, i) => {
+      const ws = p.words?.length ? labelled(p) : spread(p).map((w) => ({ ...w, label: w.text }));
+      ws.forEach((w, k) => list.push({ key: `p${i}:${k}:${w.label}`, label: w.label, start: w.start, end: w.end, tent: true }));
+    });
+    list.sort((a, b) => a.start - b.start);
+    list.forEach((w, i) => (w.until = list[i + 1]?.start ?? w.end + 0.3));
     this.list = list;
     const extent = Math.max(this.L.duration, list.at(-1)?.end || 0, 0.1);
     const nRows = Math.ceil(extent / this.rowDur);
@@ -93,6 +103,14 @@ export class Timeline {
       for (const w of ws) {
         const width = this.width(w.label);
         let x = Math.max(0, (w.start - t0) * this.pps);
+        if (this.fit) { // one line: squeeze a word into the time before the next one starts
+          const room = (Math.min(w.until, t0 + this.rowDur) - w.start) * this.pps - 5;
+          const scale = width > room ? Math.max(0.45, room / width) : 1;
+          if (x + width * scale > W) x = Math.max(0, W - width * scale);
+          ends[0] = x + width * scale;
+          Object.assign(w, { x, y: y + STRIP_H + 3, row: r, lane: 0, scale, sound: (w.end - w.start) * this.pps });
+          continue;
+        }
         if (x + width > W) x = Math.max(0, W - width);
         let lane = ends.findIndex((e) => e + 6 <= x);
         if (lane < 0 && ends.length < MAX_LANES) lane = ends.length;
@@ -101,7 +119,7 @@ export class Timeline {
           x = Math.min(ends[lane] + 6, Math.max(0, W - width));
         }
         ends[lane] = x + width;
-        Object.assign(w, { x, y: y + STRIP_H + 3 + lane * LINE_H, row: r, lane });
+        Object.assign(w, { x, y: y + STRIP_H + 3 + lane * LINE_H, row: r, lane, scale: 1, sound: 0 });
       }
       rows.push({ r, t0, y, lanes: ends.length, words: ws });
       y += STRIP_H + 3 + Math.max(1, ends.length) * LINE_H + ROW_GAP;
@@ -133,7 +151,8 @@ export class Timeline {
       }
       el.classList.toggle("tent", w.tent);
       el.style.setProperty("--lane", w.lane);
-      el.style.transform = `translate(${w.x}px, ${w.y}px)`;
+      el.style.transform = `translate(${w.x}px, ${w.y}px) scaleX(${w.scale})`;
+      el.style.setProperty("--sound", `${w.sound / w.scale}px`);
       el.onclick = w.tent ? null : () => this.onSeek?.(w.start);
       el.onmouseenter = () => { this.hover = [w.start, w.end]; this.paintAt(w.start); };
       el.onmouseleave = () => { this.hover = null; this.paintAt(w.start); };
@@ -184,7 +203,7 @@ export class Timeline {
     const half = (STRIP_H - RULER_H - 6) / 2, mid = RULER_H + 1 + half, t0 = row.t0, pps = this.pps;
     const end = Math.min(this.rowDur, this.L.duration - t0) * pps;
     const spans = this.segments.map((s) => [s.start, s.end, s.words?.length ? 0 : 1]);
-    if (this.pending) spans.push([this.pending.start, this.pending.end, 1]);
+    for (const p of this.pending) spans.push([p.start, p.end, 1]);
     if (this.hover && this.hover[1] > t0 && this.hover[0] < t0 + this.rowDur) {
       g.fillStyle = C.soft;
       g.fillRect((this.hover[0] - t0) * pps, RULER_H, (this.hover[1] - this.hover[0]) * pps, STRIP_H - RULER_H);

@@ -75,7 +75,8 @@ export class LiveSession {
    * @param {import("./asr.js").Transcriber} asr
    * @param {{language?: string|null, mode?: string, onUpdate: Function, onLevel?: Function, onFrame?: Function}} opts
    * onFrame(seconds, rms, isSpeech) for every 30 ms frame, e.g. to draw the audio
-   * onUpdate({ finals: [{start,end,text}], tentative: string, latencyMs })
+   * onUpdate({ finals: [{start,end,text,words}], tentative: string, pending: [{start,end,text,words}], latencyMs })
+   * pending: the not-yet-committed utterances' latest transcripts, with provisional word timings
    */
   constructor(asr, { language = null, mode = "verbatim", onUpdate, onLevel, onFrame }) {
     Object.assign(this, { asr, language, mode, onUpdate, onLevel, onFrame });
@@ -196,9 +197,9 @@ export class LiveSession {
     const s = this.seg;
     this.seg = null;
     if (s.speech >= MIN_SPEECH_FRAMES) {
-      this.queue.push({ audio: concat(s.frames), start: s.start, partial: this.tentative, continuing: this.continuing });
+      this.queue.push({ audio: concat(s.frames), start: s.start, partial: this.tentative, partialSeg: this.tentativeSeg, continuing: this.continuing });
     }
-    this.tentative = "";
+    this.tentative = ""; this.tentativeSeg = null;
   }
 
   /** Over-long utterance: commit up to the quietest 0.1 s in the 5 s..2 s before the end. */
@@ -212,10 +213,10 @@ export class LiveSession {
       if (e < best) { best = e; split = i + win / 2; }
     }
     split = Math.floor(split / FRAME) * FRAME;
-    this.queue.push({ audio: audio.slice(0, split), start: s.start, partial: this.tentative, continuing: this.continuing, forced: true });
+    this.queue.push({ audio: audio.slice(0, split), start: s.start, partial: this.tentative, partialSeg: this.tentativeSeg, continuing: this.continuing, forced: true });
     const restFrames = s.frames.slice(split / FRAME);
     this.seg = { frames: restFrames, start: s.start + split, speech: restFrames.length, silence: 0, lastPartialAt: 0, id: ++this.segId };
-    this.tentative = "";
+    this.tentative = ""; this.tentativeSeg = null;
   }
 
   async pump() {
@@ -229,10 +230,16 @@ export class LiveSession {
           const s = this.seg;
           s.lastPartialAt = this.segLength();
           const t0 = performance.now();
-          const r = await this.asr.transcribeChunk(concat(s.frames), { language: this.language, mode: this.mode });
+          // with word timestamps, so tentative words can be drawn where they were heard (the alignment heads
+          // reuse the encoder's output and cost a few ms on a short utterance)
+          const audio = concat(s.frames);
+          const r = await this.asr.transcribeChunk(audio, { language: this.language, mode: this.mode, timestamps: true });
           this.latencyMs = performance.now() - t0;
           this.partials = (this.partials || 0) + 1;
-          if (this.seg === s) this.tentative = this.continuing ? decapitalize(r.text) : r.text;
+          if (this.seg === s) {
+            this.tentative = this.continuing ? decapitalize(r.text) : r.text;
+            this.tentativeSeg = this.segment(r, s.start, audio.length, this.continuing);
+          }
           this.emit();
         } else break;
       }
@@ -249,24 +256,32 @@ export class LiveSession {
     const t0 = performance.now();
     const r = await this.asr.transcribeChunk(u.audio, { language: this.language, mode: this.mode, timestamps: true });
     this.latencyMs = performance.now() - t0;
-    let text = r.text;
-    if (text) {
-      const start = u.start / SAMPLE_RATE;
-      const words = (r.words || []).map((w) => ({ ...w, start: w.start + start, end: w.end + start }));
-      if (u.continuing) {
-        text = decapitalize(text);
-        if (words[0]) words[0].text = decapitalize(words[0].text);
-      }
-      this.finals.push({ start, end: start + u.audio.length / SAMPLE_RATE, text, words });
-      this.continuing = u.forced && !endsSentence(text);
+    const seg = this.segment(r, u.start, u.audio.length, u.continuing);
+    if (seg) {
+      this.finals.push(seg);
+      this.continuing = u.forced && !endsSentence(seg.text);
     }
     this.emit();
+  }
+
+  /** A transcribed utterance as {start, end, text, words} in session seconds (null if nothing was said). */
+  segment(r, startSample, samples, continuing) {
+    if (!r.text) return null;
+    const start = startSample / SAMPLE_RATE;
+    const words = (r.words || []).map((w) => ({ ...w, start: w.start + start, end: w.end + start }));
+    let text = r.text;
+    if (continuing) {
+      text = decapitalize(text);
+      if (words[0]) words[0].text = decapitalize(words[0].text);
+    }
+    return { start, end: start + samples / SAMPLE_RATE, text, words };
   }
 
   emit() {
     // queued utterances show their last partial until their final arrives
     const pending = this.queue.map((u) => u.partial).filter(Boolean);
-    this.onUpdate({ finals: this.finals, tentative: [...pending, this.tentative].filter(Boolean).join(" "), latencyMs: this.latencyMs });
+    const pendingSegs = [...this.queue.map((u) => u.partialSeg), this.tentativeSeg].filter(Boolean);
+    this.onUpdate({ finals: this.finals, tentative: [...pending, this.tentative].filter(Boolean).join(" "), pending: pendingSegs, latencyMs: this.latencyMs });
   }
 
   /** Stop capturing, flush the open utterance; resolves with { finals, audio } when done. */

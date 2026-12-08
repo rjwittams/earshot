@@ -20,7 +20,7 @@ const names = new Intl.DisplayNames(["en"], { type: "language" });
 for (const l of LANGUAGES) $("lang").append(new Option(names.of(l), l));
 
 let asr = null, audio = null, audioName = "audio", segments = [], busy = false, live = null, lastRun = null, lastLive = null;
-window.app = { get asr() { return asr; }, get segments() { return segments; } }; // for the console and tests
+window.app = { get asr() { return asr; }, get segments() { return segments; }, get timeline() { return timeline; } }; // for the console and tests
 
 const mb = (b) => (b >= 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${Math.round(b / 1e6)} MB`);
 const ms = (x) => `${Math.round(x)} ms`;
@@ -51,16 +51,25 @@ for (const r of document.querySelectorAll("input[name=view]")) {
     view = r.value;
     localStorage.setItem("view", view);
     showView();
-    shown.live ? renderLive(shown.finals, shown.tentative, shown.session) : shown.done.length || shown.partial ? render(shown.done, shown.partial) : null;
+    shown.live ? renderLive(shown.finals, shown.tentative, shown.session, shown.pending) : shown.done.length || shown.partial ? render(shown.done, shown.partial) : null;
   };
 }
 function showView() {
   const empty = $("out").querySelector(".empty");
   $("score").hidden = view !== "score" || !!empty;
   $("timeline").hidden = view !== "timeline" || !!empty;
+  $("tlOpt").hidden = view !== "timeline";
   $("out").hidden = view !== "text" && !empty;
 }
 showView();
+$("tlFit").checked = localStorage.getItem("tlFit") === "1";
+$("timeline").classList.toggle("fit", $("tlFit").checked);
+timeline.fit = $("tlFit").checked;
+$("tlFit").onchange = () => {
+  localStorage.setItem("tlFit", $("tlFit").checked ? "1" : "0");
+  $("timeline").classList.toggle("fit", $("tlFit").checked);
+  timeline.setFit($("tlFit").checked);
+};
 
 function follow() {
   tape.setPlayhead(player.currentTime);
@@ -263,7 +272,7 @@ function render(done, partial) {
   if (views[view]) {
     $("out").textContent = "";
     showView();
-    views[view].update(done, partial);
+    views[view].update(done, partial ? [partial] : []);
     return;
   }
   kinetic.reset();
@@ -295,13 +304,13 @@ function highlight() {
   if (w !== lastWord) { lastWord?.classList.remove("now"); w?.classList.add("now"); lastWord = w; }
 }
 
-function renderLive(finals, tentative, session) {
-  shown = { live: true, finals, tentative, session };
+function renderLive(finals, tentative, session, pending) {
+  shown = { live: true, finals, tentative, session, pending };
   if (views[view]) {
     $("out").textContent = "";
     if (!finals.length && !tentative) { $("out").innerHTML = '<p class="empty">Listening… start speaking.</p>'; showView(); return; }
     showView();
-    views[view].update(finals, tentative ? { text: tentative, ...pendingSpan(session, finals) } : null);
+    views[view].update(finals, pending?.length ? pending : tentative ? [{ text: tentative, ...pendingSpan(session, finals) }] : []);
     return;
   }
   if (kinetic.update([...finals.map((s) => ({ text: s.text, final: true })), { text: tentative || "", final: false }])) return;
@@ -367,8 +376,8 @@ async function toggleLive(demoClip) {
     language: $("lang").value || null,
     mode: $("mode").value,
     onFrame: (t, rms) => { tape.frame(t, rms); loudness.frame(t, rms); },
-    onUpdate: ({ finals, tentative, latencyMs, error }) => {
-      renderLive(finals, tentative, session);
+    onUpdate: ({ finals, tentative, pending, latencyMs, error }) => {
+      renderLive(finals, tentative, session, pending);
       if (tentative) tape.tick();
       if (live === session && latencyMs) lastLive = { latencyMs };
       if (error) $("status").innerHTML = `<span class="err">${error.message}</span>`;
