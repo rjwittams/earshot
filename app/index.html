@@ -71,6 +71,28 @@
   .transcript { background: var(--card); border: 1px solid var(--rule); border-radius: var(--radius); padding: 18px 22px 16px; min-width: 0; }
   .thead { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
   .thead h2 { font-size: 15px; margin: 0; font-weight: 650; flex: 1; }
+  .view { display: inline-flex; border: 1px solid var(--rule); border-radius: 8px; overflow: hidden; margin-right: 6px; }
+  .view label { display: block; cursor: pointer; }
+  .view input { position: absolute; opacity: 0; pointer-events: none; }
+  .view span { display: block; padding: 4px 10px; font-size: 13px; color: var(--graphite); }
+  .view input:checked + span { background: var(--tape-soft); color: var(--ink); }
+  .view input:focus-visible + span { outline: 2px solid var(--tape); outline-offset: -2px; }
+  /* score view: each word under its own stretch of waveform */
+  #score { min-height: 140px; font-size: 19px; line-height: 1.25; }
+  .score .sys { margin: 0 0 14px; }
+  .score .ts { display: block; font: 12px/1 var(--font); font-variation-settings: "MONO" 1; color: var(--graphite); margin: 0 0 2px; cursor: pointer; }
+  .score .cell { display: inline-block; position: relative; padding: 24px .3em 6px 0; vertical-align: top; cursor: pointer; }
+  .score .cell canvas { position: absolute; left: 0; top: 0; width: 100%; height: 22px; }
+  .score .cell .t { border-radius: 3px; padding: 0 1px; margin-left: -1px; }
+  .score .cell:hover .t { background: var(--tape-soft); }
+  .score .cell canvas { border-radius: 3px; }
+  .score .cell:hover canvas, .score .cell.now canvas { background: var(--tape-soft); }
+  .score .tent .cell:hover canvas { background: none; }
+  .score .cell.now .t { background: var(--tape); color: var(--on-tape); }
+  .score .tent .cell { cursor: default; color: var(--graphite); }
+  .score .tent .cell:hover .t { background: none; }
+  .score .plain { color: var(--graphite); }
+  @media (prefers-reduced-motion: no-preference) { .score .tent .cell { transition: color .3s; } }
   .thead .btn { padding: 4px 10px; font-size: 13px; }
   #out { white-space: pre-wrap; min-height: 140px; font-size: 21px; line-height: 1.6; max-width: 62ch; }
   #out .empty { color: var(--graphite); font-size: 16px; margin: 0; white-space: normal; }
@@ -206,11 +228,16 @@
     <section class="transcript" aria-label="Transcript">
       <div class="thead">
         <h2>Transcript</h2>
+        <div class="view" role="radiogroup" aria-label="Transcript view">
+          <label><input type="radio" name="view" value="text" checked><span>Text</span></label>
+          <label><input type="radio" name="view" value="score"><span>Score</span></label>
+        </div>
         <button class="btn" id="copy" disabled>Copy text</button>
         <button class="btn" id="srt" disabled>Subtitles (SRT)</button>
         <button class="btn" id="json" disabled>JSON</button>
       </div>
       <div id="out" aria-live="polite"><p class="empty">Words appear here as they are recognised. Faint words may still change; they darken once the model is sure.</p></div>
+      <div id="score" hidden></div>
       <div class="stats" id="stats"></div>
     </section>
 

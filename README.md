@@ -18,7 +18,8 @@ instead of the hand-written one), `?decoder=wasm`, `?device=wasm` (CPU only), `?
 
 The page is split into `app/index.html` (layout and styles), `app/main.js` (UI), `app/tape.js` (the audio strip:
 the last 20 s scrolling past in live mode, the whole clip with word marks and a seekable playhead for files),
-`app/kinetic.js` (the animated live transcript) and `app/meters.js` (the readout's measurements: GPU buffers
+`app/kinetic.js` (the animated live transcript), `app/score.js` (the Score view: each word under its own stretch of waveform, like lyrics under
+notes, with long pauses squeezed and marked //) and `app/meters.js` (the readout's measurements: GPU buffers
 allocated through WebGPU, JS + WebAssembly memory via `measureUserAgentSpecificMemory` where the page is
 cross-origin isolated, main-thread busy time, model busy time, CPU pressure where `PressureObserver` exists,
 and storage use). GPU memory is what the page allocated, not what the driver reports; no browser exposes GPU
