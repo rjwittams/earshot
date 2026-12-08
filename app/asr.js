@@ -31,32 +31,35 @@ async function pruneStore(keep, dirUrl) {
   const prefix = storePath(dirUrl);
   try {
     for await (const name of dir.keys()) {
-      const base = name.replace(/\.ok$/, "");
-      if (name.startsWith(CACHE_NAME) && base.slice(CACHE_NAME.length + 18).startsWith(prefix) && !keep.has(base))
+      if (name.startsWith(CACHE_NAME) && stripName(name).startsWith(prefix) && !keep.has(name.replace(/\.ok$/, "")))
         await dir.removeEntry(name).catch(() => {});
     }
   } catch { /* keys() unsupported: leave it */ }
 }
 
-/** Bytes stored on this device per model directory name, e.g. { q4: 300e6, "large-q4": 1.3e9 }. */
-export async function storedModels() {
+const stripName = (name) => name.replace(/\.ok$/, "").slice(CACHE_NAME.length + 18); // drop the prefix and hash
+
+/** Bytes stored on this device per model, given each model's directory URL: { q4: 300e6, "large-q4": 1.3e9 }. */
+export async function storedModels(dirs) {
   const dir = await opfsDir(), out = {};
   if (!dir) return out;
+  const prefixes = Object.entries(dirs).map(([id, url]) => [id, storePath(url)]);
   try {
     for await (const [name, handle] of dir.entries()) {
       if (!name.startsWith(CACHE_NAME) || name.endsWith(".ok")) continue;
-      const m = name.match(/_models_([^_]+)_/);
-      if (m) out[m[1]] = (out[m[1]] || 0) + (await handle.getFile()).size;
+      const id = prefixes.find(([, p]) => stripName(name).startsWith(p))?.[0];
+      if (id) out[id] = (out[id] || 0) + (await handle.getFile()).size;
     }
   } catch { /* entries() unsupported */ }
   return out;
 }
 
-/** Delete every stored file of one model directory (it downloads again next time it's used). */
-export async function deleteStoredModel(model) {
+/** Delete every stored file of the model under `dirUrl` (it downloads again next time it's used). */
+export async function deleteStoredModel(dirUrl) {
   const dir = await opfsDir();
   if (!dir) return;
-  for await (const name of dir.keys()) if (name.startsWith(CACHE_NAME) && name.includes(`_models_${model}_`)) await dir.removeEntry(name).catch(() => {});
+  const prefix = storePath(dirUrl);
+  for await (const name of dir.keys()) if (name.startsWith(CACHE_NAME) && stripName(name).startsWith(prefix)) await dir.removeEntry(name).catch(() => {});
 }
 
 async function opfsDir() {
@@ -155,7 +158,7 @@ export function splitAudio(audio) {
 }
 
 export class Transcriber {
-  static async load({ base = "./", model = "q4", device = "auto", decoderDevice = null, encoder = null, onProgress } = {}) {
+  static async load({ base = "./", model = "q4", dir = `${base}models/${model}/`, device = "auto", decoderDevice = null, encoder = null, onProgress } = {}) {
     const t = new Transcriber();
     const webgpu = device !== "wasm" && "gpu" in navigator && (await navigator.gpu.requestAdapter().catch(() => null));
     t.device = webgpu ? "webgpu" : "wasm";
@@ -172,7 +175,7 @@ export class Transcriber {
     t.persisted = await navigator.storage?.persist?.().catch(() => false);
     // decoder: ONNX Runtime session, or the hand-written WebGPU runtime (?decoder=custom) with its own weight file
     // ("custom" is the default on WebGPU; ?decoder=webgpu picks ONNX Runtime's)
-    const manifest = await (await fetch(`${base}models/${model}/manifest.json`, { cache: "no-store" })).json();
+    const manifest = await (await fetch(`${dir}manifest.json`, { cache: "no-store" })).json();
     t.manifest = manifest;
     t.decoderDevice = decoderDevice || (t.device === "webgpu" && manifest.files["decoder.bin"] ? "custom" : t.device);
     if (t.decoderDevice === "custom" && (t.device !== "webgpu" || !manifest.files["decoder.bin"])) t.decoderDevice = t.device;
@@ -184,7 +187,7 @@ export class Transcriber {
     // A model file may keep its weights in "<name>.data": ONNX Runtime then uploads them straight to the GPU
     // instead of copying them through its WebAssembly heap, which never shrinks (~450 MB less memory for Nano).
     const withData = (f) => (manifest.files[`${f}.data`] ? [f, `${f}.data`] : [f]);
-    const fetchFile = (f, onProg) => fetchCached(`${base}models/${model}/${f}`, manifest.files[f].sha256, onProg);
+    const fetchFile = (f, onProg) => fetchCached(`${dir}${f}`, manifest.files[f].sha256, onProg);
     const session = (f, bufs, o) => ort.InferenceSession.create(bufs[f],
       bufs[`${f}.data`] ? { ...o, externalData: [{ path: `${f}.data`, data: bufs[`${f}.data`] }] } : o);
     const loadSession = async (f, o, onProg) => {
@@ -205,7 +208,7 @@ export class Transcriber {
     for (let i = 0; i < files.length; i++) bufs[files[i]] = got[i].buf;
     const decJson = custom ? JSON.parse(new TextDecoder().decode(bufs["decoder.json"])) : null;
     // keep every stored file of this model (e.g. the comparison decoder the benchmark loads); drop the rest
-    pruneStore(new Set(Object.entries(manifest.files).map(([f, m]) => storeName(`${base}models/${model}/${f}`, m.sha256))), `${base}models/${model}/`);
+    pruneStore(new Set(Object.entries(manifest.files).map(([f, m]) => storeName(`${dir}${f}`, m.sha256))), dir);
     try { (await caches.open(CACHE_NAME)).keys().then((ks) => ks.forEach((k) => !/\?v=/.test(k.url) && caches.open(CACHE_NAME).then((c) => c.delete(k)))); } catch { /* no Cache API */ }
     const sources = [...new Set(got.map((x) => x.source))];
     t.source = sources.join("+");
@@ -213,6 +216,7 @@ export class Transcriber {
     t0 = performance.now();
     const opts = (dev, outs) => ({
       executionProviders: [dev],
+      logSeverityLevel: 3, // errors only: the graphs carry harmless unused-initializer warnings
       graphOptimizationLevel: "all",
       ...(dev === "webgpu" && outs.length ? { preferredOutputLocation: Object.fromEntries(outs.map((o) => [o, "gpu-buffer"])) } : {}),
     });

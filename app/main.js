@@ -184,7 +184,7 @@ async function setSpeakers(on) {
     const was = $("status").textContent;
     $("status").textContent = "Loading the voice model (27 MB the first time)…";
     try {
-      voiceModel = await VoiceModel.load(undefined, { device: choice.device });
+      voiceModel = await VoiceModel.load(localModels ? undefined : VOICE_HUB, { device: choice.device });
       trackRuns(voiceModel.session, "run");
     } catch (e) {
       $("status").innerHTML = "";
@@ -232,12 +232,23 @@ const choice = {
   decoder: params.get("decoder") || null,
   encoder: params.get("encoder") || null,
 };
+// Model files come from Hugging Face; on this machine or the LAN (development) from app/models, a link to onnx/.
+// ?models=hub or ?models=local overrides.
+const HUB = {
+  q4: "https://huggingface.co/rjwittams/cohere-transcribe-2-nano-onnx-q4/resolve/main/",
+  "large-q4": "https://huggingface.co/rjwittams/cohere-transcribe-2-onnx-q4/resolve/main/",
+};
+const VOICE_HUB = "https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM/resolve/main/voxceleb_resnet34_LM.onnx";
+const devHost = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\]|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|.+\.local)$/.test(location.hostname);
+const localModels = params.get("models") ? params.get("models") === "local" : devHost;
+const modelDir = (id) => (localModels || !HUB[id] ? `models/${id}/` : HUB[id]);
 const modelName = (id) => MODELS.find((m) => m.id === id)?.name || id;
 $("engineName").textContent = modelName(choice.model);
 
 const t0 = performance.now();
 Transcriber.load({
   model: choice.model,
+  dir: modelDir(choice.model),
   device: choice.device === "wasm" ? "wasm" : "auto",
   decoderDevice: choice.decoder,
   encoder: choice.encoder,
@@ -790,8 +801,8 @@ $("engineBtn").onclick = async () => {
   const dlg = $("engine"), fs = $("fsModel");
   fs.querySelectorAll(".opt").forEach((o) => o.remove());
   const [stored, manifests] = await Promise.all([
-    storedModels(),
-    Promise.all(MODELS.map((m) => fetch(`models/${m.id}/manifest.json`, { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).catch(() => null))),
+    storedModels(Object.fromEntries(MODELS.map((m) => [m.id, modelDir(m.id)]))),
+    Promise.all(MODELS.map((m) => fetch(`${modelDir(m.id)}manifest.json`, { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).catch(() => null))),
   ]);
   MODELS.forEach((m, i) => {
     const man = manifests[i];
@@ -808,7 +819,7 @@ $("engineBtn").onclick = async () => {
       if (m.id !== choice.model) {
         const rm = document.createElement("button");
         rm.type = "button"; rm.className = "remove"; rm.textContent = "Remove";
-        rm.onclick = async (e) => { e.preventDefault(); await deleteStoredModel(m.id); s.textContent = "removed"; };
+        rm.onclick = async (e) => { e.preventDefault(); await deleteStoredModel(modelDir(m.id)); s.textContent = "removed"; };
         s.append(rm);
       }
     }

@@ -1,7 +1,13 @@
-# cohere-transcribe-web
+# Earshot
 
-[Cohere Transcribe 2 Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) (450M, Apache 2.0)
-running entirely in the browser with ONNX Runtime Web (WebGPU, falling back to WASM).
+Speech to text that stays on your device: [Cohere Transcribe 2 Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)
+(450M, Apache 2.0) running entirely in the browser with ONNX Runtime Web (WebGPU, falling back to WASM), with word
+timestamps, speaker labels from WeSpeaker voice prints, and live transcription of the microphone, another tab or a file.
+
+The model files are on Hugging Face: [cohere-transcribe-2-nano-onnx-q4](https://huggingface.co/rjwittams/cohere-transcribe-2-nano-onnx-q4)
+and, for the larger model, [cohere-transcribe-2-onnx-q4](https://huggingface.co/rjwittams/cohere-transcribe-2-onnx-q4).
+The page loads them from there, except on localhost and LAN addresses, where it uses the local build in `app/models`
+(`?models=hub` or `?models=local` overrides).
 
 ## Run
 
@@ -13,7 +19,7 @@ Open http://127.0.0.1:8790/. The engine button at the top right picks the model 
 if its files are built), the device (WebGPU or WebAssembly), the decoder (hand-written WebGPU or ONNX
 Runtime's) and the encoder precision. It shows which models are stored on the device and can remove them.
 The choice lives in the URL, so it can be linked: `?model=q4-b64` (smallest, slower encoder), `?model=q4-b32`,
-`?model=q4-traced` (the original traced decoder), `?model=large-q4`, `?decoder=webgpu` (ONNX Runtime's decoder
+`?model=q4-traced` (the original traced decoder; these three only from a local build), `?model=large-q4`, `?decoder=webgpu` (ONNX Runtime's decoder
 instead of the hand-written one), `?decoder=wasm`, `?device=wasm` (CPU only), `?encoder=fp32`.
 
 The page is split into `app/index.html` (layout and styles), `app/main.js` (UI), `app/overview.js` (the strip above the transcript:
