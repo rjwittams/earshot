@@ -250,3 +250,7 @@ higher. The real errors are mostly sub-second replies ("Yes, sir") in fast back-
 browser's screen-share dialog with "Also share tab audio". Some systems can share a whole screen's sound; a single
 window's can't be shared.
 
+## Licence
+
+Apache 2.0 (`LICENSE`). The models keep their own licences: Cohere Transcribe 2 is Apache 2.0, WeSpeaker's
+ResNet34 is CC BY 4.0. The bundled Senate hearing clips are US government work.
