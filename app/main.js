@@ -4,14 +4,12 @@ import { Transcriber, LANGUAGES, storedModels, deleteStoredModel } from "./asr.j
 import { SAMPLE_RATE } from "./features.js";
 import { LiveSession, wavBlob } from "./live.js";
 import { runBenchmark, formatResults, deviceInfo } from "./benchmark.js";
-import { KineticTranscript } from "./kinetic.js";
 import { Tape } from "./tape.js";
-import { Score } from "./score.js";
-import { Timeline } from "./timeline.js";
+import { TranscriptView } from "./transcript.js";
 import { Loudness } from "./loudness.js";
 import { VoiceModel } from "./speaker.js";
 import { Speakers } from "./speakers.js";
-import { labelled } from "./score.js";
+import { labelled } from "./words.js";
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -23,7 +21,7 @@ const names = new Intl.DisplayNames(["en"], { type: "language" });
 for (const l of LANGUAGES) $("lang").append(new Option(names.of(l), l));
 
 let asr = null, audio = null, audioName = "audio", segments = [], busy = false, live = null, lastRun = null, lastLive = null;
-window.app = { get asr() { return asr; }, get segments() { return segments; }, get timeline() { return timeline; }, get speakers() { return speakers; }, snapshot }; // for the console and tests
+window.app = { get asr() { return asr; }, get segments() { return segments; }, get view() { return tview; }, get speakers() { return speakers; }, snapshot }; // for the console and tests
 
 const mb = (b) => (b >= 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${Math.round(b / 1e6)} MB`);
 const ms = (x) => `${Math.round(x)} ms`;
@@ -43,20 +41,22 @@ player.addEventListener("pause", () => ($("play").textContent = "Play"));
 player.addEventListener("ended", () => ($("play").textContent = "Play"));
 const loudness = new Loudness();
 const playFrom = (t) => { seek(t); player.play(); };
-const score = new Score($("score"), { onSeek: playFrom, loudness });
-const timeline = new Timeline($("timeline"), { onSeek: playFrom, loudness });
-const views = { score, timeline };
-// Which transcript view is showing; the last thing rendered, so switching views can redraw it.
-let view = ["score", "timeline"].includes(localStorage.getItem("view")) ? localStorage.getItem("view") : "text", shown = { done: [] };
-for (const r of document.querySelectorAll("input[name=view]")) {
-  r.checked = r.value === view;
-  r.onchange = () => {
-    view = r.value;
-    localStorage.setItem("view", view);
-    showView();
-    rerender();
-  };
+const tview = new TranscriptView($("tview"), { onSeek: playFrom, loudness });
+// Two presets of one view: Script (words flow like text) and Timeline (words placed by time). The waveform is an
+// option for Script (Timeline always has it); squeezing words onto one line is an option for Timeline.
+let preset = localStorage.getItem("view") === "timeline" ? "timeline" : "script", shown = { done: [] };
+$("wave").checked = localStorage.getItem("wave") != null ? localStorage.getItem("wave") === "1" : localStorage.getItem("view") === "score";
+$("tlFit").checked = localStorage.getItem("tlFit") === "1";
+function applyView() {
+  for (const r of document.querySelectorAll("input[name=view]")) r.checked = r.value === preset;
+  $("waveOpt").hidden = preset === "timeline";
+  $("tlOpt").hidden = preset !== "timeline";
+  tview.set({ pace: preset === "timeline" ? "time" : "text", wave: $("wave").checked, fit: $("tlFit").checked });
 }
+for (const r of document.querySelectorAll("input[name=view]")) r.onchange = () => { preset = r.value; localStorage.setItem("view", preset); applyView(); };
+$("wave").onchange = () => { localStorage.setItem("wave", $("wave").checked ? "1" : "0"); applyView(); };
+$("tlFit").onchange = () => { localStorage.setItem("tlFit", $("tlFit").checked ? "1" : "0"); applyView(); };
+applyView();
 function rerender() {
   shown.live ? renderLive(shown.finals, shown.tentative, shown.session, shown.pending) : shown.done.length || shown.partial ? render(shown.done, shown.partial) : null;
 }
@@ -69,7 +69,7 @@ const spkUI = { // what the views need to show speakers
   chip: (id) => chip(id),
   version: () => speakers?.version || 0,
 };
-score.spk = timeline.spk = spkUI;
+tview.spk = spkUI;
 function chip(id) {
   const b = document.createElement("button");
   b.type = "button";
@@ -94,8 +94,7 @@ function nameChip(b, id) {
     if (done) return;
     done = true;
     if (save && inp.value.trim()) speakers.rename(id, inp.value);
-    score.clear();
-    rerender();
+    tview.refresh();
     voicesReadout();
   };
   inp.onkeydown = (e) => { if (e.key === "Enter") finish(true); else if (e.key === "Escape") finish(false); };
@@ -143,7 +142,7 @@ function guessSpeakers(session, pending) {
 }
 function labelSpeakers(segs, audioOf) {
   if (!speakers) return labelling;
-  labelling = labelling.then(() => speakers?.label(segs, audioOf)).then(() => { score.clear(); rerender(); }).catch((e) => console.error(e));
+  labelling = labelling.then(() => speakers?.label(segs, audioOf)).then(() => tview.refresh()).catch((e) => console.error(e));
   return labelling;
 }
 const audioOfClip = (a) => (t0, t1) => a.subarray(Math.floor(t0 * SAMPLE_RATE), Math.floor(t1 * SAMPLE_RATE));
@@ -151,7 +150,7 @@ $("spk").checked = localStorage.getItem("speakers") === "1";
 $("spk").onchange = () => { optsSummary(); setSpeakers($("spk").checked); };
 async function setSpeakers(on) {
   localStorage.setItem("speakers", on ? "1" : "0");
-  if (!on) { speakers = null; score.clear(); rerender(); voicesReadout(); return; }
+  if (!on) { speakers = null; tview.refresh(); voicesReadout(); return; }
   if (!voiceModel) {
     const was = $("status").textContent;
     $("status").textContent = "Loading the voice model (27 MB the first time)…";
@@ -177,23 +176,6 @@ async function setSpeakers(on) {
     await labelSpeakers(segments, audioOfClip(audio));
   }
 }
-
-function showView() {
-  const empty = $("out").querySelector(".empty");
-  $("score").hidden = view !== "score" || !!empty;
-  $("timeline").hidden = view !== "timeline" || !!empty;
-  $("tlOpt").hidden = view !== "timeline";
-  $("out").hidden = view !== "text" && !empty;
-}
-showView();
-$("tlFit").checked = localStorage.getItem("tlFit") === "1";
-$("timeline").classList.toggle("fit", $("tlFit").checked);
-timeline.fit = $("tlFit").checked;
-$("tlFit").onchange = () => {
-  localStorage.setItem("tlFit", $("tlFit").checked ? "1" : "0");
-  $("timeline").classList.toggle("fit", $("tlFit").checked);
-  timeline.setFit($("tlFit").checked);
-};
 
 function follow() {
   tape.setPlayhead(player.currentTime);
@@ -362,7 +344,7 @@ async function startMedia() {
   tape.setSegments([], 0);
   loudness.fromAudio(audio, SAMPLE_RATE);
   demoMeta = got.meta;
-  score.clear(); timeline.clear();
+  tview.clear();
   showTape(true);
   run();
 }
@@ -436,7 +418,7 @@ tbody.addEventListener("scroll", () => {
 });
 $("latest").onclick = () => { pinned = true; $("latest").hidden = true; tbody.scrollTop = tbody.scrollHeight; };
 const grow = new ResizeObserver(keepLatest);
-for (const id of ["out", "score", "timeline"]) grow.observe($(id));
+grow.observe($("tview"));
 
 async function run() {
   busy = true; segments = []; updateButtons();
@@ -487,97 +469,23 @@ const ts = (s, sep = ".") => {
   return `${h ? String(h).padStart(2, "0") + ":" : ""}${String(m).padStart(2, "0")}:${String(Math.floor(sec)).padStart(2, "0")}${sep}${String(msec).padStart(3, "0")}`;
 };
 
-/** A segment's text, with each timed word as a clickable span (untimed text, e.g. punctuation, stays plain). */
-let lastSpk = null; // the speaker of the last word rendered, so a label goes in where it changes
-function segmentContent(s) {
-  const frag = document.createDocumentFragment();
-  if (!s.words?.length) { frag.append(s.text || "…"); return frag; }
-  const text = s.text.normalize("NFKC");
-  let at = 0;
-  for (const w of s.words) {
-    const i = text.indexOf(w.text, at);
-    if (i < 0) continue;
-    if (i > at) frag.append(text.slice(at, i));
-    const el = document.createElement("span");
-    el.className = "w";
-    el.textContent = w.text;
-    el.dataset.start = w.start;
-    el.dataset.end = w.end;
-    el.title = `${w.start.toFixed(2)}–${w.end.toFixed(2)} s`;
-    el.onclick = () => { seek(w.start); player.play(); };
-    if (speakers && w.speaker != null && w.speaker !== lastSpk) { frag.append(chip(w.speaker)); lastSpk = w.speaker; }
-    frag.append(el);
-    at = i + w.text.length;
-  }
-  if (at < text.length) frag.append(text.slice(at));
-  return frag;
-}
-
-const kinetic = new KineticTranscript($("out"));
 function render(done, partial) {
   shown = { done, partial };
-  if (views[view]) {
-    kinetic.reset(); // also forgets its word layer, so switching back to Text rebuilds it
-    showView();
-    views[view].update(done, partial ? [partial] : []);
-    return;
-  }
-  kinetic.reset();
-  const out = $("out");
-  out.textContent = "";
-  const all = partial ? [...done, partial] : done;
-  lastSpk = null;
-  for (const s of all) {
-    const el = document.createElement("span");
-    el.className = "seg";
-    if (all.length > 1) {
-      const t = document.createElement("span");
-      t.className = "ts";
-      t.textContent = ts(s.start).replace(/\.\d+$/, "");
-      t.onclick = () => { seek(s.start); player.play(); };
-      el.append(t);
-    }
-    el.append(segmentContent(s));
-    if (s === partial) el.classList.add("pending");
-    out.append(el);
-  }
-  wordEls = [...out.querySelectorAll(".w")];
+  setEmpty(!done.length && !partial);
+  tview.update(done, partial ? [partial] : []);
 }
-
-let wordEls = [], lastWord = null;
-function highlight() {
-  const t = player.currentTime;
-  views[view]?.setPlayhead(t);
-  const w = wordEls.find((el) => t >= +el.dataset.start && t < +el.dataset.end) || null;
-  if (w !== lastWord) { lastWord?.classList.remove("now"); w?.classList.add("now"); lastWord = w; }
-}
-
 function renderLive(finals, tentative, session, pending) {
   shown = { live: true, finals, tentative, session, pending };
-  if (views[view]) {
-    kinetic.reset();
-    if (!finals.length && !tentative) { $("out").innerHTML = '<p class="empty">Listening… start speaking.</p>'; showView(); return; }
-    showView();
-    views[view].update(finals, pending?.length ? pending : tentative ? [{ text: tentative, ...pendingSpan(session, finals) }] : []);
-    return;
-  }
-  if (kinetic.update([...finals.map((s) => ({ text: s.text, final: true })), { text: tentative || "", final: false }])) return;
-  const out = $("out");
-  out.textContent = "";
-  for (const s of finals) {
-    const el = document.createElement("span");
-    el.append(segmentContent(s), " ");
-    out.append(el);
-  }
-  if (tentative) {
-    const el = document.createElement("span");
-    el.className = "seg pending";
-    el.style.display = "inline";
-    el.textContent = tentative;
-    out.append(el);
-  }
-  if (!finals.length && !tentative) out.innerHTML = '<p class="empty">Listening… start speaking.</p>';
+  const p = pending?.length ? pending : tentative ? [{ text: tentative, ...pendingSpan(session, finals) }] : [];
+  setEmpty(!finals.length && !p.length);
+  tview.update(finals, p);
 }
+function setEmpty(on, message) {
+  if (message) $("empty").textContent = message;
+  $("empty").hidden = !on;
+  $("tview").hidden = on;
+}
+function highlight() { tview.setPlayhead(player.src ? player.currentTime : null); }
 
 /** The audio the tentative text covers: from the first utterance not yet committed up to now. */
 function pendingSpan(s, finals) {
@@ -613,8 +521,8 @@ async function toggleLive(demoClip, { tab = false, meta = null } = {}) {
     tape.setSegments(segments);
     loudness.fromAudio(rec, SAMPLE_RATE);
     if (speakers) await labelSpeakers(segments, audioOfClip(rec));
-    timeline.live(false);
-    score.clear(); timeline.clear();
+    tview.live(false);
+    tview.clear();
     render(segments);
     const wasMedia = session.media;
     if (!wasMedia) {
@@ -659,16 +567,14 @@ async function toggleLive(demoClip, { tab = false, meta = null } = {}) {
   showTape(true);
   lastLive = null;
   $("stats").textContent = "";
-  kinetic.reset();
   loudness.startLive();
   speakers?.reset();
   if (speakers && meta?.voices) speakers.seed(meta.voices);
-  score.clear(); timeline.clear(); timeline.live(true);
+  tview.clear(); tview.live(true);
   shown = { done: [] };
   credit(meta);
-  $("out").innerHTML = `<p class="empty">${demoClip ? "Playing…" : tab ? "Listening to the tab…" : "Listening… start speaking."}</p>`;
+  setEmpty(true, demoClip ? "Playing…" : tab ? "Listening to the tab…" : "Listening… start speaking.");
   pinned = true;
-  showView();
   updateButtons();
   const tick = setInterval(() => {
     if (live !== session) return clearInterval(tick);
@@ -680,7 +586,7 @@ async function toggleLive(demoClip, { tab = false, meta = null } = {}) {
     await starting;
   } catch (e) {
     live = null; busy = false;
-    tape.clear(); showTape(false); timeline.live(false);
+    tape.clear(); showTape(false); tview.live(false);
     fail(tab
       ? (e.name === "NotAllowedError" ? "Sharing was cancelled." : `The sound could not be shared (${e.message}).`)
       : `The microphone is unavailable (${e.message}). Allow microphone access for this page, or choose Media to try an example.`);

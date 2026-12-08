@@ -1,0 +1,491 @@
+// The transcript view. Every way of showing the transcript is the same thing: words laid out in rows, with an
+// optional strip of waveform above each row and the speakers marked. What differs is what sets a word's place
+// along its row, the pace:
+//
+//  - text pace ("Script"): words flow like text, a paragraph per speaker turn (a screenplay), or per sentence
+//    when speakers are off. With the waveform on, each word's audio (from its start to the next word's start)
+//    is stretched under it, and a word is widened if its audio would otherwise be too squeezed to read;
+//    pauses longer than REST_S are squeezed and marked //.
+//  - time pace ("Timeline"): a fixed number of pixels per second; the audio wraps into rows of equal duration
+//    and each word sits at its start time, on a second or third line where words would collide, or squeezed
+//    onto one line (fit). Rows with no words fold into one "no words" line. Speakers get a lane above the row.
+//
+// Every row keeps pieces mapping x to time, so the waveform, hover, the playhead and seeking work the same in
+// both. Words are positioned elements that glide to their new place when a revision moves them, which is what
+// live mode looks like: tentative words are faint and settle where they land once committed.
+
+import { labelled, spread, unspaced, rtl } from "./words.js";
+
+const REST_S = 0.6; // text pace: pauses longer than this are squeezed
+const TEXT_PPS = 90; // text pace with the waveform: the fewest pixels a second of a word's audio gets
+const RULER_H = 11, LANE_GAP = 1, ROW_GAP = 12, GAP_H = 22, MAX_LANES = 3, SPK_H = 24, HEAD_H = 28, PARA_GAP = 14;
+
+export class TranscriptView {
+  /** el: the container. loudness: a Loudness (loudness.js). spk (set later): what the page knows about speakers. */
+  constructor(el, { onSeek, loudness } = {}) {
+    Object.assign(this, { el, onSeek, L: loudness, segments: [], pending: [], words: new Map(), rows: [], canvases: [],
+      playhead: null, hover: null, liveMode: false, painted: 0, opts: { pace: "text", wave: false, fit: false } });
+    el.classList.add("tview");
+    this.measure = document.createElement("canvas").getContext("2d");
+    this.widths = new Map();
+    this.sr = document.createElement("div");
+    this.sr.className = "sr-only";
+    el.append(this.sr);
+    new ResizeObserver(() => { if (this.el.clientWidth !== this.W) this.layout(); }).observe(el);
+    document.fonts?.addEventListener("loadingdone", () => { this.widths.clear(); this.layout(); });
+    matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => this.paintAll(true));
+  }
+
+  /** pace: "text" | "time"; wave: draw the waveform; fit: time pace, one squeezed line of words per row. */
+  set(opts) {
+    Object.assign(this.opts, opts);
+    this.el.dataset.pace = this.opts.pace;
+    this.el.classList.toggle("fit", this.opts.pace === "time" && this.opts.fit);
+    this.el.classList.toggle("wave", this.waveOn());
+    this.widths.clear();
+    this.decorSig = null;
+    this.layout();
+  }
+  waveOn() { return this.opts.pace === "time" || this.opts.wave; }
+
+  clear() {
+    for (const el of this.el.querySelectorAll(".tv-w, .tv-strip, .tv-deco")) el.remove();
+    Object.assign(this, { segments: [], pending: [], rows: [], canvases: [], hover: null, playhead: null, list: [], decorSig: null });
+    this.words.clear();
+    this.sr.textContent = "";
+    this.el.style.height = "";
+  }
+  /** Something about speakers changed (a name, the labels): redraw the marks. */
+  refresh() { this.decorSig = null; this.layout(); }
+
+  live(on) {
+    this.liveMode = on;
+    if (!on) return;
+    const loop = () => {
+      if (!this.liveMode) return;
+      const d = this.L.duration;
+      if (d !== this.painted) { // the audio grew
+        if (this.opts.pace === "time" && Math.floor(d / this.rowDur) !== Math.floor(this.painted / this.rowDur)) this.layout();
+        else this.paintAt(d);
+        this.painted = d;
+      }
+      requestAnimationFrame(loop);
+    };
+    requestAnimationFrame(loop);
+  }
+
+  /** segments: [{start, end, text, words}]; pending: the same, still being revised (faint; one without words
+   * gets them spread over its span). */
+  update(segments, pending = []) {
+    this.segments = segments;
+    this.pending = pending.filter((p) => p?.text?.trim());
+    this.layout();
+  }
+
+  // ---- layout -----------------------------------------------------------------------------------------------
+  font() {
+    const cs = getComputedStyle(this.el);
+    return `${cs.getPropertyValue("--tv-fs").trim() || "18px"} ${cs.fontFamily}`;
+  }
+  width(text) {
+    let w = this.widths.get(text);
+    if (w == null) {
+      this.measure.font = this.font();
+      w = this.measure.measureText(text).width;
+      this.widths.set(text, w);
+    }
+    return w;
+  }
+
+  /** All words in time order: committed ones from their alignment, pending ones faint. */
+  wordList() {
+    const list = [];
+    this.segments.forEach((s, i) => {
+      const ws = s.words?.length ? labelled(s) : spread(s).map((w) => ({ ...w, label: w.text, tent: true }));
+      ws.forEach((w, k) => list.push({ key: `${i}:${k}:${w.label}`, label: w.label, start: w.start, end: w.end, seg: i, first: k === 0,
+        tent: !!w.tent, speaker: w.speaker }));
+    });
+    this.pending.forEach((p, i) => {
+      const ws = p.words?.length ? labelled(p) : spread(p).map((w) => ({ ...w, label: w.text }));
+      ws.forEach((w, k) => list.push({ key: `p${i}:${k}:${w.label}`, label: w.label, start: w.start, end: w.end, seg: `p${i}`, first: k === 0,
+        tent: true, speaker: w.speaker, guess: !!w.guess }));
+    });
+    list.sort((a, b) => a.start - b.start);
+    list.forEach((w, i) => (w.until = Math.max(w.end, list[i + 1]?.start ?? w.end + 0.3)));
+    return list;
+  }
+
+  layout() {
+    const W = (this.W = this.el.clientWidth);
+    if (!W) return;
+    const list = (this.list = this.wordList());
+    const spkOn = !!this.spk?.active();
+    // speaker of each word as drawn: committed labels, and live guesses for words still being revised
+    for (const w of list) w.who = spkOn && w.speaker != null && (!w.tent || w.guess) ? w.speaker : null;
+    this.wave = this.waveOn();
+    this.stripH = this.opts.pace === "time" ? 36 : 22;
+    this.lineH = Math.round(parseFloat(this.font()) * (this.opts.pace === "time" ? 1.4 : 1.5));
+    const text = [...this.segments, ...this.pending].map((s) => s.text).join(" ");
+    this.noSpace = unspaced(text);
+    this.rtl = rtl(text);
+    if (this.opts.pace === "time") this.layoutTime(list, W, spkOn);
+    else this.layoutText(list, W, spkOn);
+    this.sr.textContent = this.segments.map((s) => s.text).join(" ");
+    this.place(list);
+    this.decorate();
+    this.paintAll();
+  }
+
+  /** Text pace: words flow into lines; a new paragraph at each speaker turn (or each sentence, without speakers). */
+  layoutText(list, W, spkOn) {
+    const rows = [], heads = [], wave = this.wave, space = this.noSpace ? 0 : this.width(" ");
+    const lineH = this.lineH, stripH = wave ? this.stripH + 2 : 0;
+    let y = 0, row = null, paraSpk, prevSeg = null;
+    const newRow = () => {
+      if (row) y += row.h + (wave ? 8 : 0);
+      row = { y, h: stripH + lineH, textY: y + stripH, pieces: [], words: [], x: 0 };
+      rows.push(row);
+    };
+    for (const w of list) {
+      // a new paragraph where the speaker changes; a sentence nobody is known to have said yet (labelling still
+      // running, or speakers off) starts its own, except one still being revised, which carries on the last
+      const sentence = w.first && w.seg !== prevSeg;
+      const turn = w.who != null ? w.who !== paraSpk : sentence && (!spkOn || !w.tent);
+      if (!row || turn) {
+        if (row) y += row.h + PARA_GAP;
+        row = null;
+        heads.push({ y, start: w.start, speaker: w.who, guess: !!w.guess, tent: w.tent && !w.guess });
+        y += HEAD_H;
+        newRow();
+        paraSpk = w.who;
+      }
+      prevSeg = w.seg;
+      const tw = this.width(w.label), speech = Math.max(0.05, w.end - w.start), pause = Math.max(0, w.until - w.end);
+      const shown = speech + Math.min(pause, REST_S);
+      const cw = wave ? Math.max(tw + space, shown * TEXT_PPS) : tw + space;
+      if (row.x > 0 && row.x + tw > W) newRow();
+      const x = row.x;
+      const sp = (cw * speech) / shown;
+      row.pieces.push({ x0: x, x1: x + sp, t0: w.start, t1: w.end });
+      if (w.until > w.end) row.pieces.push({ x0: x + sp, x1: x + cw, t0: w.end, t1: w.until, rest: pause > REST_S });
+      Object.assign(w, { x, y: row.textY, scale: 1, lane: 0, sound: 0 });
+      row.words.push(w);
+      row.x = x + cw;
+    }
+    if (this.rtl) { // right to left: mirror each line
+      for (const r of rows) {
+        for (const p of r.pieces) [p.x0, p.x1] = [W - p.x1, W - p.x0], [p.t0, p.t1] = [p.t1, p.t0];
+        for (const w of r.words) w.x = W - w.x - this.width(w.label);
+        r.pieces.reverse();
+      }
+    }
+    for (const r of rows) { r.t0 = r.words[0]?.start ?? 0; r.t1 = r.words.at(-1)?.until ?? r.t0; }
+    this.rows = rows;
+    this.heads = heads;
+    this.lane = [];
+    this.el.style.height = `${row ? y + row.h : 0}px`;
+  }
+
+  /** Time pace: rows of equal duration; words at their start times, in lanes where they collide or squeezed. */
+  layoutTime(list, W, spkOn) {
+    const fit = this.opts.fit;
+    // stacked: ~7 s a row on a laptop, ~5 s on a phone. squeezed: one line of words, so a larger scale
+    this.pps = fit ? Math.min(170, Math.max(80, W / 5)) : Math.min(120, Math.max(55, W / 7));
+    // squeezed rows keep a margin each side, so a word near the end of a row can run on rather than be crushed
+    this.G = fit ? Math.round(Math.min(64, Math.max(32, W * 0.06))) : 0;
+    const G = this.G, pps = this.pps, lineH = this.lineH;
+    this.rowDur = (W - 2 * G) / pps;
+    const extent = Math.max(this.L.duration, list.at(-1)?.end || 0, 0.1);
+    const nRows = Math.ceil(extent / this.rowDur);
+    const byRow = Array.from({ length: nRows }, () => []);
+    for (const w of list) byRow[Math.min(nRows - 1, Math.floor(w.start / this.rowDur))].push(w);
+    const rows = [], gaps = [];
+    let y = 0, emptyFrom = null;
+    const closeGap = (to) => {
+      if (emptyFrom == null) return;
+      gaps.push({ from: emptyFrom * this.rowDur, to: to * this.rowDur, y });
+      y += GAP_H; emptyFrom = null;
+    };
+    for (let r = 0; r < nRows; r++) {
+      const ws = byRow[r], last = r === nRows - 1;
+      if (!ws.length && !last) { if (emptyFrom == null) emptyFrom = r; continue; }
+      closeGap(r);
+      const t0 = r * this.rowDur, t1 = t0 + this.rowDur, ends = [], top = y;
+      if (spkOn) y += SPK_H;
+      const textY = y + this.stripH + 3;
+      for (const w of ws) {
+        const width = this.width(w.label);
+        let x = Math.max(0, G + (w.start - t0) * pps);
+        if (fit) { // one line: squeeze a word into the time before the next one starts (or the margin ends)
+          const room = Math.min((w.until - w.start) * pps, W - x) - 5;
+          const scale = width > room ? Math.max(0.45, room / width) : 1;
+          if (x + width * scale > W) x = Math.max(0, W - width * scale);
+          ends[0] = x + width * scale;
+          Object.assign(w, { x, y: textY, lane: 0, scale, sound: (w.end - w.start) * pps });
+          continue;
+        }
+        if (x + width > W) x = Math.max(0, W - width);
+        let lane = ends.findIndex((e) => e + 6 <= x);
+        if (lane < 0 && ends.length < MAX_LANES) lane = ends.length;
+        if (lane < 0) { // all lanes busy: the one that frees up first, pushed right
+          lane = ends.indexOf(Math.min(...ends));
+          x = Math.min(ends[lane] + 6, Math.max(0, W - width));
+        }
+        ends[lane] = x + width;
+        Object.assign(w, { x, y: textY + lane * (lineH + LANE_GAP), lane, scale: 1, sound: 0 });
+      }
+      // one piece across the row; the margins repeat the neighbouring rows' audio, faint
+      rows.push({ r, t0, t1, top, y, textY, words: ws, ruler: true,
+        pieces: [{ x0: 0, x1: W, t0: t0 - G / pps, t1: t1 + G / pps }], h: y - top + this.stripH + 3 + Math.max(1, ends.length) * (lineH + LANE_GAP) });
+      y += this.stripH + 3 + Math.max(1, ends.length) * (lineH + LANE_GAP) + ROW_GAP;
+    }
+    this.rows = rows;
+    this.gaps = gaps;
+    this.heads = [];
+    // the speaker lane: turns of consecutive words by one speaker
+    const turns = [];
+    for (const w of list) {
+      if (w.who == null) continue;
+      const last = turns.at(-1);
+      if (last?.speaker === w.who) last.end = w.end;
+      else turns.push({ speaker: w.who, start: w.start, end: w.end, guess: w.guess });
+    }
+    this.lane = spkOn ? turns : [];
+    this.el.style.height = `${y}px`;
+  }
+
+  /** Move word elements to their places, reusing an element of the same text where the key changed (a
+   * tentative word that has just been committed glides instead of popping). */
+  place(list) {
+    const old = this.words, next = new Map(), spare = [];
+    const keys = new Set(list.map((w) => w.key));
+    for (const [k, el] of old) if (!keys.has(k)) spare.push(el);
+    for (const w of list) {
+      let el = old.get(w.key);
+      if (!el) {
+        const i = spare.findIndex((e) => e._label === w.label);
+        if (i >= 0) [el] = spare.splice(i, 1);
+      }
+      if (!el) {
+        el = document.createElement("span");
+        el.className = "tv-w enter";
+        el._label = null;
+        el.style.transform = `translate(${w.x}px, ${w.y + 6}px)`;
+        this.el.append(el);
+        requestAnimationFrame(() => el.classList.remove("enter"));
+      }
+      if (el._label !== w.label) { el.textContent = w.label; el._label = w.label; }
+      el.classList.toggle("tent", w.tent);
+      el.style.setProperty("--lane", w.lane);
+      el.style.setProperty("--c", w.who != null ? `var(--spk${w.who % 6})` : "");
+      el.style.transform = `translate(${w.x}px, ${w.y}px)${w.scale !== 1 ? ` scaleX(${w.scale})` : ""}`;
+      el.style.setProperty("--sound", `${w.sound / w.scale}px`);
+      el.onclick = w.tent ? null : () => this.onSeek?.(w.start);
+      el.onmouseenter = () => { this.hover = [w.start, w.end]; this.paintAt(w.start); };
+      el.onmouseleave = () => { this.hover = null; this.paintAt(w.start); };
+      el.title = w.tent ? "" : `${w.start.toFixed(2)}–${w.end.toFixed(2)} s`;
+      el._w = w;
+      next.set(w.key, el);
+    }
+    for (const el of spare) { // fade out where they were
+      el.classList.add("exit");
+      el._w = null;
+      setTimeout(() => el.remove(), 300);
+    }
+    this.words = next;
+  }
+
+  /** Paragraph heads (text pace), the speaker lane and "no words" lines (time pace). Rebuilt only when they
+   * change, so a speaker label being renamed survives live updates. */
+  decorate() {
+    const items = [], W = this.W;
+    for (const h of this.heads) items.push({ kind: "head", ...h });
+    for (const g of this.gaps || []) if (this.opts.pace === "time") items.push({ kind: "gap", ...g });
+    if (this.opts.pace === "time") {
+      const G = this.G, pps = this.pps;
+      for (const row of this.rows) {
+        const xOf = (t) => G + (t - row.t0) * pps;
+        let chipEnd = -Infinity;
+        for (const tn of this.lane) {
+          if (tn.end <= row.t0 || tn.start >= row.t1) continue;
+          const x0 = xOf(Math.max(tn.start, row.t0)), x1 = Math.min(W, xOf(Math.min(tn.end, row.t1)));
+          items.push({ kind: "bar", x: x0, w: Math.max(2, x1 - x0), y: row.top + 9, speaker: tn.speaker, guess: tn.guess });
+          const cont = tn.start < row.t0;
+          const cw = this.spk.name(tn.speaker).length * 7 + 18;
+          let x = Math.min(x0, W - cw);
+          if (x < chipEnd + 4) { if (cont) continue; x = chipEnd + 4; } // a continuation label gives way
+          chipEnd = x + cw;
+          items.push({ kind: "chip", cont, x, y: row.top, speaker: tn.speaker, guess: tn.guess });
+        }
+      }
+    }
+    const sig = `${this.spk?.version?.() ?? 0}|${W}|${this.opts.pace}|` + items.map((i) => `${i.kind}${i.speaker ?? ""}${i.guess ? "?" : ""}${i.tent ? "~" : ""}${i.cont ? "c" : ""}@${i.x | 0},${i.y | 0},${i.w | 0},${i.start ?? i.from ?? ""}`).join(";");
+    if (sig === this.decorSig) return;
+    this.decorSig = sig;
+    this.el.querySelectorAll(".tv-deco").forEach((e) => e.remove());
+    for (const i of items) {
+      let e;
+      if (i.kind === "head") {
+        e = document.createElement("div");
+        e.className = "tv-deco tv-head" + (i.tent ? " tent" : "");
+        if (i.speaker != null) e.append(this.chipFor(i.speaker, i.guess));
+        const t = document.createElement("button");
+        t.type = "button";
+        t.className = "tv-time";
+        t.textContent = clock(i.start);
+        t.title = "Play from here";
+        t.onclick = () => this.onSeek?.(i.start);
+        e.append(t);
+        e.style.transform = `translateY(${i.y}px)`;
+      } else if (i.kind === "gap") {
+        e = document.createElement("div");
+        e.className = "tv-deco tv-gap";
+        e.textContent = `${clock(i.from)}–${clock(i.to)}, no words`;
+        e.style.transform = `translateY(${i.y}px)`;
+      } else if (i.kind === "bar") {
+        e = document.createElement("div");
+        e.className = "tv-deco tv-turn" + (i.guess ? " guess" : "");
+        e.style.width = `${i.w}px`;
+        e.style.setProperty("--c", `var(--spk${i.speaker % 6})`);
+        e.style.transform = `translate(${i.x}px, ${i.y}px)`;
+      } else {
+        e = this.chipFor(i.speaker, i.guess);
+        e.classList.add("tv-deco", "tv-lane-chip");
+        if (i.cont) { e.classList.add("cont"); e.title = `${this.spk.name(i.speaker)}, continued. ${e.title}`; }
+        e.style.transform = `translate(${i.x}px, ${i.y}px)`;
+      }
+      this.el.append(e);
+    }
+  }
+  chipFor(id, guess) {
+    const c = this.spk.chip(id);
+    if (guess) { c.classList.add("guess"); c.title = `A first guess; checked when the sentence is done. ${c.title}`; }
+    return c;
+  }
+
+  // ---- painting ---------------------------------------------------------------------------------------------
+  colors() {
+    const cs = getComputedStyle(this.el), v = (n) => cs.getPropertyValue(n).trim();
+    return { tape: v("--tape"), soft: v("--tape-soft"), muted: v("--graphite"), rule: v("--rule"), ink: v("--ink"), signal: v("--signal"),
+      spk: [0, 1, 2, 3, 4, 5].map((i) => v(`--spk${i}`)) };
+  }
+  paintAll(force = false) {
+    if (!this.wave) { for (const c of this.canvases) c.remove(); this.canvases = []; return; }
+    const C = this.colors();
+    while (this.canvases.length > this.rows.length) this.canvases.pop().remove();
+    this.rows.forEach((row, i) => this.paint(row, i, C, force));
+  }
+  paintAt(t) {
+    if (!this.wave) return;
+    this.rows.forEach((row, i) => {
+      const [a, b] = span(row);
+      if (t >= a && t <= b) this.paint(row, i);
+    });
+    const last = this.rows.length - 1;
+    if (this.liveMode && last >= 0 && t > span(this.rows[last])[1]) this.paint(this.rows[last], last);
+  }
+
+  paint(row, i, C = this.colors(), force = false) {
+    let c = this.canvases[i];
+    if (!c) {
+      c = document.createElement("canvas");
+      c.className = "tv-strip";
+      c.setAttribute("aria-hidden", "true");
+      c.onpointerdown = (e) => { const t = c._row && tAt(c._row, e.offsetX); if (t != null) this.onSeek?.(Math.max(0, t)); };
+      this.el.prepend(c);
+      this.canvases[i] = c;
+    }
+    c._row = row;
+    const dpr = devicePixelRatio || 1, W = this.W, H = this.stripH, time = !!row.ruler;
+    const [a, b] = span(row);
+    const inRow = (t) => t != null && t >= a && t <= b;
+    const live = this.liveMode && this.L.duration >= a - 1 && this.L.duration <= b + 1 ? this.L.duration.toFixed(2) : "";
+    const sig = [W, H, row.y, row.pieces.map((p) => `${p.x0 | 0}:${p.x1 | 0}:${p.t0.toFixed(2)}:${p.t1.toFixed(2)}`).join(","),
+      row.words.map((w) => `${w.key}${w.tent ? "~" : ""}${w.who ?? ""}`).join(","), inRow(this.playhead) ? this.playhead.toFixed(2) : this.playhead != null && this.playhead > b ? "after" : "",
+      this.hover && this.hover[1] > a && this.hover[0] < b ? this.hover.join() : "", live].join("|");
+    if (!force && c._sig === sig) return;
+    c._sig = sig;
+    if (c.width !== Math.round(W * dpr) || c.height !== Math.round(H * dpr)) { c.width = Math.round(W * dpr); c.height = Math.round(H * dpr); }
+    c.style.transform = `translateY(${row.y}px)`;
+    const g = c.getContext("2d");
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, W, H);
+    const top = time ? RULER_H : 0, half = (H - top - (time ? 6 : 3)) / 2, mid = top + 1 + half;
+    const words = row.words, ph = this.playhead;
+    const wordAt = (t) => { // the word whose audio t is in (words are in time order)
+      let lo = 0, hi = words.length - 1, f = -1;
+      while (lo <= hi) { const m = (lo + hi) >> 1; if (words[m].start <= t) { f = m; lo = m + 1; } else hi = m - 1; }
+      return f >= 0 && t < words[f].until ? words[f] : null;
+    };
+    const xs = row.pieces;
+    // the hovered word's audio, highlighted
+    if (this.hover && this.hover[1] > a && this.hover[0] < b) {
+      g.fillStyle = C.soft;
+      for (const p of xs) {
+        const lo = Math.max(this.hover[0], Math.min(p.t0, p.t1)), hi = Math.min(this.hover[1], Math.max(p.t0, p.t1));
+        if (hi > lo) { const x0 = xAt(p, lo), x1 = xAt(p, hi); g.fillRect(Math.min(x0, x1), top, Math.abs(x1 - x0), H - top); }
+      }
+    }
+    g.fillStyle = C.rule;
+    for (const p of xs) g.fillRect(p.x0, mid - 0.5, p.x1 - p.x0, 1);
+    const core = (t) => !time || (t >= row.t0 && t < row.t1);
+    for (const p of xs) {
+      for (let x = Math.floor(p.x0); x < p.x1; x++) {
+        const t = p.t0 + ((x + 0.5 - p.x0) / (p.x1 - p.x0)) * (p.t1 - p.t0);
+        if (t < 0 || t > this.L.duration) continue;
+        const w = wordAt(t);
+        const amp = Math.max(0.5, this.L.amp(t) * half);
+        g.fillStyle = !w ? C.muted : w.who != null ? C.spk[w.who % 6] : w.tent ? C.muted : C.tape;
+        g.globalAlpha = (!w ? 0.35 : w.tent ? (w.who != null ? 0.45 : 0.55) : 0.9) * (core(t) ? (ph != null && t > ph ? 0.4 : 1) : 0.3);
+        g.fillRect(x, mid - amp, 1, amp * 2);
+      }
+    }
+    g.globalAlpha = 1;
+    // a tick where each word starts: the words hang from these
+    for (const w of words) {
+      const p = xs.find((q) => w.start >= Math.min(q.t0, q.t1) && w.start <= Math.max(q.t0, q.t1));
+      if (!p) continue;
+      g.fillStyle = w.tent ? C.muted : C.ink;
+      g.fillRect(Math.round(xAt(p, w.start)), H - 4, 1, 4);
+    }
+    // a break mark where a pause was squeezed
+    g.strokeStyle = C.muted; g.lineWidth = 1.2;
+    for (const p of xs) if (p.rest) {
+      const x = (p.x0 + p.x1) / 2;
+      g.beginPath();
+      for (const dx of [-2.5, 2.5]) { g.moveTo(x + dx - 2, mid + 6); g.lineTo(x + dx + 2, mid - 6); }
+      g.stroke();
+    }
+    if (time) { // seconds along the top, the row's start time at its left
+      g.fillStyle = C.muted;
+      g.font = `10px ${getComputedStyle(this.el).fontFamily}`;
+      const label = clock(row.t0), lw = g.measureText(label).width + 6, p = xs[0];
+      g.fillText(label, 0, 8);
+      for (let s = Math.ceil(row.t0); s < row.t1; s++) { const x = xAt(p, s); if (x > lw) g.fillRect(x, s % 5 ? 6 : 3, 1, s % 5 ? 3 : 6); }
+    }
+    if (inRow(ph)) {
+      const p = xs.find((q) => ph >= Math.min(q.t0, q.t1) && ph <= Math.max(q.t0, q.t1));
+      if (p && (!time || core(ph))) { g.fillStyle = C.ink; g.fillRect(Math.round(xAt(p, ph)) - 1, top, 2, H - top); }
+    }
+    if (live && time && core(this.L.duration)) {
+      g.fillStyle = C.signal;
+      g.beginPath(); g.arc(Math.min(W - 4, xAt(xs[0], this.L.duration) + 4), mid, 3.5, 0, Math.PI * 2); g.fill();
+    }
+  }
+
+  setPlayhead(t) {
+    const prev = this.playhead;
+    this.playhead = t;
+    if (prev != null) this.paintAt(prev);
+    if (t != null) this.paintAt(t);
+    for (const el of this.words.values()) el.classList.toggle("now", t != null && !el._w.tent && t >= el._w.start && t < el._w.end);
+  }
+}
+
+const span = (row) => [Math.min(...row.pieces.map((p) => Math.min(p.t0, p.t1))), Math.max(...row.pieces.map((p) => Math.max(p.t0, p.t1)))];
+const xAt = (p, t) => p.x0 + ((t - p.t0) / (p.t1 - p.t0 || 1)) * (p.x1 - p.x0);
+function tAt(row, x) {
+  const p = row.pieces.find((q) => x >= q.x0 && x < q.x1);
+  return p ? p.t0 + ((x - p.x0) / (p.x1 - p.x0)) * (p.t1 - p.t0) : null;
+}
+const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;

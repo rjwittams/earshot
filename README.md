@@ -18,10 +18,7 @@ instead of the hand-written one), `?decoder=wasm`, `?device=wasm` (CPU only), `?
 
 The page is split into `app/index.html` (layout and styles), `app/main.js` (UI), `app/tape.js` (the audio strip:
 the last 20 s scrolling past in live mode, the whole clip with word marks and a seekable playhead for files),
-`app/kinetic.js` (the animated live transcript), `app/score.js` (the Score view: each word under its own stretch of waveform, like lyrics under
-notes, with long pauses squeezed and marked //), `app/timeline.js` (the Timeline view: the waveform on a fixed
-time scale wrapped into rows, words hanging from their start times and gliding as live mode revises them),
-`app/loudness.js` (the level data both views draw),
+`app/transcript.js` (the transcript view, below) with `app/words.js`, `app/loudness.js` (the level data it draws),
 `app/speaker.js` + `app/fbank.js` + `app/speakers.js` (the Speakers option; see below) and `app/meters.js` (the readout's measurements: GPU buffers
 allocated through WebGPU, JS + WebAssembly memory via `measureUserAgentSpecificMemory` where the page is
 cross-origin isolated, main-thread busy time, model busy time, CPU pressure where `PressureObserver` exists,
@@ -166,6 +163,27 @@ Record with "Live" ticked transcribes while you speak, following simonw/cohere-t
 splits speech into utterances, the open utterance is re-transcribed every 0.3 s of new audio, and it is
 committed (with word timestamps) after 1 s of silence or force-split at a quiet point after 20 s.
 
+## Sources and the transcript view
+
+The audio comes from the microphone, another tab (or the screen), or media: an example, a file opened or dropped
+on the page, or an earlier recording. Media plays along (transcribed as it plays, the same path as live audio) or
+runs ahead (transcribed as fast as the device allows, then played back).
+
+The transcript is one view (`app/transcript.js`) with two presets. Both lay words out in rows with an optional
+strip of waveform above each row and the speakers marked; they differ in what sets a word's place along its row:
+
+- **Script** (text pace): words flow like text, a paragraph per speaker turn with the speaker's name, like a
+  screenplay (a paragraph per sentence without speakers). With Waveform on, each word's audio, from its start to
+  the next word's start, is stretched under it; a word widens if its audio would be squeezed past 90 px/s, and
+  pauses over 0.6 s are squeezed and marked //.
+- **Timeline** (time pace): a fixed scale, the audio wrapped into rows of equal duration, each word at its start
+  time on a second or third line where words collide, or squeezed onto one line. Speakers get a lane above each
+  row. Rows without words fold into one line.
+
+Every row keeps a map from x to time, so the waveform, hover, the playhead and seeking work the same in both.
+Words are positioned elements that glide when a revision moves them: in live mode tentative words are faint and
+settle where they land once committed.
+
 ## Speakers
 
 The Speakers checkbox labels who said what. Each sentence is cut into phrases at pauses; every phrase of 1 s or
@@ -177,7 +195,7 @@ of the Kaldi filterbank WeSpeaker was trained on; it matches torchaudio to 2e-4 
 recordings name a speaker whose print is within 0.5 of a saved one. Saved voices are listed under Voices, with Forget.
 
 In live mode a sentence is labelled once it is committed (after a 1 s pause, or 20 s), which can leave the labels
-well behind the words. So the Timeline also guesses early: each finished phrase of the sentence still being spoken
+well behind the words. So the transcript also guesses early: each finished phrase of the sentence still being spoken
 goes to the closest voice heard so far (dotted label; nobody's voice print changes), and the committed sentence's
 labelling replaces the guess. A voice print costs ~15-45 ms on an M-series GPU, so guesses are budgeted by their own
 share of the GPU (at most 10% of the last 10 s), and skip entirely while committed sentences wait for the model or
@@ -203,6 +221,7 @@ and 91% (Britt) of words get the right speaker; labelling each phrase with its m
 and many remaining mismatches are lines the live captioner attributed to the wrong person, so the true figure is
 higher. The real errors are mostly sub-second replies ("Yes, sir") in fast back-and-forth.
 
-"Listen to a tab" (desktop Chrome and Edge) transcribes another tab's sound, e.g. a video playing there, through the
-browser's screen-share dialog with "Also share tab audio".
+"Tab or screen" (desktop Chrome and Edge) transcribes another tab's sound, e.g. a video playing there, through the
+browser's screen-share dialog with "Also share tab audio". Some systems can share a whole screen's sound; a single
+window's can't be shared.
 
