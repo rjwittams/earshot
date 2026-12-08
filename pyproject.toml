@@ -1,0 +1,17 @@
+[project]
+name = "cohere-transcribe-web"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "huggingface-hub>=2.6.0",
+    "librosa>=1.0.1",
+    "onnx>=1.23.2",
+    "onnxruntime>=1.32.0",
+    "onnxscript>=0.7.2",
+    "soundfile>=0.14.0",
+    "torch>=2.15.0",
+    "transformers[audio]",
+]
+
+[tool.uv.sources]
+transformers = { git = "https://github.com/huggingface/transformers" }

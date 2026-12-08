@@ -1,0 +1,6 @@
+.venv/
+models/
+onnx/
+__pycache__/
+tests/fixtures/long.wav
+.certs/

@@ -1,0 +1,359 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Transcribe in the Browser</title>
+<style>
+  :root {
+    --bg: #f7f6f3; --panel: #ffffff; --ink: #1c1b19; --muted: #6b6860; --line: #e2dfd8;
+    --accent: #2f5d50; --accent-ink: #ffffff; --warn: #9a3b1f; --hl: #e8f0ec;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #151514; --panel: #1e1e1c; --ink: #ecebe6; --muted: #9b988f; --line: #33322f;
+      --accent: #7fb8a4; --accent-ink: #10211b; --warn: #e48a6b; --hl: #23302b; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+    font: 15px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 32px 16px 64px; }
+  h1 { font-size: 22px; margin: 0 0 4px; letter-spacing: -0.01em; }
+  .sub { color: var(--muted); margin: 0 0 24px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+  .drop { border: 1.5px dashed var(--line); border-radius: 8px; padding: 28px 16px; text-align: center; color: var(--muted); cursor: pointer; }
+  .drop.over { border-color: var(--accent); background: var(--hl); color: var(--ink); }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 12px; }
+  label { color: var(--muted); font-size: 13px; display: flex; gap: 6px; align-items: center; }
+  select, button { font: inherit; font-size: 14px; border-radius: 7px; border: 1px solid var(--line);
+    background: var(--panel); color: var(--ink); padding: 6px 10px; }
+  button { cursor: pointer; }
+  button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+  button:disabled { opacity: .5; cursor: default; }
+  button.rec { color: var(--warn); }
+  .grow { flex: 1; }
+  .status { font-size: 13px; color: var(--muted); min-height: 20px; }
+  .bar { height: 4px; background: var(--line); border-radius: 2px; overflow: hidden; margin-top: 8px; }
+  .bar > div { height: 100%; width: 0; background: var(--accent); transition: width .15s; }
+  audio { width: 100%; margin-top: 12px; }
+  #out { white-space: pre-wrap; min-height: 80px; font-size: 16px; line-height: 1.6; }
+  .seg { display: block; padding: 2px 4px; margin: 0 -4px; border-radius: 4px; cursor: pointer; }
+  .seg:hover { background: var(--hl); }
+  .seg .ts { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); margin-right: 8px; }
+  .pending { color: var(--muted); }
+  .stats { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); margin-top: 10px; }
+  .err { color: var(--warn); }
+  button.live { color: var(--accent); }
+  button.on { background: var(--warn); color: #fff; border-color: var(--warn); }
+  .meter { width: 60px; height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; }
+  .meter > div { height: 100%; width: 0; background: var(--accent); }
+  .tentative { color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Transcribe in the browser</h1>
+  <p class="sub">Cohere Transcribe 2 Nano running locally with ONNX Runtime Web. Audio never leaves this page.</p>
+
+  <div class="panel">
+    <div class="status" id="modelStatus">Loading model…</div>
+    <div class="bar"><div id="modelBar"></div></div>
+  </div>
+
+  <div class="panel">
+    <div class="drop" id="drop">Drop an audio or video file here, or click to choose<input type="file" id="file" accept="audio/*,video/*" hidden></div>
+    <div class="row">
+      <button id="rec" class="rec">● Record</button>
+      <label title="Transcribe while you speak; otherwise transcribe when you stop"><input type="checkbox" id="liveMode" checked> Live</label>
+      <div class="meter" id="meter" hidden><div></div></div>
+      <label>Language
+        <select id="lang"><option value="">Auto-detect</option></select>
+      </label>
+      <label>Mode
+        <select id="mode"><option value="verbatim">Verbatim</option><option value="clean">Clean</option></select>
+      </label>
+      <span class="grow"></span>
+      <button id="go" class="primary" disabled>Transcribe</button>
+    </div>
+    <audio id="player" controls hidden></audio>
+    <div class="status" id="status"></div>
+  </div>
+
+  <div class="panel">
+    <div id="out"><span class="pending">The transcript will appear here.</span></div>
+    <div class="row">
+      <button id="copy" disabled>Copy text</button>
+      <button id="srt" disabled>Download SRT</button>
+      <button id="json" disabled>Download JSON</button>
+    </div>
+    <div class="stats" id="stats"></div>
+  </div>
+</main>
+
+<script src="bench.js"></script>
+<script type="module">
+import { Transcriber, LANGUAGES } from "./asr.js";
+import { SAMPLE_RATE } from "./features.js";
+import { LiveSession, wavBlob } from "./live.js";
+
+const $ = (id) => document.getElementById(id);
+const names = new Intl.DisplayNames(["en"], { type: "language" });
+for (const l of LANGUAGES) $("lang").append(new Option(names.of(l), l));
+
+const params = new URLSearchParams(location.search);
+let live = null;
+let asr = null, audio = null, audioName = "audio", segments = [], busy = false;
+
+const fmtMB = (b) => (b / 2 ** 20).toFixed(0);
+const t0 = performance.now();
+Transcriber.load({
+  model: params.get("model") || "q4",
+  device: params.get("device") || "auto",
+  decoderDevice: params.get("decoder"),
+  onProgress: (got, total) => {
+    $("modelStatus").textContent = `Downloading model… ${fmtMB(got)}${total ? " / " + fmtMB(total) : ""} MB`;
+    if (total) $("modelBar").style.width = `${(100 * got) / total}%`;
+  },
+}).then((t) => {
+  asr = t;
+  $("modelBar").style.width = "100%";
+  const from = { opfs: "from local storage", cache: "from browser cache", network: "downloaded" }[t.source] || t.source;
+  $("modelStatus").textContent = `Model ready on ${t.device === "webgpu" ? "WebGPU" : "CPU (WASM)"} in ${((performance.now() - t0) / 1000).toFixed(1)} s ` +
+    `(${from} ${(t.loadMs / 1000).toFixed(1)} s, initialised ${(t.initMs / 1000).toFixed(1)} s${t.persisted ? "" : ", storage not persistent"})` +
+    `${t.decoderDevice !== t.device ? ` · decoder on ${t.decoderDevice}` : ""}`;
+  updateButtons();
+}).catch((e) => {
+  console.error(e);
+  $("modelStatus").innerHTML = `<span class="err">Could not load the model: ${e.message}</span>`;
+});
+
+function updateButtons() {
+  $("go").disabled = !asr || !audio || busy;
+  $("rec").disabled = live ? false : !!recorder ? false : busy || ($("liveMode").checked && !asr);
+  $("liveMode").disabled = !!live || !!recorder;
+  for (const id of ["copy", "srt", "json"]) $(id).disabled = !segments.length || busy;
+}
+
+async function decode(blob) {
+  const ctx = new AudioContext({ sampleRate: SAMPLE_RATE });
+  try {
+    const buf = await ctx.decodeAudioData(await blob.arrayBuffer());
+    const out = new Float32Array(buf.length);
+    for (let c = 0; c < buf.numberOfChannels; c++) {
+      const ch = buf.getChannelData(c);
+      for (let i = 0; i < out.length; i++) out[i] += ch[i] / buf.numberOfChannels;
+    }
+    return out;
+  } finally {
+    ctx.close();
+  }
+}
+
+async function setAudio(blob, name) {
+  $("status").textContent = "Decoding audio…";
+  try {
+    audio = await decode(blob);
+    audioName = name.replace(/\.[^.]+$/, "") || "audio";
+    $("player").src = URL.createObjectURL(blob);
+    $("player").hidden = false;
+    $("status").textContent = `${name} · ${(audio.length / SAMPLE_RATE).toFixed(1)} s`;
+  } catch (e) {
+    audio = null;
+    $("status").innerHTML = `<span class="err">Could not decode that file: ${e.message}</span>`;
+  }
+  updateButtons();
+  if (audio && asr && !busy) run();
+}
+
+$("drop").onclick = () => $("file").click();
+$("file").onchange = (e) => e.target.files[0] && setAudio(e.target.files[0], e.target.files[0].name);
+$("drop").ondragover = (e) => { e.preventDefault(); $("drop").classList.add("over"); };
+$("drop").ondragleave = () => $("drop").classList.remove("over");
+$("drop").ondrop = (e) => {
+  e.preventDefault(); $("drop").classList.remove("over");
+  const f = e.dataTransfer.files[0];
+  if (f) setAudio(f, f.name);
+};
+
+let recorder = null;
+$("rec").onclick = () => (live || (!recorder && $("liveMode").checked) ? toggleLive() : toggleRecord());
+$("liveMode").onchange = updateButtons;
+
+async function toggleRecord() {
+  if (recorder) { recorder.stop(); return; }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const parts = [];
+    recorder = new MediaRecorder(stream);
+    recorder.ondataavailable = (e) => parts.push(e.data);
+    recorder.onstop = () => {
+      stream.getTracks().forEach((t) => t.stop());
+      recorder = null;
+      updateButtons();
+      $("rec").textContent = "● Record";
+      setAudio(new Blob(parts, { type: parts[0]?.type }), "recording");
+    };
+    recorder.start();
+    updateButtons();
+    $("rec").textContent = "■ Stop";
+    $("status").textContent = "Recording…";
+  } catch (e) {
+    $("status").innerHTML = `<span class="err">Microphone unavailable: ${e.message}</span>`;
+  }
+};
+
+const ts = (s, sep = ".") => {
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+  const ms = Math.round((sec % 1) * 1000);
+  return `${h ? String(h).padStart(2, "0") + ":" : ""}${String(m).padStart(2, "0")}:${String(Math.floor(sec)).padStart(2, "0")}${sep}${String(ms).padStart(3, "0")}`;
+};
+
+function render(done, partial) {
+  const out = $("out");
+  out.textContent = "";
+  const all = partial ? [...done, partial] : done;
+  for (const s of all) {
+    const el = document.createElement("span");
+    el.className = "seg";
+    if (all.length > 1) {
+      const t = document.createElement("span");
+      t.className = "ts";
+      t.textContent = ts(s.start).replace(/\.\d+$/, "");
+      el.append(t);
+    }
+    el.append(s.text || "…");
+    if (s === partial) el.classList.add("pending");
+    el.onclick = () => { $("player").currentTime = s.start; $("player").play(); };
+    out.append(el);
+  }
+}
+
+async function toggleLive() {
+  if (live) {
+    $("rec").disabled = true;
+    $("status").textContent = "Finishing…";
+    const { finals, audio: rec } = await live.stop();
+    live = null;
+    $("rec").textContent = "● Record";
+    $("meter").hidden = true;
+    segments = finals;
+    audio = rec;
+    audioName = "live";
+    $("player").src = URL.createObjectURL(wavBlob(rec));
+    $("player").hidden = false;
+    render(segments);
+    $("status").textContent = `Live session · ${(rec.length / SAMPLE_RATE).toFixed(1)} s`;
+    busy = false;
+    updateButtons();
+    return;
+  }
+  busy = true;
+  segments = [];
+  updateButtons();
+  live = new LiveSession(asr, {
+    language: $("lang").value || null,
+    mode: $("mode").value,
+    onLevel: (l) => ($("meter").firstChild.style.width = `${Math.min(100, l * 400)}%`),
+    onUpdate: ({ finals, tentative, latencyMs, error }) => {
+      renderLive(finals, tentative);
+      if (error) $("status").innerHTML = `<span class="err">${error.message}</span>`;
+      else if (latencyMs) $("stats").textContent = `model ${(latencyMs / 1000).toFixed(2)} s per update · ${asr.device}`;
+    },
+  });
+  const starting = live.start(); // creates the AudioContext synchronously inside the click (iOS)
+  const session = live;
+  const tick = setInterval(() => {
+    if (live !== session) return clearInterval(tick);
+    const d = session.debug();
+    $("status").textContent = `Live · heard ${d.heard.toFixed(1)} s · audio ${d.ctx} @ ${d.rate} Hz · ` +
+      `${d.inSpeech ? `speech ${d.segSeconds.toFixed(1)} s` : "waiting for speech"} · ` +
+      `${d.partials} updates · ${d.finals} committed${d.queued ? ` · ${d.queued} queued` : ""}${d.busy ? " · model busy" : ""}`;
+  }, 250);
+  $("rec").textContent = "■ Stop";
+  $("meter").hidden = false;
+  $("player").hidden = true;
+  $("stats").textContent = "";
+  $("out").innerHTML = '<span class="pending">Listening…</span>';
+  updateButtons();
+  try {
+    await starting;
+  } catch (e) {
+    live = null; busy = false;
+    $("rec").textContent = "● Record"; $("meter").hidden = true;
+    $("status").innerHTML = `<span class="err">Microphone unavailable: ${e.message}</span>`;
+    updateButtons();
+  }
+};
+
+function renderLive(finals, tentative) {
+  const out = $("out");
+  out.textContent = "";
+  for (const s of finals) {
+    const el = document.createElement("span");
+    el.textContent = s.text + " ";
+    out.append(el);
+  }
+  if (tentative) {
+    const el = document.createElement("span");
+    el.className = "tentative";
+    el.textContent = tentative;
+    out.append(el);
+  }
+  if (!finals.length && !tentative) out.innerHTML = '<span class="pending">Listening…</span>';
+}
+
+$("go").onclick = run;
+$("lang").onchange = $("mode").onchange = () => audio && asr && !busy && run();
+
+async function run() {
+  busy = true; segments = []; updateButtons();
+  const dur = audio.length / SAMPLE_RATE;
+  const start = performance.now();
+  $("stats").textContent = "";
+  try {
+    const result = await asr.transcribe(audio, {
+      language: $("lang").value || null,
+      mode: $("mode").value,
+      onToken: (done, partial) => render(done, partial),
+      onSegment: (_, done) => {
+        render(done);
+        $("status").textContent = `Transcribing… ${Math.min(100, (100 * done.at(-1).end) / dur).toFixed(0)}%`;
+      },
+    });
+    segments = result;
+    render(segments);
+    const secs = (performance.now() - start) / 1000;
+    const sum = (k) => segments.reduce((a, s) => a + s.timing[k], 0);
+    const toks = sum("tokens");
+    $("status").textContent = `Done · ${dur.toFixed(1)} s of audio`;
+    $("stats").textContent =
+      `${secs.toFixed(2)} s total (${(dur / secs).toFixed(1)}× real time) · features ${sum("features").toFixed(0)} ms · ` +
+      `encoder ${sum("encoder").toFixed(0)} ms · decoder ${sum("decoder").toFixed(0)} ms for ${toks} tokens ` +
+      `(${(sum("decoder") / Math.max(1, toks)).toFixed(1)} ms/token) · ${asr.device}`;
+  } catch (e) {
+    console.error(e);
+    $("status").innerHTML = `<span class="err">Transcription failed: ${e.message}</span>`;
+  }
+  busy = false; updateButtons();
+}
+
+const save = (name, text, type) => {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name;
+  a.click();
+};
+const plain = () => segments.map((s) => s.text).join(" ");
+$("copy").onclick = async () => {
+  await navigator.clipboard.writeText(plain());
+  $("copy").textContent = "Copied";
+  setTimeout(() => ($("copy").textContent = "Copy text"), 1200);
+};
+$("srt").onclick = () => save(`${audioName}.srt`,
+  segments.map((s, i) => `${i + 1}\n${ts(s.start, ",").padStart(12, "00:")} --> ${ts(s.end, ",").padStart(12, "00:")}\n${s.text}\n`).join("\n"),
+  "application/x-subrip");
+$("json").onclick = () => save(`${audioName}.json`,
+  JSON.stringify({ text: plain(), segments: segments.map(({ start, end, text }) => ({ start, end, text })) }, null, 2),
+  "application/json");
+</script>
+</body>
+</html>

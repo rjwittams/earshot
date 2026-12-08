@@ -1,0 +1,63 @@
+"""Export fp32 encoder.onnx and decoder.onnx into onnx/fp32/."""
+
+import os
+
+import torch
+
+from wrappers import DecoderWrapper, EncoderWrapper, load_model
+
+OUT = "onnx/fp32"
+
+
+def main():
+    os.makedirs(OUT, exist_ok=True)
+    model = load_model()
+    enc, dec = EncoderWrapper(model).eval(), DecoderWrapper(model).eval()
+    cfg = model.config.decoder_config
+    L, H, KVH, D = cfg.num_hidden_layers, cfg.num_attention_heads, cfg.num_key_value_heads, cfg.head_dim
+
+    feats = torch.randn(1, 800, 128)
+    with torch.no_grad():
+        torch.onnx.export(
+            enc,
+            (feats,),
+            f"{OUT}/encoder.onnx",
+            input_names=["features"],
+            output_names=["cross_k", "cross_v", "encoder_hidden"],
+            dynamic_axes={
+                "features": {1: "frames"},
+                "cross_k": {2: "enc_len"},
+                "cross_v": {2: "enc_len"},
+                "encoder_hidden": {1: "enc_len"},
+            },
+            opset_version=20,
+            dynamo=False,
+        )
+        ck, cv, _ = enc(feats)
+        ids = torch.tensor([[13764, 7, 4, 5, 221, 28]])
+        pk = torch.zeros(L, KVH, 3, D)
+        pv = torch.zeros(L, KVH, 3, D)
+        torch.onnx.export(
+            dec,
+            (ids, pk, pv, ck, cv),
+            f"{OUT}/decoder.onnx",
+            input_names=["input_ids", "past_k", "past_v", "cross_k", "cross_v"],
+            output_names=["logits", "present_k", "present_v"],
+            dynamic_axes={
+                "input_ids": {1: "n"},
+                "past_k": {2: "past_len"},
+                "past_v": {2: "past_len"},
+                "cross_k": {2: "enc_len"},
+                "cross_v": {2: "enc_len"},
+                "present_k": {2: "total_len"},
+                "present_v": {2: "total_len"},
+            },
+            opset_version=20,
+            dynamo=False,
+        )
+    for f in os.listdir(OUT):
+        print(f, os.path.getsize(f"{OUT}/{f}") // 2**20, "MB")
+
+
+if __name__ == "__main__":
+    main()

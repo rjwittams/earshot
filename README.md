@@ -1,0 +1,50 @@
+# cohere-transcribe-web
+
+[Cohere Transcribe 2 Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) (450M, Apache 2.0)
+running entirely in the browser with ONNX Runtime Web (WebGPU, falling back to WASM).
+
+## Run
+
+```bash
+python3 scripts/serve.py 8790 app
+```
+
+Open http://127.0.0.1:8790/. Query options: `?model=q4-b32` (larger, slightly more accurate),
+`?device=wasm` (CPU only), `?decoder=wasm`.
+
+## Model files
+
+`app/models` links to `onnx/`. Rebuild from scratch:
+
+```bash
+uv sync
+uv run hf download CohereLabs/cohere-transcribe-2.0-nano --local-dir models/nano
+PYTHONPATH=scripts uv run python scripts/export_onnx.py          # onnx/fp32 (~1.75 GB)
+uv run python scripts/quantize.py onnx/q4 4 4 64 asym            # 4-bit, asymmetric, block 64
+uv run python scripts/fix_gather.py onnx/q4/decoder.onnx         # portable embedding lookup
+uv run python scripts/export_assets.py                           # mel filters, vocab, test fixtures
+uv run python scripts/check_onnx.py onnx/q4                      # accuracy on the 28 bundled clips
+node tests/features.test.mjs                                     # JS log-mel vs transformers
+```
+
+## How it is split
+
+- `encoder.onnx`: log-mel features `[1, T, 128]` → FastConformer → cross-attention K/V for all 4 decoder layers.
+  Pointwise convs are exported as MatMuls so they quantize to 4-bit too.
+- `decoder.onnx`: one greedy step with an explicit self-attention KV cache; returns last-position logits.
+  On WebGPU the KV cache and cross K/V stay on the GPU between steps.
+- Feature extraction (pre-emphasis, STFT, slaney mel, per-bin normalisation), the tokenizer decode, prompt
+  construction and >35 s chunking at quiet points are in plain JS (`app/features.js`, `app/tokenizer.js`, `app/asr.js`).
+
+## Size and accuracy
+
+Word/char error on the model card's 28 FLEURS test clips (14 languages), verbatim mode, greedy:
+
+| variant | download | differs from fp32 output | vs human reference (rough normalisation) |
+|---|---|---|---|
+| fp32 | 1750 MB | 0% | 17.76% |
+| q4-b32 (asym, block 32) | 284 MB | 1.68% | 17.84% |
+| **q4 (asym, block 64)** | **253 MB** | 2.03% | 18.09% |
+| 4-bit symmetric, block 32 | 277 MB | 3.44% | 18.73% |
+
+Not yet ported: word timestamps (the CTC alignment heads), live streaming transcription.
