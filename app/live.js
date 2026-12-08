@@ -117,6 +117,20 @@ export class LiveSession {
     nudge();
   }
 
+  /** Feed a 16 kHz clip in real time instead of the microphone (the demo button), playing it as it goes. */
+  async startFromAudio(clip, { onEnded } = {}) {
+    this.running = true;
+    this.player = new Audio(URL.createObjectURL(wavBlob(clip)));
+    this.player.play().catch(() => {}); // the timer below keeps time either way
+    const t0 = performance.now();
+    let fed = 0;
+    this.feed = setInterval(() => {
+      const due = Math.min(clip.length, Math.floor(((performance.now() - t0) / 1000) * SAMPLE_RATE));
+      if (due > fed) { this.ingest(clip.slice(fed, due)); fed = due; }
+      if (fed >= clip.length) { clearInterval(this.feed); onEnded?.(); }
+    }, 50);
+  }
+
   /** Snapshot for a status line: what the session has heard and done so far. */
   debug() {
     return {
@@ -256,6 +270,8 @@ export class LiveSession {
   /** Stop capturing, flush the open utterance; resolves with { finals, audio } when done. */
   stop() {
     this.running = false;
+    clearInterval(this.feed);
+    this.player?.pause();
     this.node?.disconnect();
     this.stream?.getTracks().forEach((t) => t.stop());
     this.ctx?.close();
