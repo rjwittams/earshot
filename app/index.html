@@ -32,7 +32,10 @@
   .top h1 { margin: 0; font-size: 30px; line-height: 1.1; font-weight: 750; letter-spacing: -0.015em;
     font-variation-settings: "CASL" 0.6; }
   .top p { margin: 6px 0 0; color: var(--graphite); max-width: 56ch; }
-  .engine { margin-left: auto; text-align: right; }
+  .engine { margin-left: auto; text-align: right; display: flex; gap: 8px; align-items: center; }
+  .engine .measure { background: none; border: 1px solid transparent; border-radius: 999px; padding: 7px 12px; cursor: pointer; color: var(--graphite); }
+  .engine .measure:hover { border-color: var(--rule); }
+  .engine .measure[aria-pressed="true"] { color: var(--ink); border-color: var(--rule); background: var(--card); }
   .engine button { background: var(--card); border: 1px solid var(--rule); border-radius: 999px; padding: 7px 14px;
     cursor: pointer; display: inline-flex; gap: 10px; align-items: baseline; }
   .engine button:hover { border-color: var(--graphite); }
@@ -56,7 +59,35 @@
   .btn.listen.on { background: var(--signal); border-color: var(--signal); color: #fff; }
   .btn.listen.on::before { background: #fff; border-radius: 1px; }
   .sources .spacer { flex: 1; }
-  .sources label { color: var(--graphite); font-size: 13px; display: inline-flex; gap: 6px; align-items: center; }
+  .media { display: inline-flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .media select { max-width: 16em; padding: 7px 8px; }
+  .toggle { display: inline-flex; border: 1px solid var(--rule); border-radius: 8px; overflow: hidden; background: var(--card); }
+  .toggle label { display: block; cursor: pointer; }
+  .toggle label + label span { border-left: 1px solid var(--rule); }
+  .toggle input { position: absolute; opacity: 0; pointer-events: none; }
+  .toggle span { display: block; padding: 7px 12px; color: var(--graphite); }
+  .toggle input:checked + span { background: var(--tape-soft); color: var(--ink); }
+  .toggle input:focus-visible + span { outline: 2px solid var(--tape); outline-offset: -2px; }
+  .toggle input:disabled + span { opacity: .45; cursor: default; }
+  .media .toggle span { padding: 6px 10px; font-size: 13px; }
+  .source-note { color: var(--graphite); font-size: 13px; margin: 6px 0 0; min-height: 1.5em; }
+  .opts { position: relative; }
+  .opts summary { list-style: none; cursor: pointer; border: 1px solid var(--rule); background: var(--card); border-radius: 8px; padding: 7px 12px;
+    color: var(--graphite); font-size: 13px; white-space: nowrap; }
+  .opts summary::-webkit-details-marker { display: none; }
+  .opts summary:hover { border-color: var(--graphite); }
+  .opts-label { color: var(--ink); }
+  .opts[open] summary { border-color: var(--tape); }
+  .opts .pop { position: absolute; right: 0; top: calc(100% + 6px); z-index: 5; width: min(340px, calc(100vw - 32px)); background: var(--card);
+    border: 1px solid var(--rule); border-radius: var(--radius); padding: 14px 16px; box-shadow: 0 8px 28px rgb(0 0 0 / .14);
+    display: grid; gap: 10px; }
+  .opts .pop > label { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 13px; color: var(--graphite); }
+  .opts .pop > label.check { justify-content: flex-start; align-items: flex-start; color: var(--ink); }
+  .opts .pop > label.check input { margin-top: 3px; }
+  .opts small { display: block; color: var(--graphite); font-size: 12px; }
+  .opts h3 { font-size: 13px; font-weight: 650; margin: 4px 0 4px; }
+  .opts .note { color: var(--graphite); font-size: 12px; margin: 0 0 6px; }
+  .opts #voicesBox { border-top: 1px solid var(--rule); padding-top: 8px; }
   select { background: var(--card); border: 1px solid var(--rule); border-radius: 8px; padding: 6px 8px; }
 
   .tape { position: relative; margin-top: 12px; background: var(--card); border: 1px solid var(--rule); border-radius: var(--radius); }
@@ -69,7 +100,13 @@
   #status { color: var(--graphite); font-size: 13px; }
 
   /* transcript + readout */
-  .main { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 28px; margin: 22px 0 40px; align-items: start; }
+  .main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 28px; margin: 22px 0 40px; align-items: start; }
+  body.measuring .main { grid-template-columns: minmax(0, 1fr) 300px; }
+  body:not(.measuring) .readout { display: none; }
+  /* the transcript scrolls in its own box; while live it follows the newest words unless you scroll up */
+  .tbody { max-height: max(320px, calc(100dvh - 140px)); overflow: auto; overscroll-behavior: contain; position: relative;
+    margin: 0 -8px; padding: 0 8px; scrollbar-gutter: stable; }
+  .latest { display: block; margin: 8px auto 0; padding: 4px 12px; font-size: 13px; }
   .transcript { background: var(--card); border: 1px solid var(--rule); border-radius: var(--radius); padding: 18px 22px 16px; min-width: 0; }
   .thead { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
   .thead h2 { font-size: 15px; margin: 0; font-weight: 650; flex: 1; }
@@ -126,10 +163,6 @@
   .tl-turn.guess { border-top-style: dotted; opacity: .5; }
   .tl-turn { position: absolute; left: 0; top: 0; height: 0; border-top: 2px solid var(--c); opacity: .7; pointer-events: none; }
   #voices .btn { padding: 1px 8px; font-size: 12px; }
-  .demo-group { display: inline-flex; }
-  .demo-group .btn { border-radius: 8px 0 0 8px; }
-  .demo-group select { border: 1px solid var(--rule); border-left: 0; border-radius: 0 8px 8px 0; background: var(--card); color: var(--ink);
-    font: inherit; font-size: 13px; padding: 0 6px; max-width: 13em; }
   .credit { color: var(--graphite); font-size: 12px; }
   .thead .btn { padding: 4px 10px; font-size: 13px; }
   #out { white-space: pre-wrap; min-height: 140px; font-size: 21px; line-height: 1.6; max-width: 62ch; }
@@ -214,7 +247,7 @@
   footer a { color: inherit; }
 
   @media (max-width: 860px) {
-    .main { grid-template-columns: 1fr; }
+    .main, body.measuring .main { grid-template-columns: 1fr; }
     .engine { margin-left: 0; text-align: left; }
     .top h1 { font-size: 25px; }
     #out { font-size: 19px; }
@@ -235,6 +268,7 @@
       <p>Cohere Transcribe 2 recognises speech on this device, on its GPU. Your audio never leaves the page.</p>
     </div>
     <div class="engine">
+      <button class="measure" id="measureBtn" type="button" aria-pressed="false">Measurements</button>
       <button id="engineBtn" type="button" aria-haspopup="dialog"><b id="engineName">Nano</b><span>Change</span></button>
     </div>
   </header>
@@ -243,27 +277,43 @@
 
   <section class="deck" aria-label="Audio">
     <div class="sources">
-      <button class="btn listen" id="listen" disabled>Start listening</button>
-      <button class="btn" id="tab" disabled hidden title="Transcribe the sound of another tab, e.g. a video playing there">Listen to a tab</button>
-      <span class="demo-group"><button class="btn" id="demo" disabled>Play the demo clip</button><select id="demoPick" aria-label="Demo clip">
-        <option value="reading">Reading, 25 s</option>
-        <option value="kennedy">Senate hearing: Kennedy, 7.7 min</option>
-        <option value="britt">Senate hearing: Britt, 6.8 min</option>
-      </select></span>
-      <button class="btn" id="open">Open a file</button>
-      <input type="file" id="file" accept="audio/*,video/*" hidden>
+      <div class="toggle" role="radiogroup" aria-label="Audio source">
+        <label><input type="radio" name="source" value="mic"><span>Microphone</span></label>
+        <label id="srcTab"><input type="radio" name="source" value="tab"><span>Tab or screen</span></label>
+        <label><input type="radio" name="source" value="media"><span>Media</span></label>
+      </div>
+      <span class="media" id="mediaOpts" hidden>
+        <select id="mediaPick" aria-label="Media to transcribe"></select>
+        <button class="btn" id="open">Open a file…</button>
+        <input type="file" id="file" accept="audio/*,video/*" hidden>
+        <span class="toggle" role="radiogroup" aria-label="Pace">
+          <label title="Plays it and transcribes as it plays, the same way as live audio"><input type="radio" name="pace" value="live"><span>Play along</span></label>
+          <label title="Transcribes as fast as this device can, then you can play it back"><input type="radio" name="pace" value="ahead"><span>Run ahead</span></label>
+        </span>
+      </span>
+      <button class="btn listen" id="start" disabled>Start listening</button>
       <span class="spacer"></span>
-      <label>Language <select id="lang"><option value="">Detect</option></select></label>
-      <label>Style <select id="mode"><option value="verbatim">Verbatim</option><option value="clean">Clean</option></select></label>
-      <label title="Tells voices apart and labels who said what (downloads a 27 MB voice model the first time)"><input type="checkbox" id="spk"> Speakers</label>
+      <details class="opts" id="opts">
+        <summary><span class="opts-label">Options</span> <span id="optsSum"></span></summary>
+        <div class="pop">
+          <label>Language <select id="lang"><option value="">Detect</option></select></label>
+          <label>Style <select id="mode"><option value="verbatim">Verbatim</option><option value="clean">Clean</option></select></label>
+          <label class="check"><input type="checkbox" id="spk"> <span>Tell speakers apart<small>Downloads a 27 MB voice model the first time.</small></span></label>
+          <section id="voicesBox" hidden>
+            <h3>Voices</h3>
+            <p class="note">Click a speaker's label to name them. Named voices are remembered in this browser and recognised in later recordings.</p>
+            <dl id="voices"></dl>
+          </section>
+        </div>
+      </details>
     </div>
+    <p class="source-note" id="sourceNote"></p>
     <div class="tape">
       <canvas id="tape" aria-label="Audio timeline" tabindex="-1"></canvas>
-      <p class="hint" id="tapeHint">Speak after pressing Start listening, play the demo clip, or drop an audio file anywhere on the page.</p>
+      <p class="hint" id="tapeHint">Pick a source above and press Start, or drop an audio or video file anywhere on the page.</p>
     </div>
     <div class="transport">
       <button class="btn" id="play" hidden>Play</button>
-      <button class="btn" id="go" hidden>Transcribe again</button>
       <span id="status" role="status"></span>
     </div>
   </section>
@@ -281,10 +331,13 @@
         <button class="btn" id="srt" disabled>Subtitles (SRT)</button>
         <button class="btn" id="json" disabled>JSON</button>
       </div>
-      <div id="out" aria-live="polite"><p class="empty">Words appear here as they are recognised. Faint words may still change; they darken once the model is sure.</p></div>
-      <div id="score" hidden></div>
       <label class="tl-opt" id="tlOpt" hidden><input type="checkbox" id="tlFit"> Squeeze words to fit their audio, on one line</label>
-      <div id="timeline" hidden></div>
+      <div class="tbody" id="tbody">
+        <div id="out" aria-live="polite"><p class="empty">Words appear here as they are recognised. Faint words may still change; they darken once the model is sure.</p></div>
+        <div id="score" hidden></div>
+        <div id="timeline" hidden></div>
+      </div>
+      <button class="btn latest" id="latest" hidden>Follow the latest words</button>
       <div class="stats" id="stats"></div>
     </section>
 
@@ -303,11 +356,6 @@
       <section>
         <h3>Processors</h3>
         <dl id="proc"></dl>
-      </section>
-      <section id="voicesBox" hidden>
-        <h3>Voices</h3>
-        <p class="note">Click a speaker's label to name them. Named voices are remembered in this browser and recognised in later recordings.</p>
-        <dl id="voices"></dl>
       </section>
       <section id="benchPanel">
         <h3>Benchmark</h3>

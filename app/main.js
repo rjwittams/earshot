@@ -148,7 +148,7 @@ function labelSpeakers(segs, audioOf) {
 }
 const audioOfClip = (a) => (t0, t1) => a.subarray(Math.floor(t0 * SAMPLE_RATE), Math.floor(t1 * SAMPLE_RATE));
 $("spk").checked = localStorage.getItem("speakers") === "1";
-$("spk").onchange = () => setSpeakers($("spk").checked);
+$("spk").onchange = () => { optsSummary(); setSpeakers($("spk").checked); };
 async function setSpeakers(on) {
   localStorage.setItem("speakers", on ? "1" : "0");
   if (!on) { speakers = null; score.clear(); rerender(); voicesReadout(); return; }
@@ -252,25 +252,128 @@ Transcriber.load({
 
 function updateButtons() {
   const idle = asr && !busy && !live;
-  $("listen").disabled = !asr || (busy && !live) || !!live?.demo || !!live?.tab;
-  $("tab").disabled = !asr || (busy && !live) || (!!live && !live.tab);
-  $("tab").textContent = live?.tab ? "Stop" : "Listen to a tab";
-  $("tab").classList.toggle("on", !!live?.tab);
-  $("demoPick").disabled = !!live;
-  $("demo").disabled = !asr || (busy && !live) || (!!live && !live.demo);
-  $("open").disabled = !!live;
-  $("go").hidden = !audio || !!live;
-  $("go").disabled = !idle;
+  for (const r of document.querySelectorAll("input[name=source], input[name=pace]")) r.disabled = !!live || busy;
+  $("mediaPick").disabled = $("open").disabled = !!live || busy;
+  const st = $("start");
+  st.disabled = !asr || (busy && !live) || (source === "tab" && !canShareTab);
+  st.classList.toggle("on", !!live);
+  st.textContent = live ? "Stop" : source === "mic" ? "Start listening" : source === "tab" ? "Choose a tab…"
+    : pace === "live" ? "Play and transcribe" : busy ? "Transcribing…" : "Transcribe";
   $("play").hidden = !player.src || !!live;
   for (const id of ["copy", "srt", "json"]) $(id).disabled = !segments.length || busy;
   $("benchRun").disabled = !idle;
-  $("listen").textContent = live && !live.demo && !live.tab ? "Stop" : "Start listening";
-  $("listen").classList.toggle("on", !!live && !live.demo && !live.tab);
-  $("demo").textContent = live?.demo ? "Stop the demo" : "Play the demo clip";
   $("lang").disabled = $("mode").disabled = !!live;
 }
 
-// ---- files ------------------------------------------------------------------------------------------------
+// ---- sources ----------------------------------------------------------------------------------------------
+// Where the audio comes from: the microphone, another tab (or the screen), or media: an example, a file opened
+// here, or an earlier recording. Media can be transcribed as it plays (the same path as live audio) or ahead of
+// playback, as fast as the device allows.
+let source = ["mic", "tab", "media"].includes(localStorage.getItem("source")) ? localStorage.getItem("source") : "media";
+let pace = localStorage.getItem("pace") === "ahead" ? "ahead" : "live";
+// tab audio needs getDisplayMedia with audio: desktop Chrome and Edge (not Safari, not phones)
+const canShareTab = !!navigator.mediaDevices?.getDisplayMedia && !/iPhone|iPad|Android|Mobile/.test(navigator.userAgent) &&
+  !(navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent)) && !/^((?!chrome|android).)*safari/i.test(navigator.userAgent);
+
+// The examples: the hearing clips are U.S. government works (Senate Banking Committee video) and come with voice
+// prints of the people in them, so their speakers are named from the first sentence.
+const MEDIA = [
+  { id: "reading", label: "Reading, 25 s", url: "assets/bench.wav" },
+  { id: "kennedy", label: "Senate hearing: Kennedy, 7.7 min", url: "assets/hearing/kennedy.m4a", meta: "assets/hearing/kennedy.json" },
+  { id: "britt", label: "Senate hearing: Britt, 6.8 min", url: "assets/hearing/britt.m4a", meta: "assets/hearing/britt.json" },
+];
+let mediaCount = 0;
+function mediaOptions(select) {
+  const pick = $("mediaPick");
+  pick.replaceChildren();
+  for (const [label, kind] of [["Examples", "example"], ["Opened here", "file"], ["Recorded here", "recording"]]) {
+    const items = MEDIA.filter((m) => (m.kind || "example") === kind);
+    if (!items.length) continue;
+    const g = document.createElement("optgroup");
+    g.label = label;
+    for (const m of items) g.append(new Option(m.label, m.id));
+    pick.append(g);
+  }
+  pick.value = select && MEDIA.some((m) => m.id === select) ? select : MEDIA[0].id;
+}
+mediaOptions(localStorage.getItem("media"));
+$("mediaPick").onchange = () => { if (!MEDIA.find((m) => m.id === $("mediaPick").value)?.kind) localStorage.setItem("media", $("mediaPick").value); };
+async function loadMedia(m) {
+  if (!m.loaded) {
+    const blob = m.blob || await fetch(m.url).then((r) => r.blob());
+    const [a, meta] = await Promise.all([decode(blob), m.meta ? fetch(m.meta).then((r) => r.json()) : null]);
+    m.loaded = { blob, audio: a, meta };
+  }
+  return m.loaded;
+}
+const minutes = (s) => (s < 90 ? `${Math.round(s)} s` : `${(s / 60).toFixed(1)} min`);
+function addMedia(item) {
+  MEDIA.push(item);
+  const recs = MEDIA.filter((m) => m.kind === "recording"); // keep the last three recordings
+  if (recs.length > 3) MEDIA.splice(MEDIA.indexOf(recs[0]), 1);
+  mediaOptions(item.id);
+}
+
+const SOURCE_NOTES = {
+  mic: "Transcribes what this device's microphone hears, as you speak.",
+  tab: canShareTab
+    ? "Choose a tab that's playing something, such as a video, and turn on sharing its audio. Some systems can share a whole screen's sound; a single window's can't be shared."
+    : "Sharing a tab's sound needs Chrome or Edge on a computer.",
+  live: "Plays it and transcribes as it plays, the same way as live audio.",
+  ahead: "Transcribes it as fast as this device can. Play it back afterwards.",
+};
+function setSource(v) {
+  source = v;
+  localStorage.setItem("source", v);
+  for (const r of document.querySelectorAll("input[name=source]")) r.checked = r.value === v;
+  for (const r of document.querySelectorAll("input[name=pace]")) r.checked = r.value === pace;
+  $("mediaOpts").hidden = v !== "media";
+  $("sourceNote").textContent = SOURCE_NOTES[v === "media" ? pace : v];
+  updateButtons();
+}
+for (const r of document.querySelectorAll("input[name=source]")) r.onchange = () => setSource(r.value);
+for (const r of document.querySelectorAll("input[name=pace]")) r.onchange = () => { pace = r.value; localStorage.setItem("pace", pace); setSource("media"); };
+
+$("start").onclick = () => {
+  if (live) return toggleLive();
+  if (source === "mic") return toggleLive(); // starts the microphone synchronously inside the click (iOS)
+  if (source === "tab") return toggleLive(null, { tab: true });
+  startMedia();
+};
+async function startMedia() {
+  const m = MEDIA.find((x) => x.id === $("mediaPick").value);
+  if (!m || busy) return;
+  busy = true; updateButtons();
+  $("status").textContent = `Loading ${m.label}…`;
+  let got;
+  try {
+    got = await loadMedia(m);
+  } catch (e) {
+    busy = false; updateButtons();
+    return fail(`That could not be read as audio (${e.message}). Try a WAV, MP3, M4A or video file.`);
+  }
+  busy = false;
+  audioName = (m.name || m.label).replace(/\.[^.]+$/, "") || "audio";
+  if (pace === "live") return toggleLive(got.audio, { meta: got.meta });
+  audio = got.audio;
+  if (player.src) URL.revokeObjectURL(player.src);
+  player.src = URL.createObjectURL(got.blob);
+  tape.clip(audio, SAMPLE_RATE);
+  tape.setSegments([], 0);
+  loudness.fromAudio(audio, SAMPLE_RATE);
+  demoMeta = got.meta;
+  score.clear(); timeline.clear();
+  showTape(true);
+  run();
+}
+function fail(message, where = $("status")) {
+  where.innerHTML = "";
+  const err = document.createElement("span");
+  err.className = "err";
+  err.textContent = message;
+  where.append(err);
+}
+
 async function decode(blob) {
   const ctx = new AudioContext({ sampleRate: SAMPLE_RATE });
   try {
@@ -286,35 +389,15 @@ async function decode(blob) {
   }
 }
 
-async function setAudio(blob, name) {
-  if (live) return;
-  $("status").textContent = `Reading ${name}…`;
-  try {
-    audio = await decode(blob);
-    audioName = name.replace(/\.[^.]+$/, "") || "audio";
-    player.src = URL.createObjectURL(blob);
-    tape.clip(audio, SAMPLE_RATE);
-    tape.setSegments([], 0);
-    loudness.fromAudio(audio, SAMPLE_RATE);
-    speakers?.reset();
-    demoMeta = null; credit(null);
-    score.clear(); timeline.clear();
-    showTape(true);
-    $("status").textContent = `${name}, ${(audio.length / SAMPLE_RATE).toFixed(1)} s`;
-  } catch (e) {
-    audio = null;
-    $("status").innerHTML = "";
-    const err = document.createElement("span");
-    err.className = "err";
-    err.textContent = `That file could not be read as audio (${e.message}). Try a WAV, MP3, M4A or video file.`;
-    $("status").append(err);
-  }
-  updateButtons();
-  if (audio && asr && !busy) run();
+/** A file opened or dropped here joins the media list and starts at the chosen pace. */
+function openFile(f) {
+  if (live || busy) return;
+  addMedia({ id: `file${++mediaCount}`, kind: "file", label: f.name, name: f.name, blob: f });
+  setSource("media");
+  if (asr) startMedia();
 }
-
 $("open").onclick = () => $("file").click();
-$("file").onchange = (e) => e.target.files[0] && setAudio(e.target.files[0], e.target.files[0].name);
+$("file").onchange = (e) => { if (e.target.files[0]) openFile(e.target.files[0]); e.target.value = ""; };
 let dragDepth = 0;
 addEventListener("dragenter", (e) => { if (e.dataTransfer?.types.includes("Files") && !live) { dragDepth++; $("drop").hidden = false; } });
 addEventListener("dragleave", () => { if (--dragDepth <= 0) { dragDepth = 0; $("drop").hidden = true; } });
@@ -323,11 +406,37 @@ addEventListener("drop", (e) => {
   e.preventDefault();
   dragDepth = 0; $("drop").hidden = true;
   const f = e.dataTransfer.files[0];
-  if (f) setAudio(f, f.name);
+  if (f) openFile(f);
 });
 
-$("go").onclick = () => run();
-$("lang").onchange = $("mode").onchange = () => audio && asr && !busy && !live && run();
+$("lang").onchange = $("mode").onchange = () => { optsSummary(); if (audio && asr && !busy && !live) run(); };
+
+// ---- options and measurements -----------------------------------------------------------------------------
+function optsSummary() {
+  const l = $("lang").value ? names.of($("lang").value) : "any language";
+  $("optsSum").textContent = `${l}${$("mode").value === "clean" ? ", clean" : ""}${$("spk").checked ? ", speakers" : ""}`;
+}
+addEventListener("pointerdown", (e) => { if ($("opts").open && !$("opts").contains(e.target)) $("opts").open = false; });
+addEventListener("keydown", (e) => { if (e.key === "Escape" && $("opts").open) { $("opts").open = false; $("opts").querySelector("summary").focus(); } });
+function setMeasuring(on) {
+  document.body.classList.toggle("measuring", on);
+  $("measureBtn").setAttribute("aria-pressed", on);
+  localStorage.setItem("measuring", on ? "1" : "0");
+}
+$("measureBtn").onclick = () => setMeasuring(!document.body.classList.contains("measuring"));
+setMeasuring(localStorage.getItem("measuring") === "1");
+
+// ---- the transcript box: follows the newest words while they arrive, unless you scroll up -----------------
+let pinned = true;
+const tbody = $("tbody");
+const keepLatest = () => { if (pinned && (live || busy)) tbody.scrollTop = tbody.scrollHeight; };
+tbody.addEventListener("scroll", () => {
+  pinned = tbody.scrollHeight - tbody.scrollTop - tbody.clientHeight < 48;
+  $("latest").hidden = pinned || !(live || busy);
+});
+$("latest").onclick = () => { pinned = true; $("latest").hidden = true; tbody.scrollTop = tbody.scrollHeight; };
+const grow = new ResizeObserver(keepLatest);
+for (const id of ["out", "score", "timeline"]) grow.observe($(id));
 
 async function run() {
   busy = true; segments = []; updateButtons();
@@ -478,32 +587,6 @@ function pendingSpan(s, finals) {
 }
 
 // ---- live -------------------------------------------------------------------------------------------------
-// Demo clips. The hearing clips are U.S. government works (Senate Banking Committee video) and come with voice
-// prints of the people in them, so their speakers are named from the first sentence.
-const DEMOS = {
-  reading: { audio: "assets/bench.wav" },
-  kennedy: { audio: "assets/hearing/kennedy.m4a", meta: "assets/hearing/kennedy.json" },
-  britt: { audio: "assets/hearing/britt.m4a", meta: "assets/hearing/britt.json" },
-};
-$("demoPick").value = localStorage.getItem("demo") in DEMOS ? localStorage.getItem("demo") : "reading";
-$("demoPick").onchange = () => localStorage.setItem("demo", $("demoPick").value);
-$("listen").onclick = () => toggleLive();
-// tab audio needs getDisplayMedia with audio: desktop Chrome and Edge (not Safari, not phones)
-const canShareTab = !!navigator.mediaDevices?.getDisplayMedia && !/iPhone|iPad|Android|Mobile/.test(navigator.userAgent) &&
-  !(navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent)) && !/^((?!chrome|android).)*safari/i.test(navigator.userAgent);
-$("tab").hidden = !canShareTab;
-$("tab").onclick = () => toggleLive(null, { tab: true });
-$("demo").onclick = async () => {
-  if (live) return toggleLive();
-  $("demo").disabled = true;
-  const d = DEMOS[$("demoPick").value];
-  const [clip, meta] = await Promise.all([
-    fetch(d.audio).then((r) => r.blob()).then(decode),
-    d.meta ? fetch(d.meta).then((r) => r.json()) : null,
-  ]);
-  toggleLive(clip, { meta });
-};
-
 let demoMeta = null; // the playing demo clip's title, source and voices
 /** The source line under the transcript for a demo clip that needs one. */
 function credit(meta) {
@@ -517,13 +600,14 @@ function credit(meta) {
 }
 async function toggleLive(demoClip, { tab = false, meta = null } = {}) {
   if (live) {
-    $("listen").disabled = $("demo").disabled = true;
+    const session = live;
+    $("start").disabled = true;
     $("status").textContent = "Finishing the last sentence…";
     const { finals, audio: rec } = await live.stop();
     live = null;
     segments = finals;
     audio = rec;
-    audioName = "live";
+    if (!session.media) audioName = "recording";
     player.src = URL.createObjectURL(wavBlob(rec));
     tape.clip(rec, SAMPLE_RATE);
     tape.setSegments(segments);
@@ -532,7 +616,15 @@ async function toggleLive(demoClip, { tab = false, meta = null } = {}) {
     timeline.live(false);
     score.clear(); timeline.clear();
     render(segments);
-    $("status").textContent = `Live session, ${(rec.length / SAMPLE_RATE).toFixed(1)} s. Play it back, or transcribe the whole recording again in one pass.`;
+    const wasMedia = session.media;
+    if (!wasMedia) {
+      const n = MEDIA.filter((m) => m.kind === "recording").length + 1;
+      addMedia({ id: `rec${++mediaCount}`, kind: "recording", label: `${session.tab ? "Tab recording" : "Recording"} ${n}, ${minutes(rec.length / SAMPLE_RATE)}`,
+        name: "recording", loaded: { blob: wavBlob(rec), audio: rec, meta: null } });
+    }
+    $("status").textContent = wasMedia
+      ? `Done, ${minutes(rec.length / SAMPLE_RATE)}. Play it back, or choose Run ahead to transcribe it again in one pass.`
+      : `Recorded ${minutes(rec.length / SAMPLE_RATE)}. Play it back; it's also under Media, to transcribe again in one pass.`;
     busy = false;
     updateButtons();
     return;
@@ -556,7 +648,7 @@ async function toggleLive(demoClip, { tab = false, meta = null } = {}) {
     },
   });
   live = session;
-  live.demo = !!demoClip;
+  live.media = !!demoClip;
   const ended = () => live === session && toggleLive();
   const starting = demoClip
     ? live.startFromAudio(demoClip, { onEnded: ended })
@@ -574,13 +666,14 @@ async function toggleLive(demoClip, { tab = false, meta = null } = {}) {
   score.clear(); timeline.clear(); timeline.live(true);
   shown = { done: [] };
   credit(meta);
-  $("out").innerHTML = `<p class="empty">${demoClip ? "Playing the demo clip…" : "Listening… start speaking."}</p>`;
+  $("out").innerHTML = `<p class="empty">${demoClip ? "Playing…" : tab ? "Listening to the tab…" : "Listening… start speaking."}</p>`;
+  pinned = true;
   showView();
   updateButtons();
   const tick = setInterval(() => {
     if (live !== session) return clearInterval(tick);
     const d = session.debug();
-    $("status").textContent = `${meta ? meta.title : demoClip ? "Demo clip" : tab ? "Listening to the tab" : "Listening"}, ${d.heard.toFixed(0)} s heard, ${d.finals} sentence${d.finals === 1 ? "" : "s"} committed` +
+    $("status").textContent = `${meta ? meta.title : demoClip ? "Playing" : tab ? "Listening to the tab" : "Listening"}, ${d.heard.toFixed(0)} s heard, ${d.finals} sentence${d.finals === 1 ? "" : "s"} committed` +
       `${d.inSpeech ? ", hearing speech" : ""}${d.queued ? `, ${d.queued} waiting for the model` : ""}.`;
   }, 250);
   try {
@@ -588,13 +681,9 @@ async function toggleLive(demoClip, { tab = false, meta = null } = {}) {
   } catch (e) {
     live = null; busy = false;
     tape.clear(); showTape(false); timeline.live(false);
-    $("status").innerHTML = "";
-    const err = document.createElement("span");
-    err.className = "err";
-    err.textContent = tab
-      ? (e.name === "NotAllowedError" ? "Tab sharing was cancelled." : `The tab's sound could not be shared (${e.message}).`)
-      : `The microphone is unavailable (${e.message}). Allow microphone access for this page, or try the demo clip.`;
-    $("status").append(err);
+    fail(tab
+      ? (e.name === "NotAllowedError" ? "Sharing was cancelled." : `The sound could not be shared (${e.message}).`)
+      : `The microphone is unavailable (${e.message}). Allow microphone access for this page, or choose Media to try an example.`);
     updateButtons();
   }
 }
@@ -797,4 +886,6 @@ $("benchCopy").onclick = async () => {
 };
 
 voicesReadout();
+setSource(source);
+optsSummary();
 if ($("spk").checked) setSpeakers(true);

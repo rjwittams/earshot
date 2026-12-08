@@ -108,12 +108,12 @@ export class LiveSession {
       this.stream = await navigator.mediaDevices.getDisplayMedia({
         video: true, // required by the API; dropped below
         audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
-        selfBrowserSurface: "exclude", systemAudio: "exclude", surfaceSwitching: "include",
+        selfBrowserSurface: "exclude", systemAudio: "include", surfaceSwitching: "include",
       });
       const track = this.stream.getAudioTracks()[0];
       if (!track) {
         this.stream.getTracks().forEach((t) => t.stop());
-        throw new Error("no audio was shared: pick a tab and turn on \"Also share tab audio\"");
+        throw new Error("no sound was shared. Pick a tab and turn on sharing its audio; a window's sound can't be shared");
       }
       this.stream.getVideoTracks().forEach((t) => t.stop());
       track.onended = () => onEnded?.();
