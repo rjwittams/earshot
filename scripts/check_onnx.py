@@ -37,12 +37,25 @@ def main():
         t0 = time.time()
         ck, cv = enc.run(["cross_k", "cross_v"], {"features": feats})
         t1 = time.time()
-        pk = np.zeros((ck.shape[0], 4, 0, ck.shape[3]), np.float32)
-        pv = pk.copy()
+        L = ck.shape[0]
+        fused = "past_k_0" in [i.name for i in dec.get_inputs()]  # build_decoder.py layout
+        if fused:
+            cache = {f"past_{kv}_{i}": np.zeros((1, 4, 0, ck.shape[3]), np.float32) for i in range(L) for kv in "kv"}
+        else:
+            cache = {"past_k": np.zeros((L, 4, 0, ck.shape[3]), np.float32)}
+            cache["past_v"] = cache["past_k"].copy()
         ids = np.array([o["decoder_prompt_ids"]], np.int64)
-        toks = []
+        toks, past = [], 0
         for _ in range(256):
-            logits, pk, pv = dec.run(None, {"input_ids": ids, "past_k": pk, "past_v": pv, "cross_k": ck, "cross_v": cv})
+            feed = {"input_ids": ids, "cross_k": ck, "cross_v": cv, **cache}
+            if fused:
+                n = ids.shape[1]
+                feed["seqlens_k"] = np.array([past + n - 1], np.int32)
+                feed["total_seq_len"] = np.array(past + n, np.int32)
+                past += n
+            outs = dict(zip([x.name for x in dec.get_outputs()], dec.run(None, feed)))
+            logits = outs["logits"]
+            cache = {k: outs[k.replace("past", "present")] for k in cache}
             t = int(logits.argmax(-1)[0])
             if t == EOS:
                 break

@@ -35,8 +35,8 @@ def config(bits, block, algo):
     )
 
 
-def quantize(name, bits, out, block, algo):
-    model = onnx.load(f"{SRC}/{name}")
+def quantize(name, bits, out, block, algo, src=None):
+    model = onnx.load(f"{SRC}/{src or name}")
     if bits:
         q = MatMulNBitsQuantizer(model, algo_config=config(bits, block, algo))
         q.process()
@@ -51,7 +51,9 @@ def main():
     algo = sys.argv[5] if len(sys.argv) > 5 else "sym"
     os.makedirs(out, exist_ok=True)
     quantize("encoder.onnx", eb, out, block, algo)
-    quantize("decoder.onnx", db, out, block, algo)
+    # the hand-built fused decoder (build_decoder.py) if present, else the traced one
+    fused = os.path.exists(f"{SRC}/decoder_fused.onnx")
+    quantize("decoder.onnx", db, out, block, algo, "decoder_fused.onnx" if fused else None)
     quantize("align.onnx", eb, out, block, algo)
 
 

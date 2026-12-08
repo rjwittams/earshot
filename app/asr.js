@@ -169,7 +169,9 @@ export class Transcriber {
     // keep cross K/V on the GPU only if the decoder runs there too
     const encOuts = [...(t.decoderDevice === "webgpu" ? ["cross_k", "cross_v"] : []), "h_ts", "h_wb"];
     t.encoder = await ort.InferenceSession.create(encBuf, opts(t.device, encOuts));
-    t.decoder = await ort.InferenceSession.create(decBuf, opts(t.decoderDevice, ["present_k", "present_v"]));
+    // KV caches stay on the GPU; names cover both the traced and the fused (per-layer) decoder
+    const caches = ["present_k", "present_v", ...[...Array(LAYERS).keys()].flatMap((i) => [`present_k_${i}`, `present_v_${i}`])];
+    t.decoder = await ort.InferenceSession.create(decBuf, opts(t.decoderDevice, caches));
     t.align = await ort.InferenceSession.create(aln.buf, opts(t.device, []));
     t.initMs = performance.now() - t0;
     return t;
@@ -204,19 +206,30 @@ export class Transcriber {
     timing.encoder = performance.now() - t0;
 
     t0 = performance.now();
-    let pastK = new ort.Tensor("float32", new Float32Array(0), [LAYERS, KV_HEADS, 0, HEAD_DIM]);
-    let pastV = new ort.Tensor("float32", new Float32Array(0), [LAYERS, KV_HEADS, 0, HEAD_DIM]);
+    // fused decoder (build_decoder.py): per-layer caches, sequence lengths passed in
+    const fused = this.decoder.inputNames.includes("past_k_0");
+    const empty = (shape) => new ort.Tensor("float32", new Float32Array(0), shape);
+    let cache = fused
+      ? Object.fromEntries([...Array(LAYERS).keys()].flatMap((i) => [[`past_k_${i}`, empty([1, KV_HEADS, 0, HEAD_DIM])], [`past_v_${i}`, empty([1, KV_HEADS, 0, HEAD_DIM])]]))
+      : { past_k: empty([LAYERS, KV_HEADS, 0, HEAD_DIM]), past_v: empty([LAYERS, KV_HEADS, 0, HEAD_DIM]) };
     const prompt = this.prompt(language, mode);
     let ids = prompt;
+    let past = 0;
     const out = [];
     try {
       while (prompt.length + out.length < MAX_LENGTH) {
-        const r = await this.decoder.run({
+        const feed = {
           input_ids: new ort.Tensor("int64", BigInt64Array.from(ids, BigInt), [1, ids.length]),
-          past_k: pastK, past_v: pastV, cross_k: crossK, cross_v: crossV,
-        });
-        pastK.dispose?.(); pastV.dispose?.();
-        pastK = r.present_k; pastV = r.present_v;
+          cross_k: crossK, cross_v: crossV, ...cache,
+        };
+        if (fused) {
+          feed.seqlens_k = new ort.Tensor("int32", Int32Array.of(past + ids.length - 1), [1]);
+          feed.total_seq_len = new ort.Tensor("int32", Int32Array.of(past + ids.length), []);
+        }
+        const r = await this.decoder.run(feed);
+        past += ids.length;
+        for (const t of Object.values(cache)) t.dispose?.();
+        cache = Object.fromEntries(Object.keys(cache).map((k) => [k, r[k.replace("past", "present")]]));
         const logits = r.logits.data;
         let best = 0;
         for (let i = 1; i < logits.length; i++) if (logits[i] > logits[best]) best = i;
@@ -227,7 +240,8 @@ export class Transcriber {
         onToken?.(this.tokenizer.decode(out));
       }
     } finally {
-      pastK.dispose?.(); pastV.dispose?.(); crossK.dispose?.(); crossV.dispose?.();
+      for (const t of Object.values(cache)) t.dispose?.();
+      crossK.dispose?.(); crossV.dispose?.();
     }
     timing.decoder = performance.now() - t0;
     timing.tokens = out.length;

@@ -10,7 +10,7 @@ python3 scripts/serve.py 8790 app
 ```
 
 Open http://127.0.0.1:8790/. Query options: `?model=q4-b32` (larger, slightly more accurate),
-`?device=wasm` (CPU only), `?decoder=wasm`.
+`?model=q4-traced` (the original traced decoder), `?device=wasm` (CPU only), `?decoder=wasm`.
 
 ## Model files
 
@@ -20,12 +20,14 @@ Open http://127.0.0.1:8790/. Query options: `?model=q4-b32` (larger, slightly mo
 uv sync
 uv run hf download CohereLabs/cohere-transcribe-2.0-nano --local-dir models/nano
 PYTHONPATH=scripts uv run python scripts/export_onnx.py          # onnx/fp32 (~1.75 GB)
+PYTHONPATH=scripts uv run python scripts/build_decoder.py onnx/fp32/decoder_fused.onnx  # fused-op decoder
 uv run python scripts/quantize.py onnx/q4 4 4 64 asym            # 4-bit, asymmetric, block 64
 uv run python scripts/fix_gather.py onnx/q4/decoder.onnx         # portable embedding lookup
 uv run python scripts/manifest.py onnx/q4                        # sizes + sha256; browser re-downloads on change
 PYTHONPATH=scripts uv run python scripts/export_assets.py        # mel filters, vocab, test fixtures
 PYTHONPATH=scripts uv run python scripts/export_align_assets.py  # CTC tokenizer, alignment fixtures
 uv run python scripts/check_onnx.py onnx/q4                      # accuracy on the 28 bundled clips
+uv run python scripts/check_fused.py onnx/q4-traced onnx/q4/decoder.onnx 28  # fused == traced decoder
 node tests/features.test.mjs                                     # JS log-mel vs transformers
 node tests/align.test.mjs                                        # JS word timestamps vs transformers
 node tests/live.test.mjs                                         # live-mode VAD/commit logic
@@ -46,8 +48,13 @@ download them again.
   log-probs of the transcript's labels plus blank, so no 15k-wide matrix leaves the GPU. Forced alignment
   (Viterbi) and the boundary-placement DP are in JS (`app/align.js`), matching transformers exactly on the
   fixtures. Words are clickable, highlighted during playback, and used for SRT cues.
-- `decoder.onnx`: one greedy step with an explicit self-attention KV cache; returns last-position logits.
-  On WebGPU the KV cache and cross K/V stay on the GPU between steps.
+- `decoder.onnx`: one greedy step; returns last-position logits and the per-layer KV caches, which stay on the
+  GPU between steps. It is not traced from PyTorch but built op by op (`scripts/build_decoder.py`) from ONNX
+  Runtime's fused ops: SkipSimplifiedLayerNormalization (residual + RMSNorm), GroupQueryAttention (RoPE,
+  causal mask and KV cache in one kernel), MultiHeadAttention over the encoder's K/V, MatMulNBits. That is 118
+  nodes instead of 1042, with token-for-token identical output on the 28 clips. On an M4 with WebGPU a token
+  costs ~12-17 ms instead of ~22-28 ms. Profiling shows the GPU is busy for only ~3 ms of that; the rest is
+  ONNX Runtime's per-node CPU work, so a hand-written WebGPU decoder could go several times faster still.
 - Feature extraction (pre-emphasis, STFT, slaney mel, per-bin normalisation), the tokenizer decode, prompt
   construction and >35 s chunking at quiet points are in plain JS (`app/features.js`, `app/tokenizer.js`, `app/asr.js`).
 
