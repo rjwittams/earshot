@@ -166,7 +166,10 @@ committed (with word timestamps) after 1 s of silence or force-split at a quiet 
 ## Sources and the transcript view
 
 The audio comes from the microphone, another tab (or the screen), or media: an example, a file opened or dropped
-on the page, or an earlier recording. Media plays along (transcribed as it plays, the same path as live audio) or
+on the page, or an earlier recording. The media menu (`app/picker.js`, a small listbox) ends with "Open a file…",
+which a native select can't offer reliably: the file dialog has to open inside the click that asked for it. On a
+large enough window the page is one screen and only the transcript scrolls; its full-screen button shows the
+transcript alone, in larger type. Media plays along (transcribed as it plays, the same path as live audio) or
 runs ahead (transcribed as fast as the device allows, then played back). Speed (0.75× to 3×) sets the playback rate, and when media
 plays along, how fast it is fed to the model. Live mode re-reads the sentence in progress every 0.3 s of new audio,
 but no more often than keeps those re-reads to 60% of the model's time, so at higher speeds (or on a slow device, or

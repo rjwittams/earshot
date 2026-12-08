@@ -39,7 +39,12 @@ export class TranscriptView {
     this.sr = document.createElement("div");
     this.sr.className = "sr-only";
     el.append(this.sr);
-    new ResizeObserver(() => { if (this.el.clientWidth !== this.W) this.layout(); }).observe(el);
+    new ResizeObserver(() => { // a new width (or full screen's larger type): words jump to their places, not glide
+      if (this.el.clientWidth === this.W) return;
+      el.classList.add("still");
+      this.layout();
+      requestAnimationFrame(() => requestAnimationFrame(() => el.classList.remove("still")));
+    }).observe(el);
     document.fonts?.addEventListener("loadingdone", () => { this.widths.clear(); this.layout(); });
     matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => this.paintAll(true));
   }
@@ -100,7 +105,7 @@ export class TranscriptView {
   width(text) {
     let w = this.widths.get(text);
     if (w == null) {
-      this.measure.font = this.font();
+      this.measure.font = this.fontNow;
       w = this.measure.measureText(text).width;
       this.widths.set(text, w);
     }
@@ -128,13 +133,15 @@ export class TranscriptView {
   layout() {
     const W = (this.W = this.el.clientWidth);
     if (!W) return;
+    const font = this.font();
+    if (font !== this.fontNow) { this.fontNow = font; this.widths.clear(); } // e.g. full screen sets a larger size
     const list = (this.list = this.wordList());
     const spkOn = !!this.spk?.active();
     // speaker of each word as drawn: committed labels, and live guesses for words still being revised
     for (const w of list) w.who = spkOn && w.speaker != null && (!w.tent || w.guess) ? w.speaker : null;
     this.wave = this.waveOn();
     this.stripH = this.opts.pace === "time" ? 36 : 22;
-    this.lineH = Math.round(parseFloat(this.font()) * (this.opts.pace === "time" ? 1.4 : 1.5));
+    this.lineH = Math.round(parseFloat(font) * (this.opts.pace === "time" ? 1.4 : 1.5));
     const text = [...this.segments, ...this.pending].map((s) => s.text).join(" ");
     this.noSpace = unspaced(text);
     this.rtl = rtl(text);

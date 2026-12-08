@@ -5,6 +5,7 @@ import { SAMPLE_RATE } from "./features.js";
 import { LiveSession, wavBlob } from "./live.js";
 import { runBenchmark, formatResults, deviceInfo } from "./benchmark.js";
 import { Overview } from "./overview.js";
+import { Picker } from "./picker.js";
 import { TranscriptView } from "./transcript.js";
 import { Loudness } from "./loudness.js";
 import { VoiceModel } from "./speaker.js";
@@ -275,7 +276,7 @@ Transcriber.load({
 function updateButtons() {
   const idle = asr && !busy && !live;
   for (const r of document.querySelectorAll("input[name=source], input[name=pace]")) r.disabled = !!live || busy;
-  $("mediaPick").disabled = $("open").disabled = !!live || busy;
+  mediaPicker.disabled = !!live || busy;
   const st = $("start");
   st.disabled = !asr || (busy && !live) || (source === "tab" && !canShareTab);
   st.classList.toggle("on", !!live);
@@ -307,21 +308,17 @@ const MEDIA = [
   { id: "britt", label: "Senate hearing: Britt, 6.8 min", url: "assets/hearing/britt.m4a", meta: "assets/hearing/britt.json" },
 ];
 let mediaCount = 0;
+const mediaPicker = new Picker($("mediaBtn"), {
+  label: "Media to transcribe",
+  onPick: (id) => { if (!MEDIA.find((m) => m.id === id)?.kind) localStorage.setItem("media", id); },
+  onAction: () => $("file").click(), // inside the click, so the browser allows the file dialog
+});
 function mediaOptions(select) {
-  const pick = $("mediaPick");
-  pick.replaceChildren();
-  for (const [label, kind] of [["Examples", "example"], ["Opened here", "file"], ["Recorded here", "recording"]]) {
-    const items = MEDIA.filter((m) => (m.kind || "example") === kind);
-    if (!items.length) continue;
-    const g = document.createElement("optgroup");
-    g.label = label;
-    for (const m of items) g.append(new Option(m.label, m.id));
-    pick.append(g);
-  }
-  pick.value = select && MEDIA.some((m) => m.id === select) ? select : MEDIA[0].id;
+  const groups = [["Examples", "example"], ["Opened here", "file"], ["Recorded here", "recording"]]
+    .map(([label, kind]) => ({ label, items: MEDIA.filter((m) => (m.kind || "example") === kind) }));
+  mediaPicker.set([...groups, { items: [{ id: "open", label: "Open a file…", action: true }] }], select);
 }
 mediaOptions(localStorage.getItem("media"));
-$("mediaPick").onchange = () => { if (!MEDIA.find((m) => m.id === $("mediaPick").value)?.kind) localStorage.setItem("media", $("mediaPick").value); };
 async function loadMedia(m) {
   if (!m.loaded) {
     const blob = m.blob || await fetch(m.url).then((r) => r.blob());
@@ -365,7 +362,7 @@ $("start").onclick = () => {
   startMedia();
 };
 async function startMedia() {
-  const m = MEDIA.find((x) => x.id === $("mediaPick").value);
+  const m = MEDIA.find((x) => x.id === mediaPicker.value);
   if (!m || busy) return;
   busy = true; updateButtons();
   $("status").textContent = `Loading ${m.label}…`;
@@ -419,7 +416,6 @@ function openFile(f) {
   setSource("media");
   if (asr) startMedia();
 }
-$("open").onclick = () => $("file").click();
 $("file").onchange = (e) => { if (e.target.files[0]) openFile(e.target.files[0]); e.target.value = ""; };
 let dragDepth = 0;
 addEventListener("dragenter", (e) => { if (e.dataTransfer?.types.includes("Files") && !live) { dragDepth++; $("drop").hidden = false; } });
@@ -448,6 +444,20 @@ function setMeasuring(on) {
 }
 $("measureBtn").onclick = () => setMeasuring(!document.body.classList.contains("measuring"));
 setMeasuring(localStorage.getItem("measuring") === "1");
+
+// ---- full screen: the transcript alone, in the browser's full screen where there is one --------------------
+function setFull(on) {
+  $("full").closest(".transcript").classList.toggle("full", on);
+  $("full").setAttribute("aria-pressed", on);
+  $("full").title = $("full").ariaLabel = on ? "Leave full screen" : "Full screen";
+}
+$("full").onclick = async () => {
+  const t = $("full").closest(".transcript"), on = !t.classList.contains("full");
+  if (on) { setFull(true); await t.requestFullscreen?.().catch(() => {}); }
+  else { setFull(false); if (document.fullscreenElement) document.exitFullscreen(); }
+};
+document.addEventListener("fullscreenchange", () => { if (!document.fullscreenElement) setFull(false); });
+addEventListener("keydown", (e) => { if (e.key === "Escape" && $("full").closest(".transcript").classList.contains("full") && !document.fullscreenElement) setFull(false); });
 
 // ---- the transcript box: follows the newest words while they arrive, unless you scroll up -----------------
 let pinned = true;

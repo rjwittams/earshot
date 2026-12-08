@@ -60,7 +60,21 @@
   .btn.listen.on::before { background: #fff; border-radius: 1px; }
   .sources .spacer { flex: 1; }
   .media { display: inline-flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-  .media select { max-width: 16em; padding: 7px 8px; }
+  .picker { position: relative; display: inline-block; }
+  .picker-btn { display: inline-flex; align-items: center; gap: 8px; max-width: 18em; padding: 7px 10px 7px 12px; text-align: left; }
+  .picker-value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .picker-btn::after { content: ""; flex: none; width: 6px; height: 6px; border: solid var(--graphite); border-width: 0 1.5px 1.5px 0;
+    transform: translateY(-2px) rotate(45deg); }
+  .picker-list { position: absolute; left: 0; top: calc(100% + 4px); z-index: 6; min-width: 100%; width: max-content; max-width: min(380px, calc(100vw - 32px));
+    max-height: min(60vh, 420px); overflow: auto; background: var(--card); border: 1px solid var(--rule); border-radius: var(--radius);
+    padding: 4px; box-shadow: 0 8px 28px rgb(0 0 0 / .14); outline: none; }
+  .picker-group { font-size: 12px; color: var(--graphite); padding: 8px 10px 2px; }
+  .picker-sep { border-top: 1px solid var(--rule); margin: 4px 6px; }
+  .picker-opt { padding: 6px 10px; border-radius: 6px; cursor: pointer; display: flex; gap: 10px; justify-content: space-between; }
+  .picker-opt small { color: var(--graphite); font-size: 12px; }
+  .picker-opt.active { background: var(--tape-soft); }
+  .picker-opt[aria-selected="true"] { font-weight: 600; }
+  .picker-opt.action { color: var(--tape); }
   .toggle { display: inline-flex; border: 1px solid var(--rule); border-radius: 8px; overflow: hidden; background: var(--card); }
   .toggle label { display: block; cursor: pointer; }
   .toggle label + label span { border-left: 1px solid var(--rule); }
@@ -103,6 +117,16 @@
 
   /* transcript + readout */
   .main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 28px; margin: 22px 0 40px; align-items: start; }
+  /* on a big enough window the page is one screen: the transcript takes the height that's left, and only it scrolls */
+  @media (min-width: 861px) and (min-height: 600px) {
+    body { height: 100dvh; overflow: hidden; }
+    .wrap { height: 100%; display: flex; flex-direction: column; }
+    .main { flex: 1; min-height: 0; margin: 16px 0 12px; align-items: stretch; }
+    .transcript { display: flex; flex-direction: column; min-height: 0; }
+    .tbody { flex: 1; max-height: none; min-height: 0; }
+    .readout { overflow: auto; min-height: 0; padding-right: 4px; }
+    footer { padding: 8px 0 12px; }
+  }
   body.measuring .main { grid-template-columns: minmax(0, 1fr) 300px; }
   body:not(.measuring) .readout { display: none; }
   /* the transcript scrolls in its own box; while live it follows the newest words unless you scroll up */
@@ -152,6 +176,7 @@
   #empty { color: var(--graphite); font-size: 16px; margin: 0; min-height: 120px; }
   @media (prefers-reduced-motion: no-preference) {
     .tv-w { transition: transform .45s cubic-bezier(.2, .7, .2, 1), opacity .3s, color .4s; }
+    .tview.still .tv-w { transition: none; }
   }
   /* speakers */
   .spk { font: 600 12px/1 var(--font); color: var(--c); border: 1px solid currentColor; background: var(--card); border-radius: 10px;
@@ -161,6 +186,16 @@
   #voices .btn { padding: 1px 8px; font-size: 12px; }
   .credit { color: var(--graphite); font-size: 12px; }
   .thead .btn { padding: 4px 10px; font-size: 13px; }
+  .thead .btn.icon { padding: 5px 7px; line-height: 0; }
+  #full .leave, .transcript.full #full .enter { display: none; }
+  .transcript.full #full .leave { display: inline; }
+  /* full screen: the transcript alone (the browser's full screen where it has one, the window otherwise) */
+  .transcript.full { position: fixed; inset: 0; z-index: 20; border-radius: 0; border: 0; display: flex; flex-direction: column;
+    padding: 18px max(22px, calc((100vw - 1100px) / 2)) 12px; }
+  .transcript.full .tbody { flex: 1; max-height: none; min-height: 0; }
+  .transcript.full .tview { --tv-fs: 24px; }
+  .transcript.full .tview[data-pace="time"] { --tv-fs: 17px; }
+  .transcript:fullscreen { background: var(--card); }
   .stats { color: var(--graphite); font-size: 13px; margin-top: 12px; }
 
   [hidden] { display: none !important; }
@@ -252,8 +287,7 @@
         <label><input type="radio" name="source" value="media"><span>Media</span></label>
       </div>
       <span class="media" id="mediaOpts" hidden>
-        <select id="mediaPick" aria-label="Media to transcribe"></select>
-        <button class="btn" id="open">Open a file…</button>
+        <span class="picker"><button type="button" class="btn picker-btn" id="mediaBtn"><span class="picker-value"></span></button></span>
         <input type="file" id="file" accept="audio/*,video/*" hidden>
         <span class="toggle" role="radiogroup" aria-label="Pace">
           <label title="Plays it and transcribes as it plays, the same way as live audio"><input type="radio" name="pace" value="live"><span>Play along</span></label>
@@ -302,6 +336,9 @@
         <button class="btn" id="copy" disabled>Copy text</button>
         <button class="btn" id="srt" disabled>Subtitles (SRT)</button>
         <button class="btn" id="json" disabled>JSON</button>
+        <button class="btn icon" id="full" type="button" aria-label="Full screen" title="Full screen" aria-pressed="false">
+          <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+            <path class="enter" d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4"/><path class="leave" d="M6 2v4H2M14 6h-4V2M10 14v-4h4M2 10h4v4"/></svg></button>
       </div>
       <div class="tbody" id="tbody">
         <p id="empty">Words appear here as they are recognised. Faint words may still change; they darken once the model is sure.</p>
