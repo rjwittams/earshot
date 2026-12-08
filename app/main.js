@@ -145,6 +145,7 @@ async function setSpeakers(on) {
     $("status").textContent = was;
   }
   speakers = new Speakers(voiceModel);
+  if (demoMeta?.voices) speakers.seed(demoMeta.voices);
   voicesReadout();
   if (!live && audio && segments.length) {
     for (const s of segments) s.speakersDone = false;
@@ -226,7 +227,11 @@ Transcriber.load({
 
 function updateButtons() {
   const idle = asr && !busy && !live;
-  $("listen").disabled = !asr || (busy && !live) || !!live?.demo;
+  $("listen").disabled = !asr || (busy && !live) || !!live?.demo || !!live?.tab;
+  $("tab").disabled = !asr || (busy && !live) || (!!live && !live.tab);
+  $("tab").textContent = live?.tab ? "Stop" : "Listen to a tab";
+  $("tab").classList.toggle("on", !!live?.tab);
+  $("demoPick").disabled = !!live;
   $("demo").disabled = !asr || (busy && !live) || (!!live && !live.demo);
   $("open").disabled = !!live;
   $("go").hidden = !audio || !!live;
@@ -234,8 +239,8 @@ function updateButtons() {
   $("play").hidden = !player.src || !!live;
   for (const id of ["copy", "srt", "json"]) $(id).disabled = !segments.length || busy;
   $("benchRun").disabled = !idle;
-  $("listen").textContent = live && !live.demo ? "Stop" : "Start listening";
-  $("listen").classList.toggle("on", !!live && !live.demo);
+  $("listen").textContent = live && !live.demo && !live.tab ? "Stop" : "Start listening";
+  $("listen").classList.toggle("on", !!live && !live.demo && !live.tab);
   $("demo").textContent = live?.demo ? "Stop the demo" : "Play the demo clip";
   $("lang").disabled = $("mode").disabled = !!live;
 }
@@ -267,6 +272,7 @@ async function setAudio(blob, name) {
     tape.setSegments([], 0);
     loudness.fromAudio(audio, SAMPLE_RATE);
     speakers?.reset();
+    demoMeta = null; credit(null);
     score.clear(); timeline.clear();
     showTape(true);
     $("status").textContent = `${name}, ${(audio.length / SAMPLE_RATE).toFixed(1)} s`;
@@ -302,7 +308,7 @@ async function run() {
   busy = true; segments = []; updateButtons();
   const dur = audio.length / SAMPLE_RATE;
   const start = performance.now();
-  $("stats").textContent = "";
+  credit(demoMeta);
   tape.setSegments([], 0);
   try {
     const result = await asr.transcribe(audio, {
@@ -319,6 +325,7 @@ async function run() {
     render(segments);
     if (speakers) {
       speakers.reset();
+      if (demoMeta?.voices) speakers.seed(demoMeta.voices);
       $("status").textContent = "Telling the voices apart…";
       await labelSpeakers(segments, audioOfClip(audio));
     }
@@ -446,15 +453,44 @@ function pendingSpan(s, finals) {
 }
 
 // ---- live -------------------------------------------------------------------------------------------------
+// Demo clips. The hearing clips are U.S. government works (Senate Banking Committee video) and come with voice
+// prints of the people in them, so their speakers are named from the first sentence.
+const DEMOS = {
+  reading: { audio: "assets/bench.wav" },
+  kennedy: { audio: "assets/hearing/kennedy.m4a", meta: "assets/hearing/kennedy.json" },
+  britt: { audio: "assets/hearing/britt.m4a", meta: "assets/hearing/britt.json" },
+};
+$("demoPick").value = localStorage.getItem("demo") in DEMOS ? localStorage.getItem("demo") : "reading";
+$("demoPick").onchange = () => localStorage.setItem("demo", $("demoPick").value);
 $("listen").onclick = () => toggleLive();
+// tab audio needs getDisplayMedia with audio: desktop Chrome and Edge (not Safari, not phones)
+const canShareTab = !!navigator.mediaDevices?.getDisplayMedia && !/iPhone|iPad|Android|Mobile/.test(navigator.userAgent) &&
+  !(navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent)) && !/^((?!chrome|android).)*safari/i.test(navigator.userAgent);
+$("tab").hidden = !canShareTab;
+$("tab").onclick = () => toggleLive(null, { tab: true });
 $("demo").onclick = async () => {
   if (live) return toggleLive();
   $("demo").disabled = true;
-  const clip = await decode(await (await fetch("assets/bench.wav")).blob());
-  toggleLive(clip);
+  const d = DEMOS[$("demoPick").value];
+  const [clip, meta] = await Promise.all([
+    fetch(d.audio).then((r) => r.blob()).then(decode),
+    d.meta ? fetch(d.meta).then((r) => r.json()) : null,
+  ]);
+  toggleLive(clip, { meta });
 };
 
-async function toggleLive(demoClip) {
+let demoMeta = null; // the playing demo clip's title, source and voices
+/** The source line under the transcript for a demo clip that needs one. */
+function credit(meta) {
+  $("stats").textContent = "";
+  if (!meta?.source) return;
+  const p = document.createElement("p"), a = document.createElement("a");
+  p.className = "credit";
+  a.href = meta.url; a.target = "_blank"; a.rel = "noopener"; a.textContent = "hearing page";
+  p.append(`Source: ${meta.source} `, a, ".");
+  $("stats").append(p);
+}
+async function toggleLive(demoClip, { tab = false, meta = null } = {}) {
   if (live) {
     $("listen").disabled = $("demo").disabled = true;
     $("status").textContent = "Finishing the last sentence…";
@@ -494,9 +530,12 @@ async function toggleLive(demoClip) {
   });
   live = session;
   live.demo = !!demoClip;
+  const ended = () => live === session && toggleLive();
   const starting = demoClip
-    ? live.startFromAudio(demoClip, { onEnded: () => live === session && toggleLive() })
-    : live.start(); // creates the AudioContext synchronously inside the click (iOS)
+    ? live.startFromAudio(demoClip, { onEnded: ended })
+    : live.start({ tab, onEnded: ended }); // creates the AudioContext synchronously inside the click (iOS)
+  live.tab = tab;
+  demoMeta = meta;
   tape.live(session);
   showTape(true);
   lastLive = null;
@@ -504,15 +543,17 @@ async function toggleLive(demoClip) {
   kinetic.reset();
   loudness.startLive();
   speakers?.reset();
+  if (speakers && meta?.voices) speakers.seed(meta.voices);
   score.clear(); timeline.clear(); timeline.live(true);
   shown = { done: [] };
+  credit(meta);
   $("out").innerHTML = `<p class="empty">${demoClip ? "Playing the demo clip…" : "Listening… start speaking."}</p>`;
   showView();
   updateButtons();
   const tick = setInterval(() => {
     if (live !== session) return clearInterval(tick);
     const d = session.debug();
-    $("status").textContent = `${demoClip ? "Demo clip" : "Listening"}, ${d.heard.toFixed(0)} s heard, ${d.finals} sentence${d.finals === 1 ? "" : "s"} committed` +
+    $("status").textContent = `${meta ? meta.title : demoClip ? "Demo clip" : tab ? "Listening to the tab" : "Listening"}, ${d.heard.toFixed(0)} s heard, ${d.finals} sentence${d.finals === 1 ? "" : "s"} committed` +
       `${d.inSpeech ? ", hearing speech" : ""}${d.queued ? `, ${d.queued} waiting for the model` : ""}.`;
   }, 250);
   try {
@@ -523,7 +564,9 @@ async function toggleLive(demoClip) {
     $("status").innerHTML = "";
     const err = document.createElement("span");
     err.className = "err";
-    err.textContent = `The microphone is unavailable (${e.message}). Allow microphone access for this page, or try the demo clip.`;
+    err.textContent = tab
+      ? (e.name === "NotAllowedError" ? "Tab sharing was cancelled." : `The tab's sound could not be shared (${e.message}).`)
+      : `The microphone is unavailable (${e.message}). Allow microphone access for this page, or try the demo clip.`;
     $("status").append(err);
     updateButtons();
   }

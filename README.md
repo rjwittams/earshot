@@ -181,3 +181,20 @@ layers of the ASR encoder carry little speaker identity (layer 2-3 best; with a 
 94% of sentences right), against WeSpeaker's 2.3% EER and 98%. On a 75 s, 4-speaker VoxConverse excerpt the page
 labels 98% of words with the right speaker (the misses are a fourth speaker's one-word interjections).
 
+### Demo clips from the Senate hearing
+
+The demo picker has two clips from the Senate Banking Committee hearing of December 3, 2026 ("Protecting
+America's AI Advantage: Oversight of U.S. Export Controls", Jensen Huang testifying): Sen. Kennedy's questioning
+(7.7 min) and Sen. Britt's (6.8 min). Committee video is a U.S. government work. Each clip ships with voice prints
+of the people in it (`app/assets/hearing/*.json`), which seed the speaker clustering so they are named from the
+first sentence; the prints are only used for those clips and are never added to the saved voices.
+`scripts/hearing/fetch_clips.sh` downloads the captions and just the video segments needed and cuts the clips;
+`scripts/hearing/prints.py` makes the prints; `scripts/hearing/score.py` scores the page's speaker labels against
+the captions' speaker labels ("SEN. KENNEDY:"), which trail the audio by ~3.3 s. Against the captions, 85% (Kennedy)
+and 91% (Britt) of words get the right speaker; labelling each phrase with its majority caption speaker scores 97%,
+and many remaining mismatches are lines the live captioner attributed to the wrong person, so the true figure is
+higher. The real errors are mostly sub-second replies ("Yes, sir") in fast back-and-forth.
+
+"Listen to a tab" (desktop Chrome and Edge) transcribes another tab's sound, e.g. a video playing there, through the
+browser's screen-share dialog with "Also share tab audio".
+

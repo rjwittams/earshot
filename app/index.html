@@ -121,6 +121,11 @@
   .score .spk { margin-top: 24px; vertical-align: top; }
   .tl-w .who { font: 600 12px var(--font); color: var(--c); margin-right: 5px; }
   #voices .btn { padding: 1px 8px; font-size: 12px; }
+  .demo-group { display: inline-flex; }
+  .demo-group .btn { border-radius: 8px 0 0 8px; }
+  .demo-group select { border: 1px solid var(--rule); border-left: 0; border-radius: 0 8px 8px 0; background: var(--card); color: var(--ink);
+    font: inherit; font-size: 13px; padding: 0 6px; max-width: 13em; }
+  .credit { color: var(--graphite); font-size: 12px; }
   .thead .btn { padding: 4px 10px; font-size: 13px; }
   #out { white-space: pre-wrap; min-height: 140px; font-size: 21px; line-height: 1.6; max-width: 62ch; }
   #out .empty { color: var(--graphite); font-size: 16px; margin: 0; white-space: normal; }
@@ -234,7 +239,12 @@
   <section class="deck" aria-label="Audio">
     <div class="sources">
       <button class="btn listen" id="listen" disabled>Start listening</button>
-      <button class="btn" id="demo" disabled>Play the demo clip</button>
+      <button class="btn" id="tab" disabled hidden title="Transcribe the sound of another tab, e.g. a video playing there">Listen to a tab</button>
+      <span class="demo-group"><button class="btn" id="demo" disabled>Play the demo clip</button><select id="demoPick" aria-label="Demo clip">
+        <option value="reading">Reading, 25 s</option>
+        <option value="kennedy">Senate hearing: Kennedy, 7.7 min</option>
+        <option value="britt">Senate hearing: Britt, 6.8 min</option>
+      </select></span>
       <button class="btn" id="open">Open a file</button>
       <input type="file" id="file" accept="audio/*,video/*" hidden>
       <span class="spacer"></span>

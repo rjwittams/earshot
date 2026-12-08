@@ -33,7 +33,7 @@ export class Score {
   update(segments, pending = []) {
     pending = pending.filter((p) => p?.text?.trim());
     const keep = new Set();
-    let prev = null;
+    let prev = null, lastSpk = null;
     for (const s of segments) {
       const spk = this.spk?.active() ? `${this.spk.version()}:${(s.words || []).map((w) => w.speaker ?? "").join(",")}` : "";
       const key = `${s.start}|${s.end}|${s.text}|${s.words?.length || 0}|${spk}`;
@@ -44,6 +44,9 @@ export class Score {
         prev ? prev.after(sys.el) : this.el.prepend(sys.el);
       }
       prev = sys.el;
+      // a sentence that carries on with the same speaker as the one before doesn't repeat their label
+      if (sys.firstChip) sys.firstChip.hidden = sys.firstSpk === lastSpk;
+      lastSpk = sys.lastSpk ?? lastSpk;
     }
     for (const [key, sys] of this.systems) if (!keep.has(key)) { sys.el.remove(); this.systems.delete(key); }
     for (const t of this.tails) t.el.remove();
@@ -76,15 +79,20 @@ export class Score {
     // start to the next word's start.
     // with speakers on, a label where the speaker changes (and at the start of each sentence)
     const showSpk = !tentative && this.spk?.active();
-    let prev = null;
+    let prev = null, firstChip = null, firstSpk = null;
     for (const w of labelled(s)) {
-      if (showSpk && w.speaker != null && w.speaker !== prev) { el.append(this.spk.chip(w.speaker)); prev = w.speaker; }
+      if (showSpk && w.speaker != null && w.speaker !== prev) {
+        const chip = this.spk.chip(w.speaker);
+        if (!firstChip) { firstChip = chip; firstSpk = w.speaker; }
+        el.append(chip);
+        prev = w.speaker;
+      }
       const cell = this.cell(w, w.label, w.until, tentative);
       if (showSpk && w.speaker != null) cell.speaker = w.speaker;
       cells.push(cell);
       el.append(cell.el);
     }
-    return { el, cells, drawn: false };
+    return { el, cells, drawn: false, firstChip, firstSpk, lastSpk: prev };
   }
 
   cell(w, label, until, tentative) {

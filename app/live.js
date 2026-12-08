@@ -96,13 +96,32 @@ export class LiveSession {
     this.segId = 0;
   }
 
-  /** Must be called synchronously from a user gesture (iOS keeps late AudioContexts suspended). */
-  async start() {
+  /**
+   * Must be called synchronously from a user gesture (iOS keeps late AudioContexts suspended).
+   * tab: listen to another browser tab instead of the microphone (Chrome and Edge on desktop: the share dialog
+   * offers "Also share tab audio"); onEnded is called if the user stops sharing.
+   */
+  async start({ tab = false, onEnded } = {}) {
     this.ctx = new AudioContext();
     this.ctx.resume();
-    this.stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-    });
+    if (tab) {
+      this.stream = await navigator.mediaDevices.getDisplayMedia({
+        video: true, // required by the API; dropped below
+        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+        selfBrowserSurface: "exclude", systemAudio: "exclude", surfaceSwitching: "include",
+      });
+      const track = this.stream.getAudioTracks()[0];
+      if (!track) {
+        this.stream.getTracks().forEach((t) => t.stop());
+        throw new Error("no audio was shared: pick a tab and turn on \"Also share tab audio\"");
+      }
+      this.stream.getVideoTracks().forEach((t) => t.stop());
+      track.onended = () => onEnded?.();
+    } else {
+      this.stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
+    }
     const url = URL.createObjectURL(new Blob([WORKLET], { type: "text/javascript" }));
     await this.ctx.audioWorklet.addModule(url);
     URL.revokeObjectURL(url);

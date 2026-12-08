@@ -1,6 +1,7 @@
 // Who said what. Each sentence is cut into phrases at pauses and sentence ends; every phrase of 1 s or more
 // gets a voice print (speaker.js) and joins the closest speaker heard so far, or starts a new one. Shorter
-// phrases are too short to judge and take the speaker of the phrase before them (or after, at the start).
+// phrases (0.6-1 s, often a short answer like "Yes, sir") go to the closest speaker already heard without
+// changing anyone's voice print; anything shorter takes the speaker of the phrase before it.
 // Words are labelled in place with `speaker` (a number). Naming a speaker saves its average voice print in this
 // browser (localStorage), so the same voice is recognised by name in later recordings.
 //
@@ -9,7 +10,7 @@
 
 import { cosine } from "./speaker.js";
 
-const JOIN = 0.42, NAMED = 0.5, MIN_PHRASE_S = 1.0, PAUSE_S = 0.4;
+const JOIN = 0.42, NAMED = 0.5, MIN_PHRASE_S = 1.0, SHORT_PHRASE_S = 0.6, PAUSE_S = 0.4;
 const STORE = "voices";
 
 export class Speakers {
@@ -17,7 +18,7 @@ export class Speakers {
     this.model = model;
     this.reset();
   }
-  reset() { this.clusters = []; this.version = 0; }
+  reset() { this.clusters = []; this.version = 0; this.lastSpeaker = null; }
 
   /** Saved voices: [{ name, print: number[], n }]. */
   static saved() { try { return JSON.parse(localStorage.getItem(STORE)) || []; } catch { return []; } }
@@ -52,6 +53,11 @@ export class Speakers {
         const print = await this.model.embed(audioOf(Math.max(0, p.start - 0.05), p.end + 0.05));
         p.speaker = this.assign(print);
       }
+      for (const p of ps) { // short phrases: the closest speaker heard so far, if there is one
+        if (p.speaker != null || p.end - p.start < SHORT_PHRASE_S || !this.clusters.some((c) => c.n > 0)) continue;
+        const print = await this.model.embed(audioOf(Math.max(0, p.start - 0.05), p.end + 0.05));
+        p.speaker = this.closest(print);
+      }
       // short phrases: the speaker before them, else after, else the last one heard
       let last = this.lastSpeaker;
       for (const p of ps) { if (p.speaker == null) p.speaker = last; else last = p.speaker; }
@@ -63,6 +69,19 @@ export class Speakers {
       s.speakersDone = true;
       this.version++;
     }
+  }
+
+  closest(print) {
+    let best = 0, bestSim = -2;
+    this.clusters.forEach((c, i) => { if (c.n > 0) { const sim = cosine(print, unit(c.sum)); if (sim > bestSim) { bestSim = sim; best = i; } } });
+    return best;
+  }
+
+  /** Start from known voices (e.g. bundled with a demo clip): [{ name, print }]. They're named from the start and
+   * anchor the clustering; anyone else who speaks still becomes "Speaker N". Nothing is saved. */
+  seed(voices) {
+    for (const v of voices) this.clusters.push({ sum: Float32Array.from(v.print, (x) => x * 3), n: 3, name: v.name, seeded: true });
+    this.version++;
   }
 
   assign(print) {
@@ -86,7 +105,7 @@ export class Speakers {
 
   /** Name a speaker after the closest saved voice, if close enough and not already taken in this recording. */
   recognise(c) {
-    if (c.name && !c.auto) return;
+    if (c.seeded || (c.name && !c.auto)) return;
     const p = unit(c.sum);
     let best = null, bestSim = NAMED;
     for (const v of Speakers.saved()) {

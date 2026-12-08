@@ -3,6 +3,7 @@
 
 import * as ort from "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.webgpu.min.mjs";
 import { fbank, NMEL } from "./fbank.js";
+import { exclusive } from "./ortlock.js";
 
 export class VoiceModel {
   static async load(url = "models/wespeaker/voxceleb_resnet34_LM.onnx", { device = "webgpu" } = {}) {
@@ -14,7 +15,7 @@ export class VoiceModel {
   /** A unit-length voice print for 16 kHz audio (at least ~1 s for a useful one). */
   async embed(audio) {
     const { data, frames } = fbank(audio);
-    const out = await this.session.run({ feats: new ort.Tensor("float32", data, [1, frames, NMEL]) });
+    const out = await exclusive(() => this.session.run({ feats: new ort.Tensor("float32", data, [1, frames, NMEL]) }));
     const e = out.embs.data;
     let n = 0;
     for (const v of e) n += v * v;

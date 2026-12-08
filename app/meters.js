@@ -41,11 +41,11 @@ setInterval(() => {
   while (lags.length && lags[0][0] < now - 5000) lags.shift();
 }, 100);
 
-// The model's own busy time: intervals spent inside transcribeChunk.
+// The model's own busy time: intervals spent inside transcribeChunkNow (not counting waits for the model lock).
 const runs = [];
 export function trackModel(asr) {
-  const inner = asr.transcribeChunk.bind(asr);
-  asr.transcribeChunk = async (...a) => {
+  const inner = asr.transcribeChunkNow.bind(asr);
+  asr.transcribeChunkNow = async (...a) => {
     const t0 = performance.now();
     try { return await inner(...a); } finally { runs.push([t0, performance.now()]); }
   };

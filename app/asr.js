@@ -4,6 +4,7 @@ import { logMel, SAMPLE_RATE } from "./features.js";
 import { Tokenizer } from "./tokenizer.js";
 import { CtcTokenizer, alignmentTargets, ctcFrames, timeWords } from "./align.js";
 import { GpuDecoder } from "./gpu_decoder.js";
+import { exclusive } from "./ortlock.js";
 
 ort.env.wasm.wasmPaths = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/";
 
@@ -268,7 +269,8 @@ export class Transcriber {
    * Transcribe one ≤35 s chunk. onToken(textSoFar) is called as tokens arrive. With timestamps, the result
    * also has words: [{ text, start, end }] in seconds from the chunk's start.
    */
-  async transcribeChunk(audio, { language = null, mode = "verbatim", onToken, timestamps = false } = {}) {
+  transcribeChunk(audio, opts) { return exclusive(() => this.transcribeChunkNow(audio, opts)); }
+  async transcribeChunkNow(audio, { language = null, mode = "verbatim", onToken, timestamps = false } = {}) {
     const timing = {};
     let t0 = performance.now();
     const { data, frames } = logMel(audio, this.mel);
