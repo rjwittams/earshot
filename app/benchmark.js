@@ -4,7 +4,7 @@
 const median = (xs) => [...xs].sort((a, b) => a - b)[xs.length >> 1];
 
 export async function deviceInfo(asr) {
-  const parts = [asr.device === "webgpu" ? "WebGPU" : "WASM"];
+  const parts = [asr.device === "webgpu" ? "WebGPU" : "WASM", asr.encoderFile === "encoder-fp16.onnx" ? "fp16 encoder" : "fp32 encoder"];
   if (asr.device === "webgpu") {
     const a = await navigator.gpu?.requestAdapter?.().catch(() => null);
     const i = a?.info;

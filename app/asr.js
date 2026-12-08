@@ -149,7 +149,9 @@ export class Transcriber {
     t.decoderDevice = decoderDevice || (t.device === "webgpu" && manifest.files["decoder.bin"] ? "custom" : t.device);
     if (t.decoderDevice === "custom" && (t.device !== "webgpu" || !manifest.files["decoder.bin"])) t.decoderDevice = t.device;
     const custom = t.decoderDevice === "custom";
-    const files = ["encoder.onnx", ...(custom ? ["decoder.bin", "decoder.json"] : ["decoder.onnx"]), "align.onnx"];
+    // fp16 encoder where WebGPU has shader-f16 (~1.7x faster, same accuracy on the test clips); fp32 otherwise
+    t.encoderFile = webgpu?.features?.has("shader-f16") && manifest.files["encoder-fp16.onnx"] ? "encoder-fp16.onnx" : "encoder.onnx";
+    const files = [t.encoderFile, ...(custom ? ["decoder.bin", "decoder.json"] : ["decoder.onnx"]), "align.onnx"];
     const progress = Object.fromEntries(files.map((f) => [f, [0, 0]]));
     const report = () => {
       const sum = (i) => files.reduce((a, f) => a + progress[f][i], 0);
@@ -176,7 +178,17 @@ export class Transcriber {
     });
     // keep cross K/V on the GPU only if the decoder runs there too
     const encOuts = [...(t.decoderDevice !== "wasm" ? ["cross_k", "cross_v"] : []), "h_ts", "h_wb"];
-    t.encoder = await ort.InferenceSession.create(encBuf, opts(t.device, encOuts));
+    try {
+      t.encoder = await ort.InferenceSession.create(encBuf, opts(t.device, encOuts));
+    } catch (e) {
+      if (t.encoderFile === "encoder.onnx") throw e;
+      // fp16 kernels missing on this browser: fall back to the fp32 encoder
+      console.warn("fp16 encoder failed, using fp32:", e);
+      t.encoderError = e.message;
+      t.encoderFile = "encoder.onnx";
+      const f = await fetchCached(`${base}models/${model}/encoder.onnx`, manifest.files["encoder.onnx"].sha256, onProgress);
+      t.encoder = await ort.InferenceSession.create(f.buf, opts(t.device, encOuts));
+    }
     // KV caches stay on the GPU; names cover both the traced and the fused (per-layer) decoder
     const caches = ["present_k", "present_v", ...[...Array(LAYERS).keys()].flatMap((i) => [`present_k_${i}`, `present_v_${i}`])];
     if (custom) {

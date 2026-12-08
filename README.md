@@ -24,6 +24,7 @@ PYTHONPATH=scripts uv run python scripts/export_onnx.py          # onnx/fp32 (~1
 PYTHONPATH=scripts uv run python scripts/build_decoder.py onnx/fp32/decoder_fused.onnx  # fused-op decoder
 uv run python scripts/quantize.py onnx/q4 4 4 32/64 asym         # 4-bit asym: encoder block 32, rest block 64
 uv run python scripts/fix_gather.py onnx/q4/decoder.onnx         # portable embedding lookup
+uv run python scripts/fuse_rmsnorm.py onnx/q4/encoder.onnx onnx/q4/encoder-fp16.onnx fp16  # fp16 encoder
 uv run python scripts/export_webgpu.py onnx/q4                   # decoder.bin for the hand-written decoder
 uv run python scripts/manifest.py onnx/q4                        # sizes + sha256; browser re-downloads on change
 PYTHONPATH=scripts uv run python scripts/export_assets.py        # mel filters, vocab, test fixtures
@@ -47,6 +48,12 @@ download them again.
 - `encoder.onnx`: log-mel features `[1, T, 128]` → FastConformer → cross-attention K/V for all 4 decoder layers.
   Pointwise convs are exported as MatMuls so they quantize to 4-bit too.
 - `encoder.onnx` also returns the outputs of encoder blocks 8 and 18 for the alignment heads.
+- `encoder-fp16.onnx`: the same 4-bit weights with fp16 activations, used where WebGPU has `shader-f16`
+  (fp32 otherwise, and on WASM). Profiling showed the encoder is GPU-bound, three quarters in the 4-bit matmuls,
+  so fp16 was the cheap lever: ~1.7x faster, identical accuracy on the 28 clips, 24 MB smaller.
+  `scripts/fuse_rmsnorm.py` first swaps the 149 traced RMSNorms for SimplifiedLayerNormalization (which
+  accumulates in fp32, so x^2 can't overflow and the 2.4e-10 epsilon survives), then converts, keeping the
+  RoPE angle computation in fp32 (angles reach ~450 rad, where fp16 resolution is ~0.25 rad).
 - `align.onnx` (12 MB): the CTC word-timestamp head and the word-boundary head. It returns only the CTC
   log-probs of the transcript's labels plus blank, so no 15k-wide matrix leaves the GPU. Forced alignment
   (Viterbi) and the boundary-placement DP are in JS (`app/align.js`), matching transformers exactly on the
@@ -74,7 +81,7 @@ Word/char error on the model card's 28 FLEURS test clips (14 languages), verbati
 | variant | download (WebGPU) | differs from fp32 output | vs human reference (rough normalisation) |
 |---|---|---|---|
 | fp32 | 1750 MB | 0% | 17.76% |
-| **q4 (asym, encoder block 32, decoder/align block 64)** | **309 MB** | 1.50% | 17.60% |
+| **q4 (asym, encoder block 32 fp16, decoder/align block 64)** | **284 MB** | 1.50% | 17.60% |
 | q4-b32 (asym, block 32) | 321 MB | 1.68% | 17.84% |
 | q4-b64 (asym, block 64) | 283 MB | 2.03% | 18.09% |
 | 4-bit symmetric, block 32 | ~300 MB | 3.44% | 18.73% |
@@ -90,7 +97,8 @@ it), which is why the default mixes block sizes.
 |---|---|---|---|
 | first version (block 64 encoder, traced decoder in ORT) | ~1.5 s | ~18 ms/token | ~2.9 s |
 | ORT fused decoder (`?decoder=webgpu`) | ~0.4 s | ~6 ms/token | ~1.1 s |
-| **default: block 32 encoder, hand-written decoder** | **~0.4 s** | **~2 ms/token** | **~0.7-1.0 s (25-39x real time)** |
+| block 32 encoder, hand-written decoder | ~0.4 s | ~2 ms/token | ~0.7-1.0 s (25-39x real time) |
+| **default: + fp16 encoder** | **~0.2 s** | **~1.5 ms/token** | **~0.5 s (~50x real time)** |
 
 Live mode updates take ~0.2 s median.
 

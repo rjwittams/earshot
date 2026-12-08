@@ -147,8 +147,10 @@ Transcriber.load({
   const from = { opfs: "from local storage", cache: "from browser cache", network: "downloaded" }[t.source] || t.source;
   $("modelStatus").textContent = `Model ready on ${t.device === "webgpu" ? "WebGPU" : "CPU (WASM)"} in ${((performance.now() - t0) / 1000).toFixed(1)} s ` +
     `(${from} ${(t.loadMs / 1000).toFixed(1)} s, initialised ${(t.initMs / 1000).toFixed(1)} s${t.persisted ? "" : ", storage not persistent"})` +
+    `${t.encoderFile === "encoder-fp16.onnx" ? " · fp16 encoder" : ""}` +
     `${t.decoderDevice === "custom" ? " · hand-written WebGPU decoder" : t.decoderDevice !== t.device ? ` · decoder on ${t.decoderDevice}` : ""}` +
-    `${t.decoderError ? ` (custom decoder failed: ${t.decoderError})` : ""}`;
+    `${t.decoderError ? ` (custom decoder failed: ${t.decoderError})` : ""}` +
+    `${t.encoderError ? ` (fp16 encoder failed: ${t.encoderError})` : ""}`;
   $("benchOrtLabel").hidden = !t.gpuDecoder;
   updateButtons();
 }).catch((e) => {
