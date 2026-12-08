@@ -10,6 +10,7 @@ algo: sym (default), asym, hqq, kquant
 import os
 import sys
 
+import numpy as np
 import onnx
 from onnxruntime.quantization.matmul_nbits_quantizer import (
     DefaultWeightOnlyQuantConfig,
@@ -37,10 +38,28 @@ def config(bits, block, algo):
     )
 
 
+def keep_fp32(model, small_matmuls):
+    """Nodes to leave unquantized: Gathers from 1-D tables (a bias lookup has nothing to block-quantize) and,
+    with small_matmuls, MatMuls with < 1M weights (ORT WebGPU runs these slowly as 4-bit, ~5 ms each in the
+    alignment boundary head, and they cost little as fp32)."""
+    inits = {i.name: i for i in model.graph.initializer}
+    out = []
+    for n in model.graph.node:
+        w = inits.get(n.input[1] if n.op_type == "MatMul" and len(n.input) > 1 else n.input[0] if n.input else None)
+        if w is None:
+            continue
+        if n.op_type == "Gather" and len(w.dims) < 2:
+            out.append(n.name)
+        elif n.op_type == "MatMul" and small_matmuls and int(np.prod(w.dims)) < 1 << 20:
+            out.append(n.name)
+    return out
+
+
 def quantize(name, bits, out, block, algo, src=None):
     model = onnx.load(f"{SRC}/{src or name}")
     if bits:
-        q = MatMulNBitsQuantizer(model, algo_config=config(bits, block, algo))
+        exclude = keep_fp32(model, small_matmuls=name == "align.onnx")
+        q = MatMulNBitsQuantizer(model, nodes_to_exclude=exclude, algo_config=config(bits, block, algo))
         q.process()
         model = q.model.model
     onnx.save(model, f"{out}/{name}")

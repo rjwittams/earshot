@@ -95,7 +95,11 @@ class AlignWrapper(nn.Module):
     """Alignment heads, gathering only the CTC log-probs of the transcript's labels.
 
     h_ts, h_wb [1, S, 768], features [1, T, 128], labels int64 [L]
-    -> ctc [S, L + 1] (log-probs of each label, then of the blank), boundary [T, 2] (log-sigmoid start/end)
+    -> ctc [S, L + 1] (CTC logits of each label, then of the blank), boundary [T, 2] (log-sigmoid start/end)
+
+    The CTC logits are not log-softmax normalised: every alignment path visits exactly one state per frame, so a
+    per-frame constant cannot change the Viterbi path, and skipping it avoids a [S, 14965] matmul that was ~2/3 of
+    the alignment cost. Only the rows for the transcript's labels and the blank are gathered.
     """
 
     def __init__(self, model):
@@ -108,13 +112,10 @@ class AlignWrapper(nn.Module):
         self.blank = cfg.vocab_size - 1
 
     def forward(self, h_ts, h_wb, features, labels):
-        w = self.ctc.weight[:, :, 0]  # [V, 768]
-        logits = nn.functional.linear(h_ts, w, self.ctc.bias)[0]  # [S, V] (3-D input exports as MatMul, which quantizes)
-        # explicit max-subtracted logsumexp: ORT WebGPU's ReduceLogSumExp overflows on these logits (spread ~800)
-        z = logits - logits.max(dim=-1, keepdim=True).values
-        logp = z - torch.log(torch.exp(z).sum(dim=-1, keepdim=True))
         idx = torch.cat([labels, torch.tensor([self.blank], dtype=labels.dtype)])
-        ctc = logp.index_select(1, idx)
+        w = self.ctc.weight[:, :, 0].index_select(0, idx)  # [L+1, 768] (Gather; quantizes to 4-bit)
+        b = self.ctc.bias.index_select(0, idx)
+        ctc = h_ts[0] @ w.T + b  # [S, L+1]
         x = self.proj(h_wb, features)  # [1, C, T]
         for block in self.wb.blocks:
             r = x

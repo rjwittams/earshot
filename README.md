@@ -54,8 +54,10 @@ download them again.
   `scripts/fuse_rmsnorm.py` first swaps the 149 traced RMSNorms for SimplifiedLayerNormalization (which
   accumulates in fp32, so x^2 can't overflow and the 2.4e-10 epsilon survives), then converts, keeping the
   RoPE angle computation in fp32 (angles reach ~450 rad, where fp16 resolution is ~0.25 rad).
-- `align.onnx` (12 MB): the CTC word-timestamp head and the word-boundary head. It returns only the CTC
-  log-probs of the transcript's labels plus blank, so no 15k-wide matrix leaves the GPU. Forced alignment
+- `align.onnx` (14 MB): the CTC word-timestamp head and the word-boundary head. It gathers the CTC weight
+  rows of the transcript's labels plus blank (a 4-bit table) and returns only those logits, unnormalized:
+  Viterbi is unaffected by a per-frame constant, so the 15k-wide projection and its log-softmax never run
+  (align 73 -> 17 ms). Forced alignment
   (Viterbi) and the boundary-placement DP are in JS (`app/align.js`), matching transformers exactly on the
   fixtures. Words are clickable, highlighted during playback, and used for SRT cues.
 - `decoder.onnx`: one greedy step; returns last-position logits and the per-layer KV caches, which stay on the
@@ -81,7 +83,7 @@ Word/char error on the model card's 28 FLEURS test clips (14 languages), verbati
 | variant | download (WebGPU) | differs from fp32 output | vs human reference (rough normalisation) |
 |---|---|---|---|
 | fp32 | 1750 MB | 0% | 17.76% |
-| **q4 (asym, encoder block 32 fp16, decoder/align block 64)** | **284 MB** | 1.50% | 17.60% |
+| **q4 (asym, encoder block 32 fp16, decoder/align block 64)** | **286 MB** | 1.50% | 17.60% |
 | q4-b32 (asym, block 32) | 321 MB | 1.68% | 17.84% |
 | q4-b64 (asym, block 64) | 283 MB | 2.03% | 18.09% |
 | 4-bit symmetric, block 32 | ~300 MB | 3.44% | 18.73% |
@@ -99,7 +101,8 @@ it), which is why the default mixes block sizes.
 | ORT fused decoder (`?decoder=webgpu`) | ~0.4 s | ~6 ms/token | ~1.1 s |
 | block 32 encoder, hand-written decoder | ~0.4 s | ~2 ms/token | ~0.7-1.0 s (25-39x real time) |
 | + fp16 encoder | ~0.2 s | ~1.5 ms/token | ~0.5 s (~50x real time) |
-| **default: + sparse mel / real FFT features (108 -> 18 ms)** | **~0.2 s** | **~1.5 ms/token** | **~0.37 s (~70x real time)** |
+| + sparse mel / real FFT features (108 -> 18 ms) | ~0.2 s | ~1.5 ms/token | ~0.37 s (~70x real time) |
+| **default: + CTC over the transcript's labels only (timestamps 74 -> 18 ms)** | **~0.2 s** | **~1.5 ms/token** | **~0.31 s (~83x real time)** |
 
 Live mode updates take ~0.2 s median.
 

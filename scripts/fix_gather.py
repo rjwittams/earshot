@@ -20,6 +20,13 @@ def unpack_uint4(t, shape):
     return flat.reshape(shape)
 
 
+def ids_rank(m, name):
+    for vi in list(m.graph.input) + list(onnx.shape_inference.infer_shapes(m).graph.value_info):
+        if vi.name == name:
+            return len(vi.type.tensor_type.shape.dim)
+    raise ValueError(f"unknown rank for {name}")
+
+
 def main(path):
     m = onnx.load(path)
     g = m.graph
@@ -32,6 +39,8 @@ def main(path):
     block = attrs["block_size"]
     V, H = list(inits[data_name].dims)
     nb = H // block
+    r = ids_rank(m, ids)  # leading dims of the gathered rows (decoder: [1, n]; align: [n])
+    lead = [0] * r  # Reshape's 0 copies the input dim
 
     q = unpack_uint4(inits[data_name], (V, H))  # uint8 values 0..15
     packed = (q[:, 0::2] | (q[:, 1::2] << 4)).astype(np.uint8)  # [V, H/2], low nibble = even index
@@ -46,10 +55,10 @@ def main(path):
         numpy_helper.from_array(zp, p + "zp"),
         numpy_helper.from_array(scales, p + "scales"),
         numpy_helper.from_array(np.array(16.0, np.float32), p + "c16"),
-        numpy_helper.from_array(np.array([0, 0, H // 2, 1], np.int64), p + "shape_pairs"),
-        numpy_helper.from_array(np.array([0, 0, nb, block], np.int64), p + "shape_blocks"),
-        numpy_helper.from_array(np.array([0, 0, nb, 1], np.int64), p + "shape_bcast"),
-        numpy_helper.from_array(np.array([0, 0, H], np.int64), p + "shape_out"),
+        numpy_helper.from_array(np.array(lead + [H // 2, 1], np.int64), p + "shape_pairs"),
+        numpy_helper.from_array(np.array(lead + [nb, block], np.int64), p + "shape_blocks"),
+        numpy_helper.from_array(np.array(lead + [nb, 1], np.int64), p + "shape_bcast"),
+        numpy_helper.from_array(np.array(lead + [H], np.int64), p + "shape_out"),
     ])
     out = node.output[0]
     N = helper.make_node
@@ -62,7 +71,7 @@ def main(path):
         N("Sub", [p + "rows_f", p + "hi16"], [p + "lo"]),
         N("Reshape", [p + "lo", p + "shape_pairs"], [p + "lo4"]),            # [1, n, H/2, 1]
         N("Reshape", [p + "hi", p + "shape_pairs"], [p + "hi4"]),
-        N("Concat", [p + "lo4", p + "hi4"], [p + "pairs"], axis=3),          # [1, n, H/2, 2]
+        N("Concat", [p + "lo4", p + "hi4"], [p + "pairs"], axis=r + 1),      # [1, n, H/2, 2]
         N("Reshape", [p + "pairs", p + "shape_blocks"], [p + "q"]),          # [1, n, nb, block]
         N("Gather", [p + "zp", ids], [p + "zp_rows"], axis=0),               # [1, n, nb]
         N("Cast", [p + "zp_rows"], [p + "zp_f"], to=TensorProto.FLOAT),
