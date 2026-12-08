@@ -83,6 +83,33 @@ export class Speakers {
     try { v = JSON.parse(localStorage.getItem(STORE) as string) || []; } catch { v = []; }
     return v.map((x) => (x.prints ? x : { name: x.name, prints: [{ print: x.print, n: x.n || 1 }] })); // one print, as saved before
   }
+  /** Moves the print saved from one speaker of a recording (by its key) from one name to another (to: null drops
+   * it); a name left with no prints is forgotten. */
+  static movePrint(from: string, to: string | null, key: string | undefined) {
+    if (!key) return; // the naming was weighted into an older print: nothing of its own to move
+    const voices = Speakers.saved(), v = voices.find((x) => x.name === from), p = v?.prints.find((x) => x.key === key);
+    if (!v || !p) return;
+    v.prints.splice(v.prints.indexOf(p), 1);
+    if (to) {
+      let t = voices.find((x) => x.name === to);
+      if (!t) voices.push((t = { name: to, prints: [] }));
+      t.prints.push(p);
+    }
+    localStorage.setItem(STORE, JSON.stringify(voices.filter((x) => x.prints.length)));
+  }
+  /** Renames a saved voice everywhere (into another voice, if that name is saved too), and in this recording. */
+  static renameSaved(from: string, to: string) {
+    to = to.trim();
+    if (!to || to === from) return;
+    const voices = Speakers.saved(), v = voices.find((x) => x.name === from);
+    if (!v) return;
+    const t = voices.find((x) => x.name === to);
+    if (t) { // the same person: their prints together, the best supported kept
+      t.prints = [...t.prints, ...v.prints].sort((a, b) => b.n - a.n).slice(0, MAX_PRINTS);
+      voices.splice(voices.indexOf(v), 1);
+    } else v.name = to;
+    localStorage.setItem(STORE, JSON.stringify(voices));
+  }
   static forget(name: string) { localStorage.setItem(STORE, JSON.stringify(Speakers.saved().filter((v) => v.name !== name))); }
 
   nameOf(id: number) { const c = this.clusters[id]; return c?.name || `Speaker ${id + 1}`; }
@@ -90,12 +117,16 @@ export class Speakers {
 
   /** Give a speaker a name and remember their voice. If another speaker in this recording already has that
    * name, the two are one person: this one is merged into that one, whose id is returned (relabel the words
-   * with it); otherwise returns id. */
+   * with it); otherwise returns id. Renaming someone named in this recording renames the voice that naming saved
+   * (a corrected name isn't another person); renaming someone recognised from a saved voice says this is someone
+   * else, and leaves that voice as it is (Speakers.renameSaved renames a saved voice everywhere). */
   rename(id: number, name: string) {
     let c = this.clusters[id];
     name = name.trim();
     if (!c || !name) return id;
+    const mine = c.name && !c.auto && !c.seeded ? c.name : null; // named here, earlier
     const other = this.clusters.findIndex((o, i) => i !== id && o.merged == null && o.name === name);
+    if (mine && mine !== name) Speakers.movePrint(mine, other >= 0 ? null : name, c.key); // merging: o's print takes it in
     if (other >= 0) {
       const o = this.clusters[other];
       for (let i = 0; i < o.sum.length; i++) o.sum[i] += c.sum[i];

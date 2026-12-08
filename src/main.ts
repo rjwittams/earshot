@@ -170,8 +170,19 @@ function chip(id: number) {
   b.onclick = (e) => { e.stopPropagation(); nameChip(b, id); };
   return b;
 }
+/** Names a speaker in a field laid over their chip. The view rebuilds its chips whenever it lays out (new words,
+ * speakers labelled), so the field lives outside them, in the view but not of it, and keeps its focus meanwhile. */
+let naming: HTMLInputElement | null = null;
 function nameChip(b: HTMLButtonElement, id: number) {
+  naming?.blur();
+  const host = $("tview"), r = b.getBoundingClientRect(), h = host.getBoundingClientRect();
   const inp = document.createElement("input");
+  naming = inp;
+  inp.className = "spk spk-edit";
+  inp.style.setProperty("--c", `var(--spk${id % 6})`);
+  inp.style.left = `${r.left - h.left}px`;
+  inp.style.top = `${r.top - h.top}px`;
+  inp.style.minWidth = `${Math.max(r.width, 120)}px`;
   inp.value = speakers!.named(id) ? speakers!.nameOf(id) : "";
   inp.placeholder = speakers!.nameOf(id);
   inp.setAttribute("aria-label", `Name for ${speakers!.nameOf(id)}`);
@@ -179,16 +190,16 @@ function nameChip(b: HTMLButtonElement, id: number) {
   const known = new Set([...Speakers.saved().map((v) => v.name), ...speakers!.clusters.map((c, i) => (i !== id && c.merged == null ? c.name : null))].filter((n): n is string => !!n));
   $("voiceNames").replaceChildren(...[...known].map((n) => new Option(n)));
   inp.setAttribute("list", "voiceNames");
-  b.onclick = null;
-  b.textContent = "";
-  b.append(inp);
-  inp.focus();
+  host.append(inp);
+  inp.select(); // typing replaces the name
   let done = false;
   const finish = (save: boolean) => {
     if (done) return;
     done = true;
-    if (save && inp.value.trim()) {
-      const to = speakers!.rename(id, inp.value);
+    naming = null;
+    inp.remove();
+    if (save && inp.value.trim() && speakers) {
+      const to = speakers.rename(id, inp.value);
       if (to !== id) relabel(id, to);
     }
     tview.refresh();
@@ -215,7 +226,30 @@ function voicesReadout() {
     if (v.prints.length > 1) { const n = document.createElement("small"); n.textContent = ` ${v.prints.length} prints`; dt.append(n); }
     b.className = "btn"; b.textContent = "Forget";
     b.onclick = () => { Speakers.forget(v.name); voicesReadout(); };
-    dd.append(b);
+    const rn = document.createElement("button");
+    rn.className = "btn"; rn.textContent = "Rename";
+    rn.title = "Rename this voice everywhere it's recognised";
+    rn.onclick = () => {
+      const inp = document.createElement("input");
+      inp.value = v.name;
+      inp.setAttribute("aria-label", `New name for ${v.name}`);
+      dt.replaceChildren(inp);
+      inp.select();
+      let done = false;
+      const finish = (save: boolean) => {
+        if (done) return;
+        done = true;
+        const to = inp.value.trim();
+        if (save && to && to !== v.name) {
+          Speakers.renameSaved(v.name, to);
+          if (speakers) { for (const c of speakers.clusters) if (c.name === v.name) c.name = to; speakers.version++; tview.refresh(); }
+        }
+        voicesReadout();
+      };
+      inp.onkeydown = (e) => { if (e.key === "Enter") finish(true); else if (e.key === "Escape") finish(false); };
+      inp.onblur = () => finish(true);
+    };
+    dd.append(rn, " ", b);
     dlEl.append(dt, dd);
   }
 }

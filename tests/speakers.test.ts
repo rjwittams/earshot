@@ -77,3 +77,47 @@ test("voices saved before several prints existed still load", () => {
   store.set("voices", JSON.stringify([{ name: "Old", print: ALICE_MIC, n: 4 }]));
   assert.deepEqual(Speakers.saved()[0].prints.map((p) => p.n), [4]);
 });
+
+test("correcting a name given in this recording renames that voice instead of saving another", async () => {
+  const a = session([ALICE_MIC]);
+  await a.label(segs(1), audioOf);
+  a.rename(0, "Alcie");
+  a.rename(0, "Alice");
+  assert.deepEqual(Speakers.saved().map((v) => [v.name, v.prints.length]), [["Alice", 1]]);
+  assert.equal(a.nameOf(0), "Alice");
+});
+
+test("correcting a name keeps the voice's prints from other recordings under the old name", async () => {
+  const a = session([ALICE_MIC]);
+  await a.label(segs(1), audioOf);
+  a.rename(0, "Bob"); // a mistake, in an earlier recording
+  const b = session([BOB]);
+  await b.label(segs(1), audioOf);
+  b.rename(0, "Bob");
+  b.rename(0, "Robert"); // this one is Robert after all: only this recording's print moves
+  assert.deepEqual(Speakers.saved().map((v) => [v.name, v.prints.length]).sort(), [["Bob", 1], ["Robert", 1]]);
+});
+
+test("renaming someone recognised from a saved voice says they're someone else, and keeps that voice", async () => {
+  const a = session([ALICE_MIC]);
+  await a.label(segs(1), audioOf);
+  a.rename(0, "Alice");
+  const b = session([ALICE_MIC]);
+  await b.label(segs(1), audioOf);
+  assert.equal(b.nameOf(0), "Alice"); // recognised
+  b.rename(0, "Carol");
+  assert.deepEqual(Speakers.saved().map((v) => v.name).sort(), ["Alice", "Carol"]);
+});
+
+test("renaming a saved voice renames it everywhere, merging into a voice of that name", async () => {
+  const a = session([ALICE_MIC]);
+  await a.label(segs(1), audioOf);
+  a.rename(0, "Al");
+  const b = session([ALICE_TAB]);
+  await b.label(segs(1), audioOf);
+  b.rename(0, "Alice");
+  Speakers.renameSaved("Al", "Alice");
+  assert.deepEqual(Speakers.saved().map((v) => [v.name, v.prints.length]), [["Alice", 2]]);
+  Speakers.renameSaved("Alice", "Alicia");
+  assert.deepEqual(Speakers.saved().map((v) => v.name), ["Alicia"]);
+});
