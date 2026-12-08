@@ -37,6 +37,27 @@ async function pruneStore(keep, dirUrl) {
   } catch { /* keys() unsupported: leave it */ }
 }
 
+/** Bytes stored on this device per model directory name, e.g. { q4: 300e6, "large-q4": 1.3e9 }. */
+export async function storedModels() {
+  const dir = await opfsDir(), out = {};
+  if (!dir) return out;
+  try {
+    for await (const [name, handle] of dir.entries()) {
+      if (!name.startsWith(CACHE_NAME) || name.endsWith(".ok")) continue;
+      const m = name.match(/_models_([^_]+)_/);
+      if (m) out[m[1]] = (out[m[1]] || 0) + (await handle.getFile()).size;
+    }
+  } catch { /* entries() unsupported */ }
+  return out;
+}
+
+/** Delete every stored file of one model directory (it downloads again next time it's used). */
+export async function deleteStoredModel(model) {
+  const dir = await opfsDir();
+  if (!dir) return;
+  for await (const name of dir.keys()) if (name.startsWith(CACHE_NAME) && name.includes(`_models_${model}_`)) await dir.removeEntry(name).catch(() => {});
+}
+
 async function opfsDir() {
   try { return await navigator.storage.getDirectory(); } catch { return null; }
 }
@@ -133,7 +154,7 @@ export function splitAudio(audio) {
 }
 
 export class Transcriber {
-  static async load({ base = "./", model = "q4", device = "auto", decoderDevice = null, onProgress } = {}) {
+  static async load({ base = "./", model = "q4", device = "auto", decoderDevice = null, encoder = null, onProgress } = {}) {
     const t = new Transcriber();
     const webgpu = device !== "wasm" && "gpu" in navigator && (await navigator.gpu.requestAdapter().catch(() => null));
     t.device = webgpu ? "webgpu" : "wasm";
@@ -156,7 +177,9 @@ export class Transcriber {
     if (t.decoderDevice === "custom" && (t.device !== "webgpu" || !manifest.files["decoder.bin"])) t.decoderDevice = t.device;
     const custom = t.decoderDevice === "custom";
     // fp16 encoder where WebGPU has shader-f16 (~1.7x faster, same accuracy on the test clips); fp32 otherwise
-    t.encoderFile = webgpu?.features?.has("shader-f16") && manifest.files["encoder-fp16.onnx"] ? "encoder-fp16.onnx" : "encoder.onnx";
+    // (encoder: "fp16" or "fp32" forces one; fp16 still needs shader-f16)
+    const f16 = webgpu?.features?.has("shader-f16") && manifest.files["encoder-fp16.onnx"] && encoder !== "fp32";
+    t.encoderFile = f16 ? "encoder-fp16.onnx" : "encoder.onnx";
     // A model file may keep its weights in "<name>.data": ONNX Runtime then uploads them straight to the GPU
     // instead of copying them through its WebAssembly heap, which never shrinks (~450 MB less memory for Nano).
     const withData = (f) => (manifest.files[`${f}.data`] ? [f, `${f}.data`] : [f]);

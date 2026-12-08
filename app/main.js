@@ -1,0 +1,539 @@
+// The demo page. meters.js must load first: it counts GPU and WebAssembly memory as they are created.
+import { snapshot, trackModel } from "./meters.js";
+import { Transcriber, LANGUAGES, storedModels, deleteStoredModel } from "./asr.js";
+import { SAMPLE_RATE } from "./features.js";
+import { LiveSession, wavBlob } from "./live.js";
+import { runBenchmark, formatResults, deviceInfo } from "./benchmark.js";
+import { KineticTranscript } from "./kinetic.js";
+import { Tape } from "./tape.js";
+
+const $ = (id) => document.getElementById(id);
+const params = new URLSearchParams(location.search);
+const MODELS = [
+  { id: "q4", name: "Nano", why: "Fast on phones and laptops alike." },
+  { id: "large-q4", name: "Transcribe 2.0", why: "The full-size model: about four times slower, slightly more accurate." },
+];
+const names = new Intl.DisplayNames(["en"], { type: "language" });
+for (const l of LANGUAGES) $("lang").append(new Option(names.of(l), l));
+
+let asr = null, audio = null, audioName = "audio", segments = [], busy = false, live = null, lastRun = null, lastLive = null;
+window.app = { get asr() { return asr; }, get segments() { return segments; } }; // for the console and tests
+
+const mb = (b) => (b >= 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${Math.round(b / 1e6)} MB`);
+const ms = (x) => `${Math.round(x)} ms`;
+
+// ---- tape + player ----------------------------------------------------------------------------------------
+const tape = new Tape($("tape"), { onSeek: (t) => seek(t) });
+const player = $("player");
+function seek(t) {
+  if (!player.src) return;
+  player.currentTime = t;
+  tape.setPlayhead(t);
+  highlight();
+}
+$("play").onclick = () => (player.paused ? player.play() : player.pause());
+player.addEventListener("play", () => { $("play").textContent = "Pause"; requestAnimationFrame(follow); });
+player.addEventListener("pause", () => ($("play").textContent = "Play"));
+player.addEventListener("ended", () => ($("play").textContent = "Play"));
+function follow() {
+  tape.setPlayhead(player.currentTime);
+  highlight();
+  if (!player.paused) requestAnimationFrame(follow);
+}
+const showTape = (on) => ($("tapeHint").hidden = on);
+
+// ---- model loading ----------------------------------------------------------------------------------------
+const choice = {
+  model: params.get("model") || "q4",
+  device: params.get("device") === "wasm" ? "wasm" : "webgpu",
+  decoder: params.get("decoder") || null,
+  encoder: params.get("encoder") || null,
+};
+const modelName = (id) => MODELS.find((m) => m.id === id)?.name || id;
+$("engineName").textContent = modelName(choice.model);
+
+const t0 = performance.now();
+Transcriber.load({
+  model: choice.model,
+  device: choice.device === "wasm" ? "wasm" : "auto",
+  decoderDevice: choice.decoder,
+  encoder: choice.encoder,
+  onProgress: (got, total) => {
+    $("modelStatus").textContent = `Downloading ${modelName(choice.model)}: ${Math.round(got / 1e6)}${total ? ` of ${Math.round(total / 1e6)}` : ""} MB. This happens once; afterwards it loads from this device.`;
+    if (total) $("modelBar").style.width = `${(100 * got) / total}%`;
+  },
+}).then((t) => {
+  asr = t;
+  trackModel(asr);
+  $("modelBar").style.width = "100%";
+  $("modelBarWrap").classList.add("done");
+  const secs = ((performance.now() - t0) / 1000).toFixed(1);
+  const where = t.device === "webgpu" ? "the GPU" : "the CPU";
+  const from = { opfs: "from this device", cache: "from the browser cache", network: "from the network" }[t.source] || t.source;
+  const notes = [];
+  if (t.decoderError) notes.push(`the hand-written decoder failed (${t.decoderError}), so ONNX Runtime's is used`);
+  if (t.encoderError) notes.push(`the fp16 encoder failed (${t.encoderError}), so fp32 is used`);
+  if (!t.persisted) notes.push("the browser may clear the stored model if space runs low");
+  $("modelStatus").textContent = `${modelName(choice.model)} is ready on ${where}, loaded ${from} in ${secs} s.` + (notes.length ? ` Note: ${notes.join("; ")}.` : "");
+  $("engineName").textContent = `${modelName(choice.model)} on ${t.device === "webgpu" ? "the GPU" : "the CPU"}`;
+  $("benchOrtLabel").hidden = !t.gpuDecoder;
+  const ortSize = (t.manifest.files["decoder.onnx"]?.size || 0) + (t.manifest.files["decoder.onnx.data"]?.size || 0);
+  if (ortSize) $("benchOrtSize").textContent = `~${Math.round(ortSize / 1e6)} MB`;
+  updateButtons();
+  readout();
+}).catch((e) => {
+  console.error(e);
+  $("modelStatus").innerHTML = "";
+  const err = document.createElement("span");
+  err.className = "err";
+  err.textContent = `The model could not load: ${e.message}. Try Change to pick the CPU or a smaller model.`;
+  $("modelStatus").append(err);
+});
+
+function updateButtons() {
+  const idle = asr && !busy && !live;
+  $("listen").disabled = !asr || (busy && !live) || !!live?.demo;
+  $("demo").disabled = !asr || (busy && !live) || (!!live && !live.demo);
+  $("open").disabled = !!live;
+  $("go").hidden = !audio || !!live;
+  $("go").disabled = !idle;
+  $("play").hidden = !player.src || !!live;
+  for (const id of ["copy", "srt", "json"]) $(id).disabled = !segments.length || busy;
+  $("benchRun").disabled = !idle;
+  $("listen").textContent = live && !live.demo ? "Stop" : "Start listening";
+  $("listen").classList.toggle("on", !!live && !live.demo);
+  $("demo").textContent = live?.demo ? "Stop the demo" : "Play the demo clip";
+  $("lang").disabled = $("mode").disabled = !!live;
+}
+
+// ---- files ------------------------------------------------------------------------------------------------
+async function decode(blob) {
+  const ctx = new AudioContext({ sampleRate: SAMPLE_RATE });
+  try {
+    const buf = await ctx.decodeAudioData(await blob.arrayBuffer());
+    const out = new Float32Array(buf.length);
+    for (let c = 0; c < buf.numberOfChannels; c++) {
+      const ch = buf.getChannelData(c);
+      for (let i = 0; i < out.length; i++) out[i] += ch[i] / buf.numberOfChannels;
+    }
+    return out;
+  } finally {
+    ctx.close();
+  }
+}
+
+async function setAudio(blob, name) {
+  if (live) return;
+  $("status").textContent = `Reading ${name}…`;
+  try {
+    audio = await decode(blob);
+    audioName = name.replace(/\.[^.]+$/, "") || "audio";
+    player.src = URL.createObjectURL(blob);
+    tape.clip(audio, SAMPLE_RATE);
+    tape.setSegments([], 0);
+    showTape(true);
+    $("status").textContent = `${name}, ${(audio.length / SAMPLE_RATE).toFixed(1)} s`;
+  } catch (e) {
+    audio = null;
+    $("status").innerHTML = "";
+    const err = document.createElement("span");
+    err.className = "err";
+    err.textContent = `That file could not be read as audio (${e.message}). Try a WAV, MP3, M4A or video file.`;
+    $("status").append(err);
+  }
+  updateButtons();
+  if (audio && asr && !busy) run();
+}
+
+$("open").onclick = () => $("file").click();
+$("file").onchange = (e) => e.target.files[0] && setAudio(e.target.files[0], e.target.files[0].name);
+let dragDepth = 0;
+addEventListener("dragenter", (e) => { if (e.dataTransfer?.types.includes("Files") && !live) { dragDepth++; $("drop").hidden = false; } });
+addEventListener("dragleave", () => { if (--dragDepth <= 0) { dragDepth = 0; $("drop").hidden = true; } });
+addEventListener("dragover", (e) => e.preventDefault());
+addEventListener("drop", (e) => {
+  e.preventDefault();
+  dragDepth = 0; $("drop").hidden = true;
+  const f = e.dataTransfer.files[0];
+  if (f) setAudio(f, f.name);
+});
+
+$("go").onclick = () => run();
+$("lang").onchange = $("mode").onchange = () => audio && asr && !busy && !live && run();
+
+async function run() {
+  busy = true; segments = []; updateButtons();
+  const dur = audio.length / SAMPLE_RATE;
+  const start = performance.now();
+  $("stats").textContent = "";
+  tape.setSegments([], 0);
+  try {
+    const result = await asr.transcribe(audio, {
+      language: $("lang").value || null,
+      mode: $("mode").value,
+      onToken: (done, partial) => render(done, partial),
+      onSegment: (_, done) => {
+        render(done);
+        tape.setSegments(done, done.at(-1).end);
+        $("status").textContent = `Transcribing… ${Math.min(100, (100 * done.at(-1).end) / dur).toFixed(0)}%`;
+      },
+    });
+    segments = result;
+    render(segments);
+    tape.setSegments(segments);
+    const secs = (performance.now() - start) / 1000;
+    const sum = (k) => segments.reduce((a, s) => a + (s.timing[k] || 0), 0);
+    lastRun = { audioS: dur, totalS: secs, features: sum("features"), encoder: sum("encoder"), decoder: sum("decoder"), align: sum("align"), tokens: sum("tokens") };
+    $("status").textContent = `Done. ${dur.toFixed(1)} s of audio`;
+    readout();
+  } catch (e) {
+    console.error(e);
+    $("status").innerHTML = "";
+    const err = document.createElement("span");
+    err.className = "err";
+    err.textContent = `Transcription failed: ${e.message}`;
+    $("status").append(err);
+  }
+  busy = false; updateButtons();
+}
+
+// ---- transcript -------------------------------------------------------------------------------------------
+const ts = (s, sep = ".") => {
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+  const msec = Math.round((sec % 1) * 1000);
+  return `${h ? String(h).padStart(2, "0") + ":" : ""}${String(m).padStart(2, "0")}:${String(Math.floor(sec)).padStart(2, "0")}${sep}${String(msec).padStart(3, "0")}`;
+};
+
+/** A segment's text, with each timed word as a clickable span (untimed text, e.g. punctuation, stays plain). */
+function segmentContent(s) {
+  const frag = document.createDocumentFragment();
+  if (!s.words?.length) { frag.append(s.text || "…"); return frag; }
+  const text = s.text.normalize("NFKC");
+  let at = 0;
+  for (const w of s.words) {
+    const i = text.indexOf(w.text, at);
+    if (i < 0) continue;
+    if (i > at) frag.append(text.slice(at, i));
+    const el = document.createElement("span");
+    el.className = "w";
+    el.textContent = w.text;
+    el.dataset.start = w.start;
+    el.dataset.end = w.end;
+    el.title = `${w.start.toFixed(2)}–${w.end.toFixed(2)} s`;
+    el.onclick = () => { seek(w.start); player.play(); };
+    frag.append(el);
+    at = i + w.text.length;
+  }
+  if (at < text.length) frag.append(text.slice(at));
+  return frag;
+}
+
+const kinetic = new KineticTranscript($("out"));
+function render(done, partial) {
+  kinetic.reset();
+  const out = $("out");
+  out.textContent = "";
+  const all = partial ? [...done, partial] : done;
+  for (const s of all) {
+    const el = document.createElement("span");
+    el.className = "seg";
+    if (all.length > 1) {
+      const t = document.createElement("span");
+      t.className = "ts";
+      t.textContent = ts(s.start).replace(/\.\d+$/, "");
+      t.onclick = () => { seek(s.start); player.play(); };
+      el.append(t);
+    }
+    el.append(segmentContent(s));
+    if (s === partial) el.classList.add("pending");
+    out.append(el);
+  }
+  wordEls = [...out.querySelectorAll(".w")];
+}
+
+let wordEls = [], lastWord = null;
+function highlight() {
+  const t = player.currentTime;
+  const w = wordEls.find((el) => t >= +el.dataset.start && t < +el.dataset.end) || null;
+  if (w !== lastWord) { lastWord?.classList.remove("now"); w?.classList.add("now"); lastWord = w; }
+}
+
+function renderLive(finals, tentative) {
+  if (kinetic.update([...finals.map((s) => ({ text: s.text, final: true })), { text: tentative || "", final: false }])) return;
+  const out = $("out");
+  out.textContent = "";
+  for (const s of finals) {
+    const el = document.createElement("span");
+    el.append(segmentContent(s), " ");
+    out.append(el);
+  }
+  if (tentative) {
+    const el = document.createElement("span");
+    el.className = "seg pending";
+    el.style.display = "inline";
+    el.textContent = tentative;
+    out.append(el);
+  }
+  if (!finals.length && !tentative) out.innerHTML = '<p class="empty">Listening… start speaking.</p>';
+}
+
+// ---- live -------------------------------------------------------------------------------------------------
+$("listen").onclick = () => toggleLive();
+$("demo").onclick = async () => {
+  if (live) return toggleLive();
+  $("demo").disabled = true;
+  const clip = await decode(await (await fetch("assets/bench.wav")).blob());
+  toggleLive(clip);
+};
+
+async function toggleLive(demoClip) {
+  if (live) {
+    $("listen").disabled = $("demo").disabled = true;
+    $("status").textContent = "Finishing the last sentence…";
+    const { finals, audio: rec } = await live.stop();
+    live = null;
+    segments = finals;
+    audio = rec;
+    audioName = "live";
+    player.src = URL.createObjectURL(wavBlob(rec));
+    tape.clip(rec, SAMPLE_RATE);
+    tape.setSegments(segments);
+    render(segments);
+    $("status").textContent = `Live session, ${(rec.length / SAMPLE_RATE).toFixed(1)} s. Play it back, or transcribe the whole recording again in one pass.`;
+    busy = false;
+    updateButtons();
+    return;
+  }
+  busy = true;
+  segments = [];
+  audio = null;
+  player.removeAttribute("src");
+  const session = new LiveSession(asr, {
+    language: $("lang").value || null,
+    mode: $("mode").value,
+    onFrame: (t, rms) => tape.frame(t, rms),
+    onUpdate: ({ finals, tentative, latencyMs, error }) => {
+      renderLive(finals, tentative);
+      if (tentative) tape.tick();
+      if (live === session && latencyMs) lastLive = { latencyMs };
+      if (error) $("status").innerHTML = `<span class="err">${error.message}</span>`;
+    },
+  });
+  live = session;
+  live.demo = !!demoClip;
+  const starting = demoClip
+    ? live.startFromAudio(demoClip, { onEnded: () => live === session && toggleLive() })
+    : live.start(); // creates the AudioContext synchronously inside the click (iOS)
+  tape.live(session);
+  showTape(true);
+  lastLive = null;
+  $("stats").textContent = "";
+  kinetic.reset();
+  $("out").innerHTML = `<p class="empty">${demoClip ? "Playing the demo clip…" : "Listening… start speaking."}</p>`;
+  updateButtons();
+  const tick = setInterval(() => {
+    if (live !== session) return clearInterval(tick);
+    const d = session.debug();
+    $("status").textContent = `${demoClip ? "Demo clip" : "Listening"}, ${d.heard.toFixed(0)} s heard, ${d.finals} sentence${d.finals === 1 ? "" : "s"} committed` +
+      `${d.inSpeech ? ", hearing speech" : ""}${d.queued ? `, ${d.queued} waiting for the model` : ""}.`;
+  }, 250);
+  try {
+    await starting;
+  } catch (e) {
+    live = null; busy = false;
+    tape.clear(); showTape(false);
+    $("status").innerHTML = "";
+    const err = document.createElement("span");
+    err.className = "err";
+    err.textContent = `The microphone is unavailable (${e.message}). Allow microphone access for this page, or try the demo clip.`;
+    $("status").append(err);
+    updateButtons();
+  }
+}
+
+// ---- export -----------------------------------------------------------------------------------------------
+const save = (name, text, type) => {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name;
+  a.click();
+};
+const plain = () => segments.map((s) => s.text).join(" ");
+$("copy").onclick = async () => {
+  await navigator.clipboard.writeText(plain());
+  $("copy").textContent = "Copied";
+  setTimeout(() => ($("copy").textContent = "Copy text"), 1200);
+};
+/** Subtitle cues: words grouped up to ~6 s / 84 characters, breaking after sentence ends and long pauses. */
+function cues() {
+  const out = [];
+  for (const s of segments) {
+    if (!s.words?.length) { out.push({ start: s.start, end: s.end, text: s.text }); continue; }
+    const noSpace = /[぀-ヿ㐀-鿿]/.test(s.text) && !/ /.test(s.text.trim());
+    const join = (ws) => ws.map((w) => w.text).join(noSpace ? "" : " ");
+    let cur = [];
+    const flush = () => { if (cur.length) out.push({ start: cur[0].start, end: cur.at(-1).end, text: join(cur) }); cur = []; };
+    const text = s.text.normalize("NFKC");
+    let at = 0;
+    const words = s.words.map((w, i) => {
+      const k = text.indexOf(w.text, at);
+      const next = i + 1 < s.words.length ? text.indexOf(s.words[i + 1].text, k + w.text.length) : text.length;
+      at = k + w.text.length;
+      return { ...w, text: k < 0 ? w.text : text.slice(k, next < 0 ? at : next).trim() };
+    });
+    for (const w of words) {
+      const prev = cur.at(-1);
+      if (prev && (w.end - cur[0].start > 6 || join([...cur, w]).length > 84 || w.start - prev.end > 1)) flush();
+      cur.push(w);
+      if (/[.!?。！？]["'”’)]*$/.test(w.text) && w.end - cur[0].start > 1.5) flush();
+    }
+    flush();
+  }
+  return out;
+}
+const srtTime = (t) => ts(t, ",").padStart(12, "00:");
+$("srt").onclick = () => save(`${audioName}.srt`,
+  cues().map((c, i) => `${i + 1}\n${srtTime(c.start)} --> ${srtTime(c.end)}\n${c.text}\n`).join("\n"), "application/x-subrip");
+$("json").onclick = () => save(`${audioName}.json`,
+  JSON.stringify({ text: plain(), segments: segments.map(({ start, end, text, words }) => ({ start, end, text, words })) }, null, 2), "application/json");
+
+// ---- readout ----------------------------------------------------------------------------------------------
+const STAGES = [["features", "Sound features", "var(--graphite)"], ["encoder", "Encoder", "var(--tape)"],
+  ["decoder", "Decoder", "color-mix(in srgb, var(--tape) 55%, var(--paper))"], ["align", "Word timings", "color-mix(in srgb, var(--graphite) 45%, var(--paper))"]];
+function dl(el, rows) {
+  el.replaceChildren(...rows.flatMap(([k, v, key]) => {
+    const dt = document.createElement("dt"), dd = document.createElement("dd");
+    if (key) { const i = document.createElement("i"); i.className = "key"; i.style.background = key; dt.append(i); }
+    dt.append(k); dd.textContent = v;
+    return [dt, dd];
+  }));
+}
+let gpuInfo = null;
+navigator.gpu?.requestAdapter?.().then((a) => (gpuInfo = a && { name: [a.info?.vendor, a.info?.architecture].filter(Boolean).join(" ") || "unknown", f16: a.features.has("shader-f16") })).catch(() => {});
+
+function readout() {
+  const m = snapshot();
+  if (live && lastLive) {
+    $("speedBig").innerHTML = `${(lastLive.latencyMs / 1000).toFixed(2)} s<small>per update</small>`;
+    $("speedNote").textContent = `Live mode re-reads the sentence in progress every 0.3 s of new audio. The model was busy ${Math.round(m.modelBusy * 100)}% of the last 10 s.`;
+  } else if (lastRun) {
+    const x = lastRun.audioS / lastRun.totalS;
+    $("speedBig").innerHTML = `${x >= 10 ? Math.round(x) : x.toFixed(1)}×<small>real time</small>`;
+    $("speedNote").textContent = `${lastRun.audioS.toFixed(1)} s of audio in ${lastRun.totalS.toFixed(2)} s, ${lastRun.tokens} tokens at ${(lastRun.decoder / Math.max(1, lastRun.tokens)).toFixed(1)} ms each.`;
+    const total = STAGES.reduce((a, [k]) => a + lastRun[k], 0) || 1;
+    $("stageBar").hidden = false;
+    $("stageBar").replaceChildren(...STAGES.map(([k, , c]) => { const i = document.createElement("i"); i.style.width = `${(100 * lastRun[k]) / total}%`; i.style.background = c; return i; }));
+    dl($("stages"), STAGES.map(([k, label, c]) => [label, ms(lastRun[k]), c]));
+  }
+  const page = m.pageBytes != null ? mb(m.pageBytes) : m.jsHeapBytes != null ? `${mb(m.jsHeapBytes + (m.wasmBytes || 0))}` : null;
+  dl($("memory"), [
+    ["Model on the GPU", m.gpuBytes != null ? `${mb(m.gpuBytes)} (peak ${mb(m.gpuPeakBytes)})` : "no WebGPU"],
+    ["Page memory", page ?? (m.wasmBytes != null ? `WebAssembly ${mb(m.wasmBytes)}, JS not reported` : "not reported")],
+    ["Stored models", m.storageUsed != null ? `${mb(m.storageUsed)} of ${mb(m.storageQuota)}` : "not reported"],
+    ...(m.deviceMemoryGB ? [["Device memory", `${m.deviceMemoryGB} GB or more`]] : []),
+  ]);
+  dl($("proc"), [
+    ["Main thread (5 s)", `${Math.round(m.mainThreadBusy * 100)}%`],
+    ["Model busy (10 s)", `${Math.round(m.modelBusy * 100)}%`],
+    ...(m.cpuPressure ? [["CPU pressure", m.cpuPressure]] : []),
+    ...(m.cores ? [["CPU threads", String(m.cores)]] : []),
+    ["GPU", gpuInfo ? `${gpuInfo.name}${gpuInfo.f16 ? ", 16-bit shaders" : ""}` : "no WebGPU"],
+  ]);
+}
+setInterval(readout, 1000);
+readout();
+
+// ---- engine dialog ----------------------------------------------------------------------------------------
+$("engineBtn").onclick = async () => {
+  const dlg = $("engine"), fs = $("fsModel");
+  fs.querySelectorAll(".opt").forEach((o) => o.remove());
+  const [stored, manifests] = await Promise.all([
+    storedModels(),
+    Promise.all(MODELS.map((m) => fetch(`models/${m.id}/manifest.json`, { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).catch(() => null))),
+  ]);
+  MODELS.forEach((m, i) => {
+    const man = manifests[i];
+    if (!man) return; // not published here
+    const f = man.files, size = ["encoder-fp16.onnx", "encoder-fp16.onnx.data", "decoder.bin", "decoder.json", "align.onnx", "align.onnx.data"]
+      .reduce((a, k) => a + (f[k]?.size || 0), 0);
+    const opt = document.createElement("label");
+    opt.className = "opt";
+    opt.innerHTML = `<input type="radio" name="model" value="${m.id}"><b>${m.name}</b><span class="stored"></span><span class="why"></span>`;
+    opt.querySelector(".why").textContent = `${mb(size)} download. ${m.why}`;
+    if (stored[m.id]) {
+      const s = opt.querySelector(".stored");
+      s.textContent = `${mb(stored[m.id])} stored `;
+      if (m.id !== choice.model) {
+        const rm = document.createElement("button");
+        rm.type = "button"; rm.className = "remove"; rm.textContent = "Remove";
+        rm.onclick = async (e) => { e.preventDefault(); await deleteStoredModel(m.id); s.textContent = "removed"; };
+        s.append(rm);
+      }
+    }
+    fs.append(opt);
+  });
+  const set = (name, v) => { const r = dlg.querySelector(`input[name=${name}][value="${v}"]`); if (r) r.checked = true; };
+  set("model", choice.model);
+  set("device", asr?.device === "wasm" || choice.device === "wasm" ? "wasm" : "webgpu");
+  set("decoder", asr ? (asr.gpuDecoder ? "custom" : "webgpu") : choice.decoder || "custom");
+  set("encoder", asr ? (asr.encoderFile === "encoder-fp16.onnx" ? "fp16" : "fp32") : choice.encoder || "fp16");
+  const sync = () => {
+    const gpu = dlg.querySelector("input[name=device]:checked")?.value !== "wasm";
+    $("fsDecoder").disabled = !gpu;
+    $("fsEncoder").disabled = !gpu || !gpuInfo?.f16;
+  };
+  dlg.querySelectorAll("input[name=device]").forEach((r) => (r.onchange = sync));
+  sync();
+  if (!navigator.gpu) dlg.querySelector("input[name=device][value=webgpu]").disabled = true;
+  dlg.showModal();
+};
+$("engine").addEventListener("close", () => {
+  const dlg = $("engine");
+  if (dlg.returnValue !== "apply") return;
+  const v = (n) => dlg.querySelector(`input[name=${n}]:checked`)?.value;
+  const p = new URLSearchParams();
+  if (v("model") && v("model") !== "q4") p.set("model", v("model"));
+  if (v("device") === "wasm") p.set("device", "wasm");
+  else {
+    if (v("decoder") === "webgpu") p.set("decoder", "webgpu");
+    if (v("encoder") === "fp32") p.set("encoder", "fp32");
+  }
+  location.search = p.toString();
+});
+
+// ---- benchmark --------------------------------------------------------------------------------------------
+let benchText = "";
+$("benchRun").onclick = async () => {
+  busy = true;
+  updateButtons();
+  $("benchCopy").hidden = true;
+  $("benchTable").hidden = true;
+  const status = (t) => ($("benchStatus").textContent = t);
+  try {
+    status("Decoding the benchmark clip…");
+    const clip = await decode(await (await fetch("assets/bench.wav")).blob());
+    const results = await runBenchmark(asr, clip, { compareOrt: $("benchOrt").checked, onStatus: status });
+    const info = await deviceInfo(asr);
+    $("benchTable").innerHTML = "<tr><th>Decoder</th><th>× real time</th><th>Total</th><th>ms per token</th></tr>" +
+      results.map((r) => `<tr><td>${r.name.replace(/ decoder.*$/, "").replace("hand-written WebGPU", "Hand-written")}</td><td>${r.realtime.toFixed(1)}</td><td>${ms(r.total)}</td><td>${r.msPerToken.toFixed(1)}</td></tr>`).join("");
+    $("benchTable").hidden = false;
+    $("benchInfo").textContent = `${(clip.length / SAMPLE_RATE).toFixed(1)} s clip, ${results[0].tokens} tokens. ${info}`;
+    benchText = formatResults(results, info, clip.length / SAMPLE_RATE);
+    const r = results[0];
+    lastRun = { audioS: clip.length / SAMPLE_RATE, totalS: r.total / 1000, features: r.features, encoder: r.encoder, decoder: r.decoder, align: r.align, tokens: r.tokens };
+    $("benchCopy").hidden = false;
+    status("Done.");
+    readout();
+  } catch (e) {
+    console.error(e);
+    status(`The benchmark failed: ${e.message}`);
+  } finally {
+    busy = false;
+    updateButtons();
+  }
+};
+$("benchCopy").onclick = async () => {
+  await navigator.clipboard.writeText(benchText);
+  $("benchCopy").textContent = "Copied";
+  setTimeout(() => ($("benchCopy").textContent = "Copy results"), 1500);
+};

@@ -4,53 +4,86 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Transcribe in the Browser</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Recursive:slnt,wght,CASL,CRSV,MONO@-15..0,300..900,0..1,0..1,0..1&display=swap" rel="stylesheet">
 <style>
   :root {
-    --bg: #f7f6f3; --panel: #ffffff; --ink: #1c1b19; --muted: #6b6860; --line: #e2dfd8;
-    --accent: #2f5d50; --accent-ink: #ffffff; --warn: #9a3b1f; --hl: #e8f0ec;
+    --paper: #f1f2f4; --card: #ffffff; --ink: #202326; --graphite: #5f6670; --rule: #d9dce1;
+    --tape: #2b59c3; --tape-soft: #e4ebf8; --signal: #d33a2c; --on-tape: #ffffff;
+    --font: "Recursive", ui-sans-serif, system-ui, sans-serif;
+    --radius: 10px;
   }
   @media (prefers-color-scheme: dark) {
-    :root { --bg: #151514; --panel: #1e1e1c; --ink: #ecebe6; --muted: #9b988f; --line: #33322f;
-      --accent: #7fb8a4; --accent-ink: #10211b; --warn: #e48a6b; --hl: #23302b; }
+    :root { --paper: #121417; --card: #1a1d21; --ink: #e8eaed; --graphite: #9aa1ab; --rule: #2c3036;
+      --tape: #7fa2f0; --tape-soft: #1f2a40; --signal: #f0675a; --on-tape: #0d1424; }
   }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--ink);
-    font: 15px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
-  main { max-width: 760px; margin: 0 auto; padding: 32px 16px 64px; }
-  h1 { font-size: 22px; margin: 0 0 4px; letter-spacing: -0.01em; }
-  .sub { color: var(--muted); margin: 0 0 24px; }
-  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
-  .drop { border: 1.5px dashed var(--line); border-radius: 8px; padding: 28px 16px; text-align: center; color: var(--muted); cursor: pointer; }
-  .drop.over { border-color: var(--accent); background: var(--hl); color: var(--ink); }
-  .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 12px; }
-  label { color: var(--muted); font-size: 13px; display: flex; gap: 6px; align-items: center; }
-  select, button { font: inherit; font-size: 14px; border-radius: 7px; border: 1px solid var(--line);
-    background: var(--panel); color: var(--ink); padding: 6px 10px; }
-  button { cursor: pointer; }
-  button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
-  button:disabled { opacity: .5; cursor: default; }
-  button.rec { color: var(--warn); }
-  .grow { flex: 1; }
-  .status { font-size: 13px; color: var(--muted); min-height: 20px; }
-  .bar { height: 4px; background: var(--line); border-radius: 2px; overflow: hidden; margin-top: 8px; }
-  .bar > div { height: 100%; width: 0; background: var(--accent); transition: width .15s; }
-  audio { width: 100%; margin-top: 12px; }
-  #out { white-space: pre-wrap; min-height: 80px; font-size: 16px; line-height: 1.6; }
-  .seg { display: block; padding: 2px 4px; margin: 0 -4px; border-radius: 4px; cursor: pointer; }
-  .seg:hover { background: var(--hl); }
-  .seg .ts { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); margin-right: 8px; }
-  .pending { color: var(--muted); }
-  .stats { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); margin-top: 10px; }
-  .err { color: var(--warn); }
-  button.live { color: var(--accent); }
-  button.on { background: var(--warn); color: #fff; border-color: var(--warn); }
-  .meter { width: 60px; height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; }
-  .meter > div { height: 100%; width: 0; background: var(--accent); }
-  .tentative { color: var(--muted); }
+  html { -webkit-text-size-adjust: 100%; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 400 15px/1.5 var(--font); }
+  button, select, input { font: inherit; color: inherit; }
+  :focus-visible { outline: 2px solid var(--tape); outline-offset: 2px; }
+  .wrap { max-width: 1140px; margin: 0 auto; padding: 0 20px; }
+
+  /* header */
+  .top { display: flex; align-items: flex-end; gap: 16px; padding: 28px 0 14px; flex-wrap: wrap; }
+  .top h1 { margin: 0; font-size: 30px; line-height: 1.1; font-weight: 750; letter-spacing: -0.015em;
+    font-variation-settings: "CASL" 0.6; }
+  .top p { margin: 6px 0 0; color: var(--graphite); max-width: 56ch; }
+  .engine { margin-left: auto; text-align: right; }
+  .engine button { background: var(--card); border: 1px solid var(--rule); border-radius: 999px; padding: 7px 14px;
+    cursor: pointer; display: inline-flex; gap: 10px; align-items: baseline; }
+  .engine button:hover { border-color: var(--graphite); }
+  .engine b { font-weight: 650; }
+  .engine span { color: var(--tape); }
+  .loading { height: 3px; background: var(--rule); border-radius: 2px; overflow: hidden; }
+  .loading > div { height: 100%; width: 0; background: var(--tape); transition: width .2s; }
+  .loading.done { visibility: hidden; }
+  #modelStatus { color: var(--graphite); font-size: 13px; margin: 6px 0 0; min-height: 20px; }
+  #modelStatus .err, .err { color: var(--signal); }
+
+  /* the deck: sources, the tape, transport */
+  .deck { margin-top: 14px; }
+  .sources { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .btn { border: 1px solid var(--rule); background: var(--card); border-radius: 8px; padding: 8px 14px; cursor: pointer; }
+  .btn:hover:not(:disabled) { border-color: var(--graphite); }
+  .btn:disabled { opacity: .45; cursor: default; }
+  .btn.listen { background: var(--ink); color: var(--paper); border-color: var(--ink); font-weight: 600;
+    display: inline-flex; gap: 8px; align-items: center; }
+  .btn.listen::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--signal); }
+  .btn.listen.on { background: var(--signal); border-color: var(--signal); color: #fff; }
+  .btn.listen.on::before { background: #fff; border-radius: 1px; }
+  .sources .spacer { flex: 1; }
+  .sources label { color: var(--graphite); font-size: 13px; display: inline-flex; gap: 6px; align-items: center; }
+  select { background: var(--card); border: 1px solid var(--rule); border-radius: 8px; padding: 6px 8px; }
+
+  .tape { position: relative; margin-top: 12px; background: var(--card); border: 1px solid var(--rule); border-radius: var(--radius); }
+  #tape { display: block; width: 100%; height: 118px; font-family: var(--font); }
+  #tape[tabindex="0"] { cursor: pointer; }
+  .tape .hint { position: absolute; inset: 0; display: grid; place-items: center; margin: 0; padding: 0 16px; text-align: center;
+    color: var(--graphite); pointer-events: none; }
+  .transport { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin-top: 8px; min-height: 34px; }
+  .transport .btn { padding: 5px 12px; }
+  #status { color: var(--graphite); font-size: 13px; }
+
+  /* transcript + readout */
+  .main { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 28px; margin: 22px 0 40px; align-items: start; }
+  .transcript { background: var(--card); border: 1px solid var(--rule); border-radius: var(--radius); padding: 18px 22px 16px; min-width: 0; }
+  .thead { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+  .thead h2 { font-size: 15px; margin: 0; font-weight: 650; flex: 1; }
+  .thead .btn { padding: 4px 10px; font-size: 13px; }
+  #out { white-space: pre-wrap; min-height: 140px; font-size: 21px; line-height: 1.6; max-width: 62ch; }
+  #out .empty { color: var(--graphite); font-size: 16px; margin: 0; white-space: normal; }
+  .seg { display: block; padding: 2px 6px; margin: 0 -6px 4px; border-radius: 6px; }
+  .seg .ts { font: 12px/1 var(--font); font-variation-settings: "MONO" 1; color: var(--graphite); margin-right: 10px;
+    vertical-align: 3px; cursor: pointer; }
+  .seg.pending { color: var(--graphite); }
   .w { border-radius: 3px; cursor: pointer; }
-  .w:hover { background: var(--hl); }
-  .w.now { background: var(--accent); color: var(--accent-ink); }
-  /* live view (app/kinetic.js): positioned words that glide, fade in when new or revised, firm up when stable */
+  .w:hover { background: var(--tape-soft); }
+  .w.now { background: var(--tape); color: var(--on-tape); }
+  .stats { color: var(--graphite); font-size: 13px; margin-top: 12px; }
+
+  /* the live view (app/kinetic.js) */
   #out.kinetic { position: relative; white-space: normal; transition: height .25s ease; }
   .klayer { position: absolute; inset: 0; }
   .kw { position: absolute; left: 0; top: 0; white-space: pre; color: var(--ink); opacity: .42; will-change: transform;
@@ -59,483 +92,191 @@
   .kw[data-age="1"] { opacity: .52; } .kw[data-age="2"] { opacity: .62; }
   .kw[data-age="3"] { opacity: .7; } .kw[data-age="4"] { opacity: .76; }
   .kw.final { opacity: 1; }
-  .kw.fresh { color: var(--accent); }
+  .kw.fresh { color: var(--tape); }
   .kw.enter { opacity: 0; filter: blur(4px); translate: 0 .35em; }
   .kw.wrap { transition: none; opacity: .15; }
   .kw.exit { opacity: 0; filter: blur(3px); translate: 0 -.3em; }
   @media (prefers-reduced-motion: reduce) {
     .kw { transition: opacity .3s ease, color .6s ease; }
     .kw.enter, .kw.exit { filter: none; translate: none; }
+    .loading > div { transition: none; }
   }
+  [hidden] { display: none !important; }
   .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  details.panel > summary { cursor: pointer; font-weight: 600; }
-  .note { color: var(--muted); font-size: 13px; margin: 8px 0 0; }
-  .tablewrap { overflow-x: auto; margin-top: 12px; }
-  #benchTable { border-collapse: collapse; font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; }
-  #benchTable th, #benchTable td { padding: 4px 10px 4px 0; text-align: right; border-bottom: 1px solid var(--line); }
+
+  /* readout */
+  .readout h3 { font-size: 13px; font-weight: 650; margin: 0 0 6px; }
+  .readout section { padding: 14px 0; border-top: 1px solid var(--rule); }
+  .readout section:first-child { border-top: 0; padding-top: 2px; }
+  .big { font-size: 40px; line-height: 1; font-weight: 700; letter-spacing: -0.02em; font-variant-numeric: tabular-nums;
+    font-variation-settings: "CASL" 0.6; }
+  .big small { font-size: 15px; font-weight: 450; letter-spacing: 0; color: var(--graphite); margin-left: 6px; }
+  .readout .note { color: var(--graphite); font-size: 13px; margin: 4px 0 0; }
+  .stagebar { display: flex; height: 8px; border-radius: 4px; overflow: hidden; background: var(--rule); margin: 12px 0 8px; }
+  .stagebar i { display: block; height: 100%; }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: 3px 12px; margin: 0; font-size: 13px; }
+  dt { color: var(--graphite); display: flex; gap: 6px; align-items: center; }
+  dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+  dt .key { width: 9px; height: 9px; border-radius: 2px; flex: none; }
+  .readout .btn { padding: 5px 12px; font-size: 13px; margin-top: 8px; }
+  .readout label { display: flex; gap: 6px; align-items: flex-start; font-size: 13px; color: var(--graphite); margin-top: 8px; }
+  #benchStatus { font-size: 13px; color: var(--graphite); margin-top: 6px; }
+  #benchTable { border-collapse: collapse; font-size: 12px; margin-top: 8px; width: 100%; font-variant-numeric: tabular-nums; }
+  #benchTable th, #benchTable td { padding: 3px 0; text-align: right; border-bottom: 1px solid var(--rule); }
   #benchTable th:first-child, #benchTable td:first-child { text-align: left; }
-  #benchTable th { color: var(--muted); font-weight: normal; }
+  #benchTable th { color: var(--graphite); font-weight: 450; }
+  #benchInfo { font-size: 12px; color: var(--graphite); margin-top: 8px; overflow-wrap: anywhere; }
+
+  /* engine dialog */
+  dialog { border: 1px solid var(--rule); border-radius: 14px; background: var(--card); color: var(--ink); padding: 0;
+    width: min(560px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); }
+  dialog::backdrop { background: rgb(0 0 0 / .35); }
+  dialog form { padding: 20px 22px; }
+  dialog h2 { margin: 0 0 4px; font-size: 20px; font-variation-settings: "CASL" 0.6; }
+  dialog .lede { margin: 0 0 12px; color: var(--graphite); }
+  fieldset { border: 0; padding: 0; margin: 14px 0 0; }
+  legend { font-weight: 650; font-size: 13px; margin-bottom: 6px; padding: 0; }
+  fieldset:disabled { opacity: .45; }
+  .opt { display: grid; grid-template-columns: auto 1fr auto; gap: 2px 10px; align-items: start; padding: 9px 10px;
+    border: 1px solid var(--rule); border-radius: 8px; margin-top: 6px; cursor: pointer; }
+  .opt:has(input:checked) { border-color: var(--tape); background: var(--tape-soft); }
+  .opt input { margin: 3px 0 0; accent-color: var(--tape); }
+  .opt b { font-weight: 600; }
+  .opt .why { grid-column: 2 / 4; color: var(--graphite); font-size: 13px; }
+  .opt .stored { font-size: 12px; color: var(--tape); white-space: nowrap; }
+  .opt .remove { font-size: 12px; background: none; border: 0; padding: 0; color: var(--graphite); text-decoration: underline; cursor: pointer; }
+  .dialog-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 18px; }
+  .dialog-actions .primary { background: var(--tape); color: var(--on-tape); border-color: var(--tape); font-weight: 600; }
+
+  #drop { position: fixed; inset: 0; display: grid; place-items: center; background: rgb(43 89 195 / .14);
+    border: 3px dashed var(--tape); font-size: 22px; font-weight: 650; color: var(--tape); z-index: 10; pointer-events: none; }
+  footer { color: var(--graphite); font-size: 13px; border-top: 1px solid var(--rule); padding: 16px 0 40px; }
+  footer a { color: inherit; }
+
+  @media (max-width: 860px) {
+    .main { grid-template-columns: 1fr; }
+    .engine { margin-left: 0; text-align: left; }
+    .top h1 { font-size: 25px; }
+    #out { font-size: 19px; }
+    #tape { height: 100px; }
+  }
+  @media (max-width: 520px) {
+    .wrap { padding: 0 16px; }
+    .sources .spacer { flex-basis: 100%; height: 0; }
+    .transcript { padding: 14px 14px 12px; }
+  }
 </style>
 </head>
 <body>
-<main>
-  <h1>Transcribe in the browser</h1>
-  <p class="sub">Cohere Transcribe 2 Nano running locally with ONNX Runtime Web. Audio never leaves this page.</p>
+<div class="wrap">
+  <header class="top">
+    <div>
+      <h1>Transcribe in the browser</h1>
+      <p>Cohere Transcribe 2 recognises speech on this device, on its GPU. Your audio never leaves the page.</p>
+    </div>
+    <div class="engine">
+      <button id="engineBtn" type="button" aria-haspopup="dialog"><b id="engineName">Nano</b><span>Change</span></button>
+    </div>
+  </header>
+  <div class="loading" id="modelBarWrap"><div id="modelBar"></div></div>
+  <p id="modelStatus" role="status">Loading the model…</p>
 
-  <div class="panel">
-    <div class="status" id="modelStatus">Loading model…</div>
-    <div class="bar"><div id="modelBar"></div></div>
+  <section class="deck" aria-label="Audio">
+    <div class="sources">
+      <button class="btn listen" id="listen" disabled>Start listening</button>
+      <button class="btn" id="demo" disabled>Play the demo clip</button>
+      <button class="btn" id="open">Open a file</button>
+      <input type="file" id="file" accept="audio/*,video/*" hidden>
+      <span class="spacer"></span>
+      <label>Language <select id="lang"><option value="">Detect</option></select></label>
+      <label>Style <select id="mode"><option value="verbatim">Verbatim</option><option value="clean">Clean</option></select></label>
+    </div>
+    <div class="tape">
+      <canvas id="tape" aria-label="Audio timeline" tabindex="-1"></canvas>
+      <p class="hint" id="tapeHint">Speak after pressing Start listening, play the demo clip, or drop an audio file anywhere on the page.</p>
+    </div>
+    <div class="transport">
+      <button class="btn" id="play" hidden>Play</button>
+      <button class="btn" id="go" hidden>Transcribe again</button>
+      <span id="status" role="status"></span>
+    </div>
+  </section>
+
+  <div class="main">
+    <section class="transcript" aria-label="Transcript">
+      <div class="thead">
+        <h2>Transcript</h2>
+        <button class="btn" id="copy" disabled>Copy text</button>
+        <button class="btn" id="srt" disabled>Subtitles (SRT)</button>
+        <button class="btn" id="json" disabled>JSON</button>
+      </div>
+      <div id="out" aria-live="polite"><p class="empty">Words appear here as they are recognised. Faint words may still change; they darken once the model is sure.</p></div>
+      <div class="stats" id="stats"></div>
+    </section>
+
+    <aside class="readout" aria-label="Measurements">
+      <section id="speedBox">
+        <h3>Speed</h3>
+        <div class="big" id="speedBig">–</div>
+        <p class="note" id="speedNote">Transcribe something to measure it on this device.</p>
+        <div class="stagebar" id="stageBar" hidden></div>
+        <dl id="stages"></dl>
+      </section>
+      <section>
+        <h3>Memory</h3>
+        <dl id="memory"></dl>
+      </section>
+      <section>
+        <h3>Processors</h3>
+        <dl id="proc"></dl>
+      </section>
+      <section id="benchPanel">
+        <h3>Benchmark</h3>
+        <p class="note">Transcribes a bundled 25 s English clip (FLEURS, CC BY 4.0) once to warm up and three more times, then reports the median of each stage.</p>
+        <button class="btn" id="benchRun" disabled>Run the benchmark</button>
+        <label id="benchOrtLabel"><input type="checkbox" id="benchOrt"><span>Also time ONNX Runtime's decoder (one-off <span id="benchOrtSize">~52 MB</span> download)</span></label>
+        <div id="benchStatus" role="status"></div>
+        <table id="benchTable" hidden></table>
+        <button class="btn" id="benchCopy" hidden>Copy results</button>
+        <div id="benchInfo"></div>
+      </section>
+    </aside>
   </div>
 
-  <div class="panel">
-    <div class="drop" id="drop">Drop an audio or video file here, or click to choose<input type="file" id="file" accept="audio/*,video/*" hidden></div>
-    <div class="row">
-      <button id="rec" class="rec">● Record</button>
-      <button id="demo" title="Play a bundled 25 s clip through live mode, as if spoken into the microphone">▶ Live demo</button>
-      <label title="Transcribe while you speak; otherwise transcribe when you stop"><input type="checkbox" id="liveMode" checked> Live</label>
-      <div class="meter" id="meter" hidden><div></div></div>
-      <label>Language
-        <select id="lang"><option value="">Auto-detect</option></select>
-      </label>
-      <label>Mode
-        <select id="mode"><option value="verbatim">Verbatim</option><option value="clean">Clean</option></select>
-      </label>
-      <span class="grow"></span>
-      <button id="go" class="primary" disabled>Transcribe</button>
-    </div>
-    <audio id="player" controls hidden></audio>
-    <div class="status" id="status"></div>
-  </div>
+  <footer>
+    Speech recognition by <a href="https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano">Cohere Transcribe 2</a> (Apache 2.0),
+    run with ONNX Runtime Web and a hand-written WebGPU decoder. Live text layout by <a href="https://github.com/chenglou/pretext">Pretext</a>.
+  </footer>
+</div>
 
-  <div class="panel">
-    <div id="out"><span class="pending">The transcript will appear here.</span></div>
-    <div class="row">
-      <button id="copy" disabled>Copy text</button>
-      <button id="srt" disabled>Download SRT</button>
-      <button id="json" disabled>Download JSON</button>
+<dialog id="engine" aria-labelledby="engineTitle">
+  <form method="dialog">
+    <h2 id="engineTitle">Model and engine</h2>
+    <p class="lede">Changing these reloads the page. Downloaded models stay on this device, so switching back is quick.</p>
+    <fieldset id="fsModel"><legend>Model</legend></fieldset>
+    <fieldset id="fsDevice"><legend>Runs on</legend>
+      <label class="opt"><input type="radio" name="device" value="webgpu"><b>The GPU (WebGPU)</b><span></span><span class="why">The fast path. Needs a browser with WebGPU.</span></label>
+      <label class="opt"><input type="radio" name="device" value="wasm"><b>The CPU (WebAssembly)</b><span></span><span class="why">Works everywhere, roughly 10 to 30 times slower.</span></label>
+    </fieldset>
+    <fieldset id="fsDecoder"><legend>Decoder</legend>
+      <label class="opt"><input type="radio" name="decoder" value="custom"><b>Hand-written WebGPU</b><span></span><span class="why">Writes each word with a few dozen GPU dispatches. About three times faster.</span></label>
+      <label class="opt"><input type="radio" name="decoder" value="webgpu"><b>ONNX Runtime</b><span></span><span class="why">The standard graph runtime, for comparison.</span></label>
+    </fieldset>
+    <fieldset id="fsEncoder"><legend>Encoder precision</legend>
+      <label class="opt"><input type="radio" name="encoder" value="fp16"><b>Half (fp16)</b><span></span><span class="why">About 1.7 times faster with the same accuracy, where the GPU supports it.</span></label>
+      <label class="opt"><input type="radio" name="encoder" value="fp32"><b>Full (fp32)</b><span></span><span class="why">The fallback for GPUs without 16-bit shaders.</span></label>
+    </fieldset>
+    <div class="dialog-actions">
+      <button class="btn" value="cancel" formnovalidate>Cancel</button>
+      <button class="btn primary" value="apply" id="engineApply">Load</button>
     </div>
-    <div class="stats" id="stats"></div>
-  </div>
+  </form>
+</dialog>
 
-  <details class="panel" id="benchPanel">
-    <summary>Benchmark</summary>
-    <p class="note">Transcribes a bundled 25 s English clip (FLEURS, CC BY 4.0) once to warm up, then three times,
-      and reports the median time of each stage.</p>
-    <div class="row">
-      <button id="benchRun" disabled>Run benchmark</button>
-      <label id="benchOrtLabel"><input type="checkbox" id="benchOrt"> Also ONNX Runtime's decoder (one-off <span id="benchOrtSize">~52 MB</span> download)</label>
-      <span class="grow"></span>
-      <button id="benchCopy" hidden>Copy results</button>
-    </div>
-    <div class="status" id="benchStatus"></div>
-    <div class="tablewrap"><table id="benchTable" hidden></table></div>
-    <div class="stats" id="benchInfo"></div>
-  </details>
-</main>
+<div id="drop" hidden>Drop to transcribe</div>
+<audio id="player" hidden></audio>
 
 <script src="bench.js"></script>
-<script type="module">
-import { Transcriber, LANGUAGES } from "./asr.js";
-import { SAMPLE_RATE } from "./features.js";
-import { LiveSession, wavBlob } from "./live.js";
-import { runBenchmark, formatResults, deviceInfo } from "./benchmark.js";
-import { KineticTranscript } from "./kinetic.js";
-
-const $ = (id) => document.getElementById(id);
-const names = new Intl.DisplayNames(["en"], { type: "language" });
-for (const l of LANGUAGES) $("lang").append(new Option(names.of(l), l));
-
-const params = new URLSearchParams(location.search);
-let live = null;
-// for debugging from the console
-window.app = { get asr() { return asr; }, get segments() { return segments; } };
-let asr = null, audio = null, audioName = "audio", segments = [], busy = false;
-
-const fmtMB = (b) => (b / 2 ** 20).toFixed(0);
-const t0 = performance.now();
-Transcriber.load({
-  model: params.get("model") || "q4",
-  device: params.get("device") || "auto",
-  decoderDevice: params.get("decoder"),
-  onProgress: (got, total) => {
-    $("modelStatus").textContent = `Downloading model… ${fmtMB(got)}${total ? " / " + fmtMB(total) : ""} MB`;
-    if (total) $("modelBar").style.width = `${(100 * got) / total}%`;
-  },
-}).then((t) => {
-  asr = t;
-  $("modelBar").style.width = "100%";
-  const from = { opfs: "from local storage", cache: "from browser cache", network: "downloaded" }[t.source] || t.source;
-  $("modelStatus").textContent = `Model ready on ${t.device === "webgpu" ? "WebGPU" : "CPU (WASM)"} in ${((performance.now() - t0) / 1000).toFixed(1)} s ` +
-    `(${from} ${(t.loadMs / 1000).toFixed(1)} s, initialised ${(t.initMs / 1000).toFixed(1)} s${t.persisted ? "" : ", storage not persistent"})` +
-    `${t.encoderFile === "encoder-fp16.onnx" ? " · fp16 encoder" : ""}` +
-    `${t.decoderDevice === "custom" ? " · hand-written WebGPU decoder" : t.decoderDevice !== t.device ? ` · decoder on ${t.decoderDevice}` : ""}` +
-    `${t.decoderError ? ` (custom decoder failed: ${t.decoderError})` : ""}` +
-    `${t.encoderError ? ` (fp16 encoder failed: ${t.encoderError})` : ""}`;
-  $("benchOrtLabel").hidden = !t.gpuDecoder;
-  const ortSize = (t.manifest.files["decoder.onnx"]?.size || 0) + (t.manifest.files["decoder.onnx.data"]?.size || 0);
-  if (ortSize) $("benchOrtSize").textContent = `~${Math.round(ortSize / 1e6)} MB`;
-  updateButtons();
-}).catch((e) => {
-  console.error(e);
-  $("modelStatus").innerHTML = `<span class="err">Could not load the model: ${e.message}</span>`;
-});
-
-function updateButtons() {
-  $("go").disabled = !asr || !audio || busy;
-  $("rec").disabled = live ? false : !!recorder ? false : busy || ($("liveMode").checked && !asr);
-  $("liveMode").disabled = !!live || !!recorder;
-  for (const id of ["copy", "srt", "json"]) $(id).disabled = !segments.length || busy;
-  $("benchRun").disabled = !asr || busy || !!live || !!recorder;
-  $("demo").disabled = !asr || !!recorder || (busy && !live) || (!!live && !live.demo);
-  $("rec").hidden = !!live?.demo;
-  $("demo").textContent = live?.demo ? "■ Stop demo" : "▶ Live demo";
-}
-
-async function decode(blob) {
-  const ctx = new AudioContext({ sampleRate: SAMPLE_RATE });
-  try {
-    const buf = await ctx.decodeAudioData(await blob.arrayBuffer());
-    const out = new Float32Array(buf.length);
-    for (let c = 0; c < buf.numberOfChannels; c++) {
-      const ch = buf.getChannelData(c);
-      for (let i = 0; i < out.length; i++) out[i] += ch[i] / buf.numberOfChannels;
-    }
-    return out;
-  } finally {
-    ctx.close();
-  }
-}
-
-async function setAudio(blob, name) {
-  $("status").textContent = "Decoding audio…";
-  try {
-    audio = await decode(blob);
-    audioName = name.replace(/\.[^.]+$/, "") || "audio";
-    $("player").src = URL.createObjectURL(blob);
-    $("player").hidden = false;
-    $("status").textContent = `${name} · ${(audio.length / SAMPLE_RATE).toFixed(1)} s`;
-  } catch (e) {
-    audio = null;
-    $("status").innerHTML = `<span class="err">Could not decode that file: ${e.message}</span>`;
-  }
-  updateButtons();
-  if (audio && asr && !busy) run();
-}
-
-$("drop").onclick = () => $("file").click();
-$("file").onchange = (e) => e.target.files[0] && setAudio(e.target.files[0], e.target.files[0].name);
-$("drop").ondragover = (e) => { e.preventDefault(); $("drop").classList.add("over"); };
-$("drop").ondragleave = () => $("drop").classList.remove("over");
-$("drop").ondrop = (e) => {
-  e.preventDefault(); $("drop").classList.remove("over");
-  const f = e.dataTransfer.files[0];
-  if (f) setAudio(f, f.name);
-};
-
-let recorder = null;
-$("rec").onclick = () => (live || (!recorder && $("liveMode").checked) ? toggleLive() : toggleRecord());
-$("liveMode").onchange = updateButtons;
-
-async function toggleRecord() {
-  if (recorder) { recorder.stop(); return; }
-  try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    const parts = [];
-    recorder = new MediaRecorder(stream);
-    recorder.ondataavailable = (e) => parts.push(e.data);
-    recorder.onstop = () => {
-      stream.getTracks().forEach((t) => t.stop());
-      recorder = null;
-      updateButtons();
-      $("rec").textContent = "● Record";
-      setAudio(new Blob(parts, { type: parts[0]?.type }), "recording");
-    };
-    recorder.start();
-    updateButtons();
-    $("rec").textContent = "■ Stop";
-    $("status").textContent = "Recording…";
-  } catch (e) {
-    $("status").innerHTML = `<span class="err">Microphone unavailable: ${e.message}</span>`;
-  }
-};
-
-const ts = (s, sep = ".") => {
-  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
-  const ms = Math.round((sec % 1) * 1000);
-  return `${h ? String(h).padStart(2, "0") + ":" : ""}${String(m).padStart(2, "0")}:${String(Math.floor(sec)).padStart(2, "0")}${sep}${String(ms).padStart(3, "0")}`;
-};
-
-/** A segment's text, with each timed word as a clickable span (untimed text, e.g. punctuation, stays plain). */
-function segmentContent(s) {
-  const frag = document.createDocumentFragment();
-  if (!s.words?.length) { frag.append(s.text || "…"); return frag; }
-  const text = s.text.normalize("NFKC");
-  let at = 0;
-  for (const w of s.words) {
-    const i = text.indexOf(w.text, at);
-    if (i < 0) continue;
-    if (i > at) frag.append(text.slice(at, i));
-    const el = document.createElement("span");
-    el.className = "w";
-    el.textContent = w.text;
-    el.dataset.start = w.start;
-    el.dataset.end = w.end;
-    el.title = `${w.start.toFixed(2)}–${w.end.toFixed(2)} s`;
-    el.onclick = (e) => { e.stopPropagation(); seek(w.start); };
-    frag.append(el);
-    at = i + w.text.length;
-  }
-  if (at < text.length) frag.append(text.slice(at));
-  return frag;
-}
-
-function seek(t) {
-  const p = $("player");
-  if (p.hidden) return;
-  p.currentTime = t;
-  p.play();
-}
-
-function render(done, partial) {
-  kinetic.reset();
-  const out = $("out");
-  out.textContent = "";
-  const all = partial ? [...done, partial] : done;
-  for (const s of all) {
-    const el = document.createElement("span");
-    el.className = "seg";
-    if (all.length > 1) {
-      const t = document.createElement("span");
-      t.className = "ts";
-      t.textContent = ts(s.start).replace(/\.\d+$/, "");
-      el.append(t);
-    }
-    el.append(segmentContent(s));
-    if (s === partial) el.classList.add("pending");
-    el.onclick = () => seek(s.start);
-    out.append(el);
-  }
-  wordEls = [...out.querySelectorAll(".w")];
-}
-
-// highlight the word being played
-let wordEls = [], lastWord = null;
-function highlight() {
-  const t = $("player").currentTime;
-  const w = wordEls.find((el) => t >= +el.dataset.start && t < +el.dataset.end) || null;
-  if (w !== lastWord) { lastWord?.classList.remove("now"); w?.classList.add("now"); lastWord = w; }
-  if (!$("player").paused) requestAnimationFrame(highlight);
-}
-$("player").addEventListener("play", () => requestAnimationFrame(highlight));
-$("player").addEventListener("seeked", highlight);
-
-$("demo").onclick = async () => {
-  if (live) return toggleLive();
-  $("demo").disabled = true;
-  const clip = await decode(await (await fetch("assets/bench.wav")).blob());
-  toggleLive(clip);
-};
-
-async function toggleLive(demoClip) {
-  if (live) {
-    $("rec").disabled = true;
-    $("status").textContent = "Finishing…";
-    const { finals, audio: rec } = await live.stop();
-    live = null;
-    $("rec").textContent = "● Record";
-    $("meter").hidden = true;
-    segments = finals;
-    audio = rec;
-    audioName = "live";
-    $("player").src = URL.createObjectURL(wavBlob(rec));
-    $("player").hidden = false;
-    render(segments);
-    $("status").textContent = `Live session · ${(rec.length / SAMPLE_RATE).toFixed(1)} s`;
-    busy = false;
-    updateButtons();
-    return;
-  }
-  busy = true;
-  segments = [];
-  updateButtons();
-  live = new LiveSession(asr, {
-    language: $("lang").value || null,
-    mode: $("mode").value,
-    onLevel: (l) => ($("meter").firstChild.style.width = `${Math.min(100, l * 400)}%`),
-    onUpdate: ({ finals, tentative, latencyMs, error }) => {
-      renderLive(finals, tentative);
-      if (error) $("status").innerHTML = `<span class="err">${error.message}</span>`;
-      else if (latencyMs) $("stats").textContent = `model ${(latencyMs / 1000).toFixed(2)} s per update · ${asr.device}`;
-    },
-  });
-  live.demo = !!demoClip;
-  const starting = demoClip
-    ? live.startFromAudio(demoClip, { onEnded: () => live === session && toggleLive() })
-    : live.start(); // creates the AudioContext synchronously inside the click (iOS)
-  const session = live;
-  const tick = setInterval(() => {
-    if (live !== session) return clearInterval(tick);
-    const d = session.debug();
-    $("status").textContent = `${session.demo ? "Live demo" : "Live"} · heard ${d.heard.toFixed(1)} s · ${session.demo ? "" : `audio ${d.ctx} @ ${d.rate} Hz · `}` +
-      `${d.inSpeech ? `speech ${d.segSeconds.toFixed(1)} s` : "waiting for speech"} · ` +
-      `${d.partials} updates · ${d.finals} committed${d.queued ? ` · ${d.queued} queued` : ""}${d.busy ? " · model busy" : ""}`;
-  }, 250);
-  $("rec").textContent = "■ Stop";
-  $("meter").hidden = false;
-  $("player").hidden = true;
-  $("stats").textContent = "";
-  kinetic.reset();
-  $("out").innerHTML = '<span class="pending">Listening…</span>';
-  updateButtons();
-  try {
-    await starting;
-  } catch (e) {
-    live = null; busy = false;
-    $("rec").textContent = "● Record"; $("meter").hidden = true;
-    $("status").innerHTML = `<span class="err">Microphone unavailable: ${e.message}</span>`;
-    updateButtons();
-  }
-};
-
-const kinetic = new KineticTranscript($("out"));
-function renderLive(finals, tentative) {
-  if (kinetic.update([...finals.map((s) => ({ text: s.text, final: true })), { text: tentative || "", final: false }])) return;
-  const out = $("out");
-  out.textContent = "";
-  for (const s of finals) {
-    const el = document.createElement("span");
-    el.append(segmentContent(s), " ");
-    out.append(el);
-  }
-  if (tentative) {
-    const el = document.createElement("span");
-    el.className = "tentative";
-    el.textContent = tentative;
-    out.append(el);
-  }
-  if (!finals.length && !tentative) out.innerHTML = '<span class="pending">Listening…</span>';
-}
-
-$("go").onclick = run;
-$("lang").onchange = $("mode").onchange = () => audio && asr && !busy && run();
-
-async function run() {
-  busy = true; segments = []; updateButtons();
-  const dur = audio.length / SAMPLE_RATE;
-  const start = performance.now();
-  $("stats").textContent = "";
-  try {
-    const result = await asr.transcribe(audio, {
-      language: $("lang").value || null,
-      mode: $("mode").value,
-      onToken: (done, partial) => render(done, partial),
-      onSegment: (_, done) => {
-        render(done);
-        $("status").textContent = `Transcribing… ${Math.min(100, (100 * done.at(-1).end) / dur).toFixed(0)}%`;
-      },
-    });
-    segments = result;
-    render(segments);
-    const secs = (performance.now() - start) / 1000;
-    const sum = (k) => segments.reduce((a, s) => a + s.timing[k], 0);
-    const toks = sum("tokens");
-    $("status").textContent = `Done · ${dur.toFixed(1)} s of audio`;
-    $("stats").textContent =
-      `${secs.toFixed(2)} s total (${(dur / secs).toFixed(1)}× real time) · features ${sum("features").toFixed(0)} ms · ` +
-      `encoder ${sum("encoder").toFixed(0)} ms · decoder ${sum("decoder").toFixed(0)} ms for ${toks} tokens ` +
-      `(${(sum("decoder") / Math.max(1, toks)).toFixed(1)} ms/token) · timestamps ${sum("align").toFixed(0)} ms · ${asr.device}`;
-  } catch (e) {
-    console.error(e);
-    $("status").innerHTML = `<span class="err">Transcription failed: ${e.message}</span>`;
-  }
-  busy = false; updateButtons();
-}
-
-const save = (name, text, type) => {
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([text], { type }));
-  a.download = name;
-  a.click();
-};
-const plain = () => segments.map((s) => s.text).join(" ");
-$("copy").onclick = async () => {
-  await navigator.clipboard.writeText(plain());
-  $("copy").textContent = "Copied";
-  setTimeout(() => ($("copy").textContent = "Copy text"), 1200);
-};
-/** Subtitle cues: words grouped up to ~6 s / 84 characters, breaking after sentence ends and long pauses. */
-function cues() {
-  const out = [];
-  for (const s of segments) {
-    if (!s.words?.length) { out.push({ start: s.start, end: s.end, text: s.text }); continue; }
-    const noSpace = /[\u3040-\u30ff\u3400-\u9fff]/.test(s.text) && !/ /.test(s.text.trim());
-    const join = (ws) => ws.map((w) => w.text).join(noSpace ? "" : " ");
-    let cur = [];
-    const flush = () => { if (cur.length) out.push({ start: cur[0].start, end: cur.at(-1).end, text: join(cur) }); cur = []; };
-    // re-attach punctuation that wasn't timed (e.g. a trailing "." on its own) by taking text from the segment
-    const text = s.text.normalize("NFKC");
-    let at = 0;
-    const words = s.words.map((w, i) => {
-      const k = text.indexOf(w.text, at);
-      const next = i + 1 < s.words.length ? text.indexOf(s.words[i + 1].text, k + w.text.length) : text.length;
-      at = k + w.text.length;
-      return { ...w, text: k < 0 ? w.text : text.slice(k, next < 0 ? at : next).trim() };
-    });
-    for (const w of words) {
-      const prev = cur.at(-1);
-      if (prev && (w.end - cur[0].start > 6 || join([...cur, w]).length > 84 || w.start - prev.end > 1)) flush();
-      cur.push(w);
-      if (/[.!?。！？]["'”’)]*$/.test(w.text) && w.end - cur[0].start > 1.5) flush();
-    }
-    flush();
-  }
-  return out;
-}
-const srtTime = (t) => ts(t, ",").padStart(12, "00:");
-$("srt").onclick = () => save(`${audioName}.srt`,
-  cues().map((c, i) => `${i + 1}\n${srtTime(c.start)} --> ${srtTime(c.end)}\n${c.text}\n`).join("\n"),
-  "application/x-subrip");
-$("json").onclick = () => save(`${audioName}.json`,
-  JSON.stringify({ text: plain(), segments: segments.map(({ start, end, text, words }) => ({ start, end, text, words })) }, null, 2),
-  "application/json");
-
-// ---- benchmark ----
-let benchText = "";
-$("benchRun").onclick = async () => {
-  busy = true;
-  updateButtons();
-  $("benchCopy").hidden = true;
-  $("benchTable").hidden = true;
-  const status = (t) => ($("benchStatus").textContent = t);
-  try {
-    status("Decoding the benchmark clip…");
-    const clip = await decode(await (await fetch("assets/bench.wav")).blob());
-    const results = await runBenchmark(asr, clip, { compareOrt: $("benchOrt").checked, onStatus: status });
-    const info = await deviceInfo(asr);
-    const ms = (x) => `${Math.round(x)}`;
-    $("benchTable").innerHTML =
-      "<tr><th>decoder</th><th>total ms</th><th>× real time</th><th>encoder ms</th><th>decoder ms</th><th>ms/token</th><th>features ms</th><th>timestamps ms</th></tr>" +
-      results.map((r) => `<tr><td>${r.name}</td><td>${ms(r.total)}</td><td>${r.realtime.toFixed(1)}</td><td>${ms(r.encoder)}</td>` +
-        `<td>${ms(r.decoder)}</td><td>${r.msPerToken.toFixed(1)}</td><td>${ms(r.features)}</td><td>${ms(r.align)}</td></tr>`).join("");
-    $("benchTable").hidden = false;
-    $("benchInfo").textContent = `${(clip.length / SAMPLE_RATE).toFixed(1)} s clip, ${results[0].tokens} tokens · ${info}`;
-    benchText = formatResults(results, info, clip.length / SAMPLE_RATE);
-    $("benchCopy").hidden = false;
-    status("Done.");
-  } catch (e) {
-    console.error(e);
-    status("");
-    $("benchStatus").innerHTML = `<span class="err">Benchmark failed: ${e.message}</span>`;
-  } finally {
-    busy = false;
-    updateButtons();
-  }
-};
-$("benchCopy").onclick = async () => {
-  await navigator.clipboard.writeText(benchText);
-  $("benchCopy").textContent = "Copied";
-  setTimeout(() => ($("benchCopy").textContent = "Copy results"), 1500);
-};
-</script>
+<script type="module" src="main.js"></script>
 </body>
 </html>

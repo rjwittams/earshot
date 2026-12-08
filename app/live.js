@@ -73,11 +73,12 @@ const decapitalize = (t) => t.replace(/^(\P{L}*)(\p{Lu})(\p{Ll})/u, (_, p, a, b)
 export class LiveSession {
   /**
    * @param {import("./asr.js").Transcriber} asr
-   * @param {{language?: string|null, mode?: string, onUpdate: Function, onLevel?: Function}} opts
+   * @param {{language?: string|null, mode?: string, onUpdate: Function, onLevel?: Function, onFrame?: Function}} opts
+   * onFrame(seconds, rms, isSpeech) for every 30 ms frame, e.g. to draw the audio
    * onUpdate({ finals: [{start,end,text}], tentative: string, latencyMs })
    */
-  constructor(asr, { language = null, mode = "verbatim", onUpdate, onLevel }) {
-    Object.assign(this, { asr, language, mode, onUpdate, onLevel });
+  constructor(asr, { language = null, mode = "verbatim", onUpdate, onLevel, onFrame }) {
+    Object.assign(this, { asr, language, mode, onUpdate, onLevel, onFrame });
     this.finals = [];
     this.recording = [];
     this.total = 0; // samples received
@@ -171,6 +172,7 @@ export class LiveSession {
     const speech = e > Math.max(MIN_SPEECH_RMS, 3 * floor);
     const pos = this.total;
     this.total += FRAME;
+    this.onFrame?.(pos / SAMPLE_RATE, e, speech);
 
     if (!this.seg) {
       if (speech) {

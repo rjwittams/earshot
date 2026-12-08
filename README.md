@@ -9,9 +9,20 @@ running entirely in the browser with ONNX Runtime Web (WebGPU, falling back to W
 python3 scripts/serve.py 8790 app
 ```
 
-Open http://127.0.0.1:8790/. Query options: `?model=q4-b64` (smallest, slower encoder), `?model=q4-b32`,
-`?model=q4-traced` (the original traced decoder), `?decoder=webgpu` (ONNX Runtime's decoder instead of the
-hand-written one), `?decoder=wasm`, `?device=wasm` (CPU only).
+Open http://127.0.0.1:8790/. The engine button at the top right picks the model (Nano, or Transcribe 2.0
+if its files are built), the device (WebGPU or WebAssembly), the decoder (hand-written WebGPU or ONNX
+Runtime's) and the encoder precision. It shows which models are stored on the device and can remove them.
+The choice lives in the URL, so it can be linked: `?model=q4-b64` (smallest, slower encoder), `?model=q4-b32`,
+`?model=q4-traced` (the original traced decoder), `?model=large-q4`, `?decoder=webgpu` (ONNX Runtime's decoder
+instead of the hand-written one), `?decoder=wasm`, `?device=wasm` (CPU only), `?encoder=fp32`.
+
+The page is split into `app/index.html` (layout and styles), `app/main.js` (UI), `app/tape.js` (the audio strip:
+the last 20 s scrolling past in live mode, the whole clip with word marks and a seekable playhead for files),
+`app/kinetic.js` (the animated live transcript) and `app/meters.js` (the readout's measurements: GPU buffers
+allocated through WebGPU, JS + WebAssembly memory via `measureUserAgentSpecificMemory` where the page is
+cross-origin isolated, main-thread busy time, model busy time, CPU pressure where `PressureObserver` exists,
+and storage use). GPU memory is what the page allocated, not what the driver reports; no browser exposes GPU
+or CPU utilisation directly.
 
 ## Model files
 

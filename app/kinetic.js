@@ -5,7 +5,10 @@
 //  - dropped words fade out where they were,
 //  - tentative words are faint and firm up the longer they survive unrevised; committed words are full ink.
 // Right-to-left text falls back to plain DOM (Pretext gives no visual order), as does anything unexpected.
-import { prepareWithSegments, layoutWithLines } from "https://cdn.jsdelivr.net/npm/@chenglou/pretext@1.0.0/+esm";
+import { prepareWithSegments, layoutWithLines, clearCache } from "https://cdn.jsdelivr.net/npm/@chenglou/pretext@1.0.0/+esm";
+
+// widths measured before a web font arrives are the fallback font's
+document.fonts?.addEventListener?.("loadingdone", () => clearCache());
 
 const RTL = /[֐-ࣿיִ-﷿ﹰ-ﻼ]/;
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
