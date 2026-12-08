@@ -98,7 +98,8 @@ it), which is why the default mixes block sizes.
 | first version (block 64 encoder, traced decoder in ORT) | ~1.5 s | ~18 ms/token | ~2.9 s |
 | ORT fused decoder (`?decoder=webgpu`) | ~0.4 s | ~6 ms/token | ~1.1 s |
 | block 32 encoder, hand-written decoder | ~0.4 s | ~2 ms/token | ~0.7-1.0 s (25-39x real time) |
-| **default: + fp16 encoder** | **~0.2 s** | **~1.5 ms/token** | **~0.5 s (~50x real time)** |
+| + fp16 encoder | ~0.2 s | ~1.5 ms/token | ~0.5 s (~50x real time) |
+| **default: + sparse mel / real FFT features (108 -> 18 ms)** | **~0.2 s** | **~1.5 ms/token** | **~0.37 s (~70x real time)** |
 
 Live mode updates take ~0.2 s median.
 
