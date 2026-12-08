@@ -3,6 +3,7 @@ import * as ort from "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/o
 import { logMel, SAMPLE_RATE } from "./features.js";
 import { Tokenizer } from "./tokenizer.js";
 import { CtcTokenizer, alignmentTargets, ctcFrames, timeWords } from "./align.js";
+import { GpuDecoder } from "./gpu_decoder.js";
 
 ort.env.wasm.wasmPaths = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/";
 
@@ -142,36 +143,54 @@ export class Transcriber {
 
     // ask the browser not to evict the stored model under storage pressure (Safari may say no)
     t.persisted = await navigator.storage?.persist?.().catch(() => false);
-    const files = ["encoder", "decoder", "align"];
+    // decoder: ONNX Runtime session, or the hand-written WebGPU runtime (?decoder=custom) with its own weight file
+    // ("custom" is the default on WebGPU; ?decoder=webgpu picks ONNX Runtime's)
+    const manifest = await (await fetch(`${base}models/${model}/manifest.json`, { cache: "no-store" })).json();
+    t.decoderDevice = decoderDevice || (t.device === "webgpu" && manifest.files["decoder.bin"] ? "custom" : t.device);
+    if (t.decoderDevice === "custom" && (t.device !== "webgpu" || !manifest.files["decoder.bin"])) t.decoderDevice = t.device;
+    const custom = t.decoderDevice === "custom";
+    const files = ["encoder.onnx", ...(custom ? ["decoder.bin", "decoder.json"] : ["decoder.onnx"]), "align.onnx"];
     const progress = Object.fromEntries(files.map((f) => [f, [0, 0]]));
     const report = () => {
       const sum = (i) => files.reduce((a, f) => a + progress[f][i], 0);
       onProgress?.(sum(0), sum(1));
     };
     let t0 = performance.now();
-    const manifest = await (await fetch(`${base}models/${model}/manifest.json`, { cache: "no-store" })).json();
-    const urls = files.map((f) => `${base}models/${model}/${f}.onnx`);
-    const [enc, dec, aln] = await Promise.all(files.map((f, i) =>
-      fetchCached(urls[i], manifest.files[`${f}.onnx`].sha256, (g, n) => { progress[f] = [g, n]; report(); })));
-    pruneStore(new Set(files.map((f, i) => storeName(urls[i], manifest.files[`${f}.onnx`].sha256))));
+    const urls = files.map((f) => `${base}models/${model}/${f}`);
+    const got = await Promise.all(files.map((f, i) =>
+      fetchCached(urls[i], manifest.files[f].sha256, (g, n) => { progress[f] = [g, n]; report(); })));
+    const [enc, dec, aln] = [got[0], got[1], got.at(-1)];
+    const decJson = custom ? JSON.parse(new TextDecoder().decode(got[2].buf)) : null;
+    pruneStore(new Set(files.map((f, i) => storeName(urls[i], manifest.files[f].sha256))));
     try { (await caches.open(CACHE_NAME)).keys().then((ks) => ks.forEach((k) => !/\?v=/.test(k.url) && caches.open(CACHE_NAME).then((c) => c.delete(k)))); } catch { /* no Cache API */ }
     const encBuf = enc.buf, decBuf = dec.buf;
-    const sources = [...new Set([enc, dec, aln].map((x) => x.source))];
+    const sources = [...new Set(got.map((x) => x.source))];
     t.source = sources.join("+");
     t.loadMs = performance.now() - t0;
     t0 = performance.now();
-    t.decoderDevice = decoderDevice || t.device;
     const opts = (dev, outs) => ({
       executionProviders: [dev],
       graphOptimizationLevel: "all",
       ...(dev === "webgpu" && outs.length ? { preferredOutputLocation: Object.fromEntries(outs.map((o) => [o, "gpu-buffer"])) } : {}),
     });
     // keep cross K/V on the GPU only if the decoder runs there too
-    const encOuts = [...(t.decoderDevice === "webgpu" ? ["cross_k", "cross_v"] : []), "h_ts", "h_wb"];
+    const encOuts = [...(t.decoderDevice !== "wasm" ? ["cross_k", "cross_v"] : []), "h_ts", "h_wb"];
     t.encoder = await ort.InferenceSession.create(encBuf, opts(t.device, encOuts));
     // KV caches stay on the GPU; names cover both the traced and the fused (per-layer) decoder
     const caches = ["present_k", "present_v", ...[...Array(LAYERS).keys()].flatMap((i) => [`present_k_${i}`, `present_v_${i}`])];
-    t.decoder = await ort.InferenceSession.create(decBuf, opts(t.decoderDevice, caches));
+    if (custom) {
+      try {
+        t.gpuDecoder = await GpuDecoder.create(await ort.env.webgpu.device, decJson, decBuf.buffer ?? decBuf, MAX_LENGTH);
+      } catch (e) {
+        // unexpected WebGPU limits etc.: fall back to ONNX Runtime's decoder
+        console.warn("custom WebGPU decoder failed, using ONNX Runtime's:", e);
+        t.decoderError = e.message;
+        t.decoderDevice = "webgpu";
+        const url = `${base}models/${model}/decoder.onnx`;
+        const f = await fetchCached(url, manifest.files["decoder.onnx"].sha256, () => {});
+        t.decoder = await ort.InferenceSession.create(f.buf, opts("webgpu", caches));
+      }
+    } else t.decoder = await ort.InferenceSession.create(decBuf, opts(t.decoderDevice, caches));
     t.align = await ort.InferenceSession.create(aln.buf, opts(t.device, []));
     t.initMs = performance.now() - t0;
     return t;
@@ -203,16 +222,28 @@ export class Transcriber {
     const feats = new ort.Tensor("float32", data, [1, frames, 128]);
     const enc = await this.encoder.run({ features: feats }, ["cross_k", "cross_v", ...(timestamps ? ["h_ts", "h_wb"] : [])]);
     const crossK = enc.cross_k, crossV = enc.cross_v;
+    // run() returns once the GPU work is queued; wait for it so the encoder's time isn't billed to the decoder
+    if (this.device === "webgpu") await (await ort.env.webgpu.device).queue.onSubmittedWorkDone();
     timing.encoder = performance.now() - t0;
 
     t0 = performance.now();
+    const prompt = this.prompt(language, mode);
+    if (this.gpuDecoder) {
+      let out;
+      try {
+        this.gpuDecoder.setCross(crossK.gpuBuffer, crossV.gpuBuffer, crossK.dims[2]);
+        out = await this.gpuDecoder.decode(prompt, { eos: EOS, maxLength: MAX_LENGTH, onToken: (o) => onToken?.(this.tokenizer.decode(o)) });
+      } finally {
+        crossK.dispose?.(); crossV.dispose?.();
+      }
+      return this.finish(out, timing, t0, { frames, feats, enc, timestamps, language });
+    }
     // fused decoder (build_decoder.py): per-layer caches, sequence lengths passed in
     const fused = this.decoder.inputNames.includes("past_k_0");
     const empty = (shape) => new ort.Tensor("float32", new Float32Array(0), shape);
     let cache = fused
       ? Object.fromEntries([...Array(LAYERS).keys()].flatMap((i) => [[`past_k_${i}`, empty([1, KV_HEADS, 0, HEAD_DIM])], [`past_v_${i}`, empty([1, KV_HEADS, 0, HEAD_DIM])]]))
       : { past_k: empty([LAYERS, KV_HEADS, 0, HEAD_DIM]), past_v: empty([LAYERS, KV_HEADS, 0, HEAD_DIM]) };
-    const prompt = this.prompt(language, mode);
     let ids = prompt;
     let past = 0;
     const out = [];
@@ -243,12 +274,17 @@ export class Transcriber {
       for (const t of Object.values(cache)) t.dispose?.();
       crossK.dispose?.(); crossV.dispose?.();
     }
+    return this.finish(out, timing, t0, { frames, feats, enc, timestamps, language });
+  }
+
+  /** Text, timings and (optionally) word timestamps for decoded tokens. */
+  async finish(out, timing, t0, { frames, feats, enc, timestamps, language }) {
     timing.decoder = performance.now() - t0;
     timing.tokens = out.length;
     const text = this.tokenizer.decode(out).trim();
     const result = { text, tokens: out, timing };
     if (timestamps) {
-      t0 = performance.now();
+      const ta = performance.now();
       try {
         const targets = alignmentTargets(text, out, language, this.tokenizer, this.ctcTokenizer);
         if (targets.labels.length) {
@@ -266,7 +302,7 @@ export class Transcriber {
       } finally {
         enc.h_ts.dispose?.(); enc.h_wb.dispose?.();
       }
-      timing.align = performance.now() - t0;
+      timing.align = performance.now() - ta;
     }
     return result;
   }

@@ -9,8 +9,9 @@ running entirely in the browser with ONNX Runtime Web (WebGPU, falling back to W
 python3 scripts/serve.py 8790 app
 ```
 
-Open http://127.0.0.1:8790/. Query options: `?model=q4-b32` (larger, slightly more accurate),
-`?model=q4-traced` (the original traced decoder), `?device=wasm` (CPU only), `?decoder=wasm`.
+Open http://127.0.0.1:8790/. Query options: `?model=q4-b64` (smallest, slower encoder), `?model=q4-b32`,
+`?model=q4-traced` (the original traced decoder), `?decoder=webgpu` (ONNX Runtime's decoder instead of the
+hand-written one), `?decoder=wasm`, `?device=wasm` (CPU only).
 
 ## Model files
 
@@ -21,13 +22,15 @@ uv sync
 uv run hf download CohereLabs/cohere-transcribe-2.0-nano --local-dir models/nano
 PYTHONPATH=scripts uv run python scripts/export_onnx.py          # onnx/fp32 (~1.75 GB)
 PYTHONPATH=scripts uv run python scripts/build_decoder.py onnx/fp32/decoder_fused.onnx  # fused-op decoder
-uv run python scripts/quantize.py onnx/q4 4 4 64 asym            # 4-bit, asymmetric, block 64
+uv run python scripts/quantize.py onnx/q4 4 4 32/64 asym         # 4-bit asym: encoder block 32, rest block 64
 uv run python scripts/fix_gather.py onnx/q4/decoder.onnx         # portable embedding lookup
+uv run python scripts/export_webgpu.py onnx/q4                   # decoder.bin for the hand-written decoder
 uv run python scripts/manifest.py onnx/q4                        # sizes + sha256; browser re-downloads on change
 PYTHONPATH=scripts uv run python scripts/export_assets.py        # mel filters, vocab, test fixtures
 PYTHONPATH=scripts uv run python scripts/export_align_assets.py  # CTC tokenizer, alignment fixtures
 uv run python scripts/check_onnx.py onnx/q4                      # accuracy on the 28 bundled clips
 uv run python scripts/check_fused.py onnx/q4-traced onnx/q4/decoder.onnx 28  # fused == traced decoder
+uv run python scripts/ref_decoder.py onnx/q4                     # numpy twin of the WebGPU decoder == ORT
 node tests/features.test.mjs                                     # JS log-mel vs transformers
 node tests/align.test.mjs                                        # JS word timestamps vs transformers
 node tests/live.test.mjs                                         # live-mode VAD/commit logic
@@ -52,9 +55,15 @@ download them again.
   GPU between steps. It is not traced from PyTorch but built op by op (`scripts/build_decoder.py`) from ONNX
   Runtime's fused ops: SkipSimplifiedLayerNormalization (residual + RMSNorm), GroupQueryAttention (RoPE,
   causal mask and KV cache in one kernel), MultiHeadAttention over the encoder's K/V, MatMulNBits. That is 118
-  nodes instead of 1042, with token-for-token identical output on the 28 clips. On an M4 with WebGPU a token
-  costs ~12-17 ms instead of ~22-28 ms. Profiling shows the GPU is busy for only ~3 ms of that; the rest is
-  ONNX Runtime's per-node CPU work, so a hand-written WebGPU decoder could go several times faster still.
+  nodes instead of 1042, with token-for-token identical output on the 28 clips. Used for the WASM fallback and
+  `?decoder=webgpu`.
+- `app/gpu_decoder.js`: on WebGPU the decoder doesn't use ONNX Runtime at all. Profiling the ORT step showed the
+  GPU busy for ~3 ms of each ~6-17 ms token; the rest was per-node CPU work. The hand-written decoder is seven
+  WGSL kernels (4-bit GEMV, RMSNorm, per-head norm + RoPE + KV-cache write, attention, SiLU, embedding,
+  argmax) recorded as one compute pass of 60 dispatches per token, reading the encoder's cross K/V straight
+  from ORT's GPU buffers. Argmax runs on the GPU and the next token is queued before the previous one is read
+  back. Weights are ORT's own 4-bit tensors (`decoder.bin`), and greedy output is token-identical to ORT.
+  `scripts/ref_decoder.py` is its numpy twin.
 - Feature extraction (pre-emphasis, STFT, slaney mel, per-bin normalisation), the tokenizer decode, prompt
   construction and >35 s chunking at quiet points are in plain JS (`app/features.js`, `app/tokenizer.js`, `app/asr.js`).
 
@@ -62,12 +71,28 @@ download them again.
 
 Word/char error on the model card's 28 FLEURS test clips (14 languages), verbatim mode, greedy:
 
-| variant | download | differs from fp32 output | vs human reference (rough normalisation) |
+| variant | download (WebGPU) | differs from fp32 output | vs human reference (rough normalisation) |
 |---|---|---|---|
 | fp32 | 1750 MB | 0% | 17.76% |
-| q4-b32 (asym, block 32) | 284 MB | 1.68% | 17.84% |
-| **q4 (asym, block 64)** | **253 MB** (+12 MB align) | 2.03% | 18.09% |
-| 4-bit symmetric, block 32 | 277 MB | 3.44% | 18.73% |
+| **q4 (asym, encoder block 32, decoder/align block 64)** | **309 MB** | 1.50% | 17.60% |
+| q4-b32 (asym, block 32) | 321 MB | 1.68% | 17.84% |
+| q4-b64 (asym, block 64) | 283 MB | 2.03% | 18.09% |
+| 4-bit symmetric, block 32 | ~300 MB | 3.44% | 18.73% |
+
+The block-32 encoder is ~4x faster than block 64 on WebGPU (ONNX Runtime's MatMulNBits has a faster path for
+it), which is why the default mixes block sizes.
+
+## Speed
+
+25 s English clip on an M4 (Chrome, WebGPU), time after the GPU has finished each stage:
+
+| | encoder | decoder | total incl. features + timestamps |
+|---|---|---|---|
+| first version (block 64 encoder, traced decoder in ORT) | ~1.5 s | ~18 ms/token | ~2.9 s |
+| ORT fused decoder (`?decoder=webgpu`) | ~0.4 s | ~6 ms/token | ~1.1 s |
+| **default: block 32 encoder, hand-written decoder** | **~0.4 s** | **~2 ms/token** | **~0.7-1.0 s (25-39x real time)** |
+
+Live mode updates take ~0.2 s median.
 
 ## Live mode
 

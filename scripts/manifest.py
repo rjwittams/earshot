@@ -12,7 +12,7 @@ import sys
 for d in sys.argv[1:]:
     files = {}
     for name in sorted(os.listdir(d)):
-        if not name.endswith(".onnx"):
+        if not name.endswith((".onnx", ".bin", ".json")) or name == "manifest.json":
             continue
         h = hashlib.sha256()
         with open(os.path.join(d, name), "rb") as f:

@@ -1,7 +1,9 @@
 """Weight-only quantization of the fp32 export.
 
-usage: quantize.py <out_dir> <enc_bits> <dec_bits> [block_size] [algo]
+usage: quantize.py <out_dir> <enc_bits> <dec_bits> [block_size | enc_block/dec_block] [algo]
 bits: 4 or 8 for MatMulNBits, 0 to leave fp32.
+block: e.g. 64, or 32/64 for a block-32 encoder (ORT WebGPU runs it ~4x faster) with block-64 decoder and
+alignment heads (smaller; the hand-written WebGPU decoder doesn't care).
 algo: sym (default), asym, hqq, kquant
 """
 
@@ -47,14 +49,15 @@ def quantize(name, bits, out, block, algo, src=None):
 
 def main():
     out, eb, db = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
-    block = int(sys.argv[4]) if len(sys.argv) > 4 else 32
+    blocks = (sys.argv[4] if len(sys.argv) > 4 else "32").split("/")
+    eblock, dblock = int(blocks[0]), int(blocks[-1])
     algo = sys.argv[5] if len(sys.argv) > 5 else "sym"
     os.makedirs(out, exist_ok=True)
-    quantize("encoder.onnx", eb, out, block, algo)
+    quantize("encoder.onnx", eb, out, eblock, algo)
     # the hand-built fused decoder (build_decoder.py) if present, else the traced one
     fused = os.path.exists(f"{SRC}/decoder_fused.onnx")
-    quantize("decoder.onnx", db, out, block, algo, "decoder_fused.onnx" if fused else None)
-    quantize("align.onnx", eb, out, block, algo)
+    quantize("decoder.onnx", db, out, dblock, algo, "decoder_fused.onnx" if fused else None)
+    quantize("align.onnx", eb, out, dblock, algo)
 
 
 if __name__ == "__main__":
