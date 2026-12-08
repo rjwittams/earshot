@@ -26,7 +26,7 @@ window.fakeMic = (url) => {
     src.buffer = buf;
     const dest = ctx.createMediaStreamDestination();
     src.connect(dest);
-    src.start();
+    src.start(ctx.currentTime + 1); // give the capture worklet time to load
     window.fakeMicDone = new Promise((r) => (src.onended = r));
     return dest.stream;
   };

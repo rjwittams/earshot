@@ -35,7 +35,7 @@ def main():
         n = int(fe["attention_mask"].sum())
         feats = fe["input_features"][:, :n].astype(np.float32)
         t0 = time.time()
-        ck, cv, _ = enc.run(None, {"features": feats})
+        ck, cv = enc.run(["cross_k", "cross_v"], {"features": feats})
         t1 = time.time()
         pk = np.zeros((ck.shape[0], 4, 0, ck.shape[3]), np.float32)
         pv = pk.copy()

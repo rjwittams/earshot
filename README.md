@@ -22,15 +22,30 @@ uv run hf download CohereLabs/cohere-transcribe-2.0-nano --local-dir models/nano
 PYTHONPATH=scripts uv run python scripts/export_onnx.py          # onnx/fp32 (~1.75 GB)
 uv run python scripts/quantize.py onnx/q4 4 4 64 asym            # 4-bit, asymmetric, block 64
 uv run python scripts/fix_gather.py onnx/q4/decoder.onnx         # portable embedding lookup
-uv run python scripts/export_assets.py                           # mel filters, vocab, test fixtures
+uv run python scripts/manifest.py onnx/q4                        # sizes + sha256; browser re-downloads on change
+PYTHONPATH=scripts uv run python scripts/export_assets.py        # mel filters, vocab, test fixtures
+PYTHONPATH=scripts uv run python scripts/export_align_assets.py  # CTC tokenizer, alignment fixtures
 uv run python scripts/check_onnx.py onnx/q4                      # accuracy on the 28 bundled clips
 node tests/features.test.mjs                                     # JS log-mel vs transformers
+node tests/align.test.mjs                                        # JS word timestamps vs transformers
+node tests/live.test.mjs                                         # live-mode VAD/commit logic
 ```
+
+For LAN testing (iPad etc.) `python3 scripts/serve.py 8443 app --lan` serves HTTPS with a self-signed
+certificate; WebGPU, the microphone and storage need a secure context.
+
+Models are stored in OPFS (Cache API fallback) keyed by the manifest hash, so a page reload does not
+download them again.
 
 ## How it is split
 
 - `encoder.onnx`: log-mel features `[1, T, 128]` → FastConformer → cross-attention K/V for all 4 decoder layers.
   Pointwise convs are exported as MatMuls so they quantize to 4-bit too.
+- `encoder.onnx` also returns the outputs of encoder blocks 8 and 18 for the alignment heads.
+- `align.onnx` (12 MB): the CTC word-timestamp head and the word-boundary head. It returns only the CTC
+  log-probs of the transcript's labels plus blank, so no 15k-wide matrix leaves the GPU. Forced alignment
+  (Viterbi) and the boundary-placement DP are in JS (`app/align.js`), matching transformers exactly on the
+  fixtures. Words are clickable, highlighted during playback, and used for SRT cues.
 - `decoder.onnx`: one greedy step with an explicit self-attention KV cache; returns last-position logits.
   On WebGPU the KV cache and cross K/V stay on the GPU between steps.
 - Feature extraction (pre-emphasis, STFT, slaney mel, per-bin normalisation), the tokenizer decode, prompt
@@ -44,7 +59,11 @@ Word/char error on the model card's 28 FLEURS test clips (14 languages), verbati
 |---|---|---|---|
 | fp32 | 1750 MB | 0% | 17.76% |
 | q4-b32 (asym, block 32) | 284 MB | 1.68% | 17.84% |
-| **q4 (asym, block 64)** | **253 MB** | 2.03% | 18.09% |
+| **q4 (asym, block 64)** | **253 MB** (+12 MB align) | 2.03% | 18.09% |
 | 4-bit symmetric, block 32 | 277 MB | 3.44% | 18.73% |
 
-Not yet ported: word timestamps (the CTC alignment heads), live streaming transcription.
+## Live mode
+
+Record with "Live" ticked transcribes while you speak, following simonw/cohere-transcribe-ui: an energy VAD
+splits speech into utterances, the open utterance is re-transcribed every 0.3 s of new audio, and it is
+committed (with word timestamps) after 1 s of silence or force-split at a quiet point after 20 s.

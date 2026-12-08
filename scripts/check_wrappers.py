@@ -20,7 +20,7 @@ def features_for(processor, path):
 
 
 def greedy(enc, dec, feats, prompt, max_new=256):
-    ck, cv, _ = enc(feats)
+    ck, cv, *_ = enc(feats)
     L, kvh, d = ck.shape[0], dec.kvh, dec.d
     pk = torch.zeros(L, kvh, 0, d)
     pv = torch.zeros(L, kvh, 0, d)

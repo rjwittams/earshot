@@ -231,13 +231,17 @@ export class LiveSession {
 
   async commit(u) {
     const t0 = performance.now();
-    const r = await this.asr.transcribeChunk(u.audio, { language: this.language, mode: this.mode });
+    const r = await this.asr.transcribeChunk(u.audio, { language: this.language, mode: this.mode, timestamps: true });
     this.latencyMs = performance.now() - t0;
     let text = r.text;
     if (text) {
-      if (u.continuing) text = decapitalize(text);
       const start = u.start / SAMPLE_RATE;
-      this.finals.push({ start, end: start + u.audio.length / SAMPLE_RATE, text });
+      const words = (r.words || []).map((w) => ({ ...w, start: w.start + start, end: w.end + start }));
+      if (u.continuing) {
+        text = decapitalize(text);
+        if (words[0]) words[0].text = decapitalize(words[0].text);
+      }
+      this.finals.push({ start, end: start + u.audio.length / SAMPLE_RATE, text, words });
       this.continuing = u.forced && !endsSentence(text);
     }
     this.emit();

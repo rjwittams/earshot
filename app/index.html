@@ -47,6 +47,9 @@
   .meter { width: 60px; height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; }
   .meter > div { height: 100%; width: 0; background: var(--accent); }
   .tentative { color: var(--muted); }
+  .w { border-radius: 3px; cursor: pointer; }
+  .w:hover { background: var(--hl); }
+  .w.now { background: var(--accent); color: var(--accent-ink); }
 </style>
 </head>
 <body>
@@ -101,6 +104,8 @@ for (const l of LANGUAGES) $("lang").append(new Option(names.of(l), l));
 
 const params = new URLSearchParams(location.search);
 let live = null;
+// for debugging from the console
+window.app = { get asr() { return asr; }, get segments() { return segments; } };
 let asr = null, audio = null, audioName = "audio", segments = [], busy = false;
 
 const fmtMB = (b) => (b / 2 ** 20).toFixed(0);
@@ -207,6 +212,37 @@ const ts = (s, sep = ".") => {
   return `${h ? String(h).padStart(2, "0") + ":" : ""}${String(m).padStart(2, "0")}:${String(Math.floor(sec)).padStart(2, "0")}${sep}${String(ms).padStart(3, "0")}`;
 };
 
+/** A segment's text, with each timed word as a clickable span (untimed text, e.g. punctuation, stays plain). */
+function segmentContent(s) {
+  const frag = document.createDocumentFragment();
+  if (!s.words?.length) { frag.append(s.text || "…"); return frag; }
+  const text = s.text.normalize("NFKC");
+  let at = 0;
+  for (const w of s.words) {
+    const i = text.indexOf(w.text, at);
+    if (i < 0) continue;
+    if (i > at) frag.append(text.slice(at, i));
+    const el = document.createElement("span");
+    el.className = "w";
+    el.textContent = w.text;
+    el.dataset.start = w.start;
+    el.dataset.end = w.end;
+    el.title = `${w.start.toFixed(2)}–${w.end.toFixed(2)} s`;
+    el.onclick = (e) => { e.stopPropagation(); seek(w.start); };
+    frag.append(el);
+    at = i + w.text.length;
+  }
+  if (at < text.length) frag.append(text.slice(at));
+  return frag;
+}
+
+function seek(t) {
+  const p = $("player");
+  if (p.hidden) return;
+  p.currentTime = t;
+  p.play();
+}
+
 function render(done, partial) {
   const out = $("out");
   out.textContent = "";
@@ -220,12 +256,24 @@ function render(done, partial) {
       t.textContent = ts(s.start).replace(/\.\d+$/, "");
       el.append(t);
     }
-    el.append(s.text || "…");
+    el.append(segmentContent(s));
     if (s === partial) el.classList.add("pending");
-    el.onclick = () => { $("player").currentTime = s.start; $("player").play(); };
+    el.onclick = () => seek(s.start);
     out.append(el);
   }
+  wordEls = [...out.querySelectorAll(".w")];
 }
+
+// highlight the word being played
+let wordEls = [], lastWord = null;
+function highlight() {
+  const t = $("player").currentTime;
+  const w = wordEls.find((el) => t >= +el.dataset.start && t < +el.dataset.end) || null;
+  if (w !== lastWord) { lastWord?.classList.remove("now"); w?.classList.add("now"); lastWord = w; }
+  if (!$("player").paused) requestAnimationFrame(highlight);
+}
+$("player").addEventListener("play", () => requestAnimationFrame(highlight));
+$("player").addEventListener("seeked", highlight);
 
 async function toggleLive() {
   if (live) {
@@ -289,7 +337,7 @@ function renderLive(finals, tentative) {
   out.textContent = "";
   for (const s of finals) {
     const el = document.createElement("span");
-    el.textContent = s.text + " ";
+    el.append(segmentContent(s), " ");
     out.append(el);
   }
   if (tentative) {
@@ -328,7 +376,7 @@ async function run() {
     $("stats").textContent =
       `${secs.toFixed(2)} s total (${(dur / secs).toFixed(1)}× real time) · features ${sum("features").toFixed(0)} ms · ` +
       `encoder ${sum("encoder").toFixed(0)} ms · decoder ${sum("decoder").toFixed(0)} ms for ${toks} tokens ` +
-      `(${(sum("decoder") / Math.max(1, toks)).toFixed(1)} ms/token) · ${asr.device}`;
+      `(${(sum("decoder") / Math.max(1, toks)).toFixed(1)} ms/token) · timestamps ${sum("align").toFixed(0)} ms · ${asr.device}`;
   } catch (e) {
     console.error(e);
     $("status").innerHTML = `<span class="err">Transcription failed: ${e.message}</span>`;
@@ -348,11 +396,40 @@ $("copy").onclick = async () => {
   $("copy").textContent = "Copied";
   setTimeout(() => ($("copy").textContent = "Copy text"), 1200);
 };
+/** Subtitle cues: words grouped up to ~6 s / 84 characters, breaking after sentence ends and long pauses. */
+function cues() {
+  const out = [];
+  for (const s of segments) {
+    if (!s.words?.length) { out.push({ start: s.start, end: s.end, text: s.text }); continue; }
+    const noSpace = /[\u3040-\u30ff\u3400-\u9fff]/.test(s.text) && !/ /.test(s.text.trim());
+    const join = (ws) => ws.map((w) => w.text).join(noSpace ? "" : " ");
+    let cur = [];
+    const flush = () => { if (cur.length) out.push({ start: cur[0].start, end: cur.at(-1).end, text: join(cur) }); cur = []; };
+    // re-attach punctuation that wasn't timed (e.g. a trailing "." on its own) by taking text from the segment
+    const text = s.text.normalize("NFKC");
+    let at = 0;
+    const words = s.words.map((w, i) => {
+      const k = text.indexOf(w.text, at);
+      const next = i + 1 < s.words.length ? text.indexOf(s.words[i + 1].text, k + w.text.length) : text.length;
+      at = k + w.text.length;
+      return { ...w, text: k < 0 ? w.text : text.slice(k, next < 0 ? at : next).trim() };
+    });
+    for (const w of words) {
+      const prev = cur.at(-1);
+      if (prev && (w.end - cur[0].start > 6 || join([...cur, w]).length > 84 || w.start - prev.end > 1)) flush();
+      cur.push(w);
+      if (/[.!?。！？]["'”’)]*$/.test(w.text) && w.end - cur[0].start > 1.5) flush();
+    }
+    flush();
+  }
+  return out;
+}
+const srtTime = (t) => ts(t, ",").padStart(12, "00:");
 $("srt").onclick = () => save(`${audioName}.srt`,
-  segments.map((s, i) => `${i + 1}\n${ts(s.start, ",").padStart(12, "00:")} --> ${ts(s.end, ",").padStart(12, "00:")}\n${s.text}\n`).join("\n"),
+  cues().map((c, i) => `${i + 1}\n${srtTime(c.start)} --> ${srtTime(c.end)}\n${c.text}\n`).join("\n"),
   "application/x-subrip");
 $("json").onclick = () => save(`${audioName}.json`,
-  JSON.stringify({ text: plain(), segments: segments.map(({ start, end, text }) => ({ start, end, text })) }, null, 2),
+  JSON.stringify({ text: plain(), segments: segments.map(({ start, end, text, words }) => ({ start, end, text, words })) }, null, 2),
   "application/json");
 </script>
 </body>

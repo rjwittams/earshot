@@ -52,6 +52,7 @@ def main():
     os.makedirs(out, exist_ok=True)
     quantize("encoder.onnx", eb, out, block, algo)
     quantize("decoder.onnx", db, out, block, algo)
+    quantize("align.onnx", eb, out, block, algo)
 
 
 if __name__ == "__main__":

@@ -1,10 +1,10 @@
-"""Export fp32 encoder.onnx and decoder.onnx into onnx/fp32/."""
+"""Export fp32 encoder.onnx, decoder.onnx and align.onnx into onnx/fp32/."""
 
 import os
 
 import torch
 
-from wrappers import DecoderWrapper, EncoderWrapper, load_model
+from wrappers import AlignWrapper, DecoderWrapper, EncoderWrapper, load_model
 
 OUT = "onnx/fp32"
 
@@ -23,17 +23,35 @@ def main():
             (feats,),
             f"{OUT}/encoder.onnx",
             input_names=["features"],
-            output_names=["cross_k", "cross_v", "encoder_hidden"],
+            output_names=["cross_k", "cross_v", "h_ts", "h_wb"],
             dynamic_axes={
                 "features": {1: "frames"},
                 "cross_k": {2: "enc_len"},
                 "cross_v": {2: "enc_len"},
-                "encoder_hidden": {1: "enc_len"},
+                "h_ts": {1: "enc_len"},
+                "h_wb": {1: "enc_len"},
             },
             opset_version=20,
             dynamo=False,
         )
-        ck, cv, _ = enc(feats)
+        ck, cv, hts, hwb = enc(feats)
+        torch.onnx.export(
+            AlignWrapper(model).eval(),
+            (hts, hwb, feats, torch.tensor([5, 100, 2000])),
+            f"{OUT}/align.onnx",
+            input_names=["h_ts", "h_wb", "features", "labels"],
+            output_names=["ctc", "boundary"],
+            dynamic_axes={
+                "h_ts": {1: "enc_len"},
+                "h_wb": {1: "enc_len"},
+                "features": {1: "frames"},
+                "labels": {0: "n_labels"},
+                "ctc": {0: "enc_len", 1: "n_labels_1"},
+                "boundary": {0: "frames"},
+            },
+            opset_version=20,
+            dynamo=False,
+        )
         ids = torch.tensor([[13764, 7, 4, 5, 221, 28]])
         pk = torch.zeros(L, KVH, 3, D)
         pv = torch.zeros(L, KVH, 3, D)

@@ -2,6 +2,7 @@
 import * as ort from "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.webgpu.min.mjs";
 import { logMel, SAMPLE_RATE } from "./features.js";
 import { Tokenizer } from "./tokenizer.js";
+import { CtcTokenizer, alignmentTargets, ctcFrames, timeWords } from "./align.js";
 
 ort.env.wasm.wasmPaths = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/";
 
@@ -16,7 +17,19 @@ const CACHE_NAME = "cohere-transcribe-web-v1";
 // Model storage: the Origin Private File System first (Safari keeps large files there reliably),
 // then the Cache API. A "<name>.ok" marker holding the byte length is written after the data, so
 // an interrupted write is never mistaken for a complete file.
-const storeName = (url) => CACHE_NAME + "_" + new URL(url, location.href).pathname.replace(/[^\w.-]+/g, "_");
+// Stored copies are keyed by the file's hash from the model's manifest.json, so a republished model is fetched again.
+const storeName = (url, hash) => `${CACHE_NAME}_${hash.slice(0, 16)}_` + new URL(url, location.href).pathname.replace(/[^\w.-]+/g, "_");
+
+/** Delete stored model files that the current manifests no longer reference. */
+async function pruneStore(keep) {
+  const dir = await opfsDir();
+  if (!dir) return;
+  try {
+    for await (const name of dir.keys()) {
+      if (name.startsWith(CACHE_NAME) && !keep.has(name.replace(/\.ok$/, ""))) await dir.removeEntry(name).catch(() => {});
+    }
+  } catch { /* keys() unsupported: leave it */ }
+}
 
 async function opfsDir() {
   try { return await navigator.storage.getDirectory(); } catch { return null; }
@@ -45,8 +58,9 @@ async function opfsWrite(dir, name, buf) {
 }
 
 /** Returns { buf, source: "opfs" | "cache" | "network" }. */
-async function fetchCached(url, onProgress) {
-  const name = storeName(url);
+async function fetchCached(url, hash, onProgress) {
+  const name = storeName(url, hash);
+  const cacheKey = `${url}?v=${hash.slice(0, 16)}`;
   const dir = await opfsDir();
   if (dir) {
     const buf = await opfsRead(dir, name);
@@ -55,11 +69,11 @@ async function fetchCached(url, onProgress) {
   let cache = null;
   try {
     cache = await caches.open(CACHE_NAME);
-    const hit = await cache.match(url);
+    const hit = await cache.match(cacheKey);
     if (hit) {
       const buf = new Uint8Array(await hit.arrayBuffer());
       onProgress?.(buf.length, buf.length);
-      if (dir && (await opfsWrite(dir, name, buf))) await cache.delete(url); // migrate
+      if (dir && (await opfsWrite(dir, name, buf))) await cache.delete(cacheKey); // migrate
       return { buf, source: "cache" };
     }
   } catch {
@@ -82,7 +96,7 @@ async function fetchCached(url, onProgress) {
   let o = 0;
   for (const p of parts) { buf.set(p, o); o += p.length; }
   if (!(dir && (await opfsWrite(dir, name, buf)))) {
-    try { await cache?.put(url, new Response(buf)); } catch { /* quota: fine, just not cached */ }
+    try { await cache?.put(cacheKey, new Response(buf)); } catch { /* quota: fine, just not cached */ }
   }
   return { buf, source: "network" };
 }
@@ -117,24 +131,33 @@ export class Transcriber {
     const t = new Transcriber();
     const webgpu = device !== "wasm" && "gpu" in navigator && (await navigator.gpu.requestAdapter().catch(() => null));
     t.device = webgpu ? "webgpu" : "wasm";
-    const [mel, tok] = await Promise.all([
+    const [mel, tok, ctcTok] = await Promise.all([
       fetch(`${base}assets/mel_filters.bin`).then((r) => r.arrayBuffer()),
       Tokenizer.load(`${base}assets/tokenizer.json`),
+      CtcTokenizer.load(`${base}assets/ctc_tokenizer.json`),
     ]);
     t.mel = new Float32Array(mel);
     t.tokenizer = tok;
+    t.ctcTokenizer = ctcTok;
 
     // ask the browser not to evict the stored model under storage pressure (Safari may say no)
     t.persisted = await navigator.storage?.persist?.().catch(() => false);
-    const progress = { enc: [0, 0], dec: [0, 0] };
-    const report = () => onProgress?.(progress.enc[0] + progress.dec[0], progress.enc[1] + progress.dec[1]);
+    const files = ["encoder", "decoder", "align"];
+    const progress = Object.fromEntries(files.map((f) => [f, [0, 0]]));
+    const report = () => {
+      const sum = (i) => files.reduce((a, f) => a + progress[f][i], 0);
+      onProgress?.(sum(0), sum(1));
+    };
     let t0 = performance.now();
-    const [enc, dec] = await Promise.all([
-      fetchCached(`${base}models/${model}/encoder.onnx`, (g, n) => { progress.enc = [g, n]; report(); }),
-      fetchCached(`${base}models/${model}/decoder.onnx`, (g, n) => { progress.dec = [g, n]; report(); }),
-    ]);
+    const manifest = await (await fetch(`${base}models/${model}/manifest.json`, { cache: "no-store" })).json();
+    const urls = files.map((f) => `${base}models/${model}/${f}.onnx`);
+    const [enc, dec, aln] = await Promise.all(files.map((f, i) =>
+      fetchCached(urls[i], manifest.files[`${f}.onnx`].sha256, (g, n) => { progress[f] = [g, n]; report(); })));
+    pruneStore(new Set(files.map((f, i) => storeName(urls[i], manifest.files[`${f}.onnx`].sha256))));
+    try { (await caches.open(CACHE_NAME)).keys().then((ks) => ks.forEach((k) => !/\?v=/.test(k.url) && caches.open(CACHE_NAME).then((c) => c.delete(k)))); } catch { /* no Cache API */ }
     const encBuf = enc.buf, decBuf = dec.buf;
-    t.source = enc.source === dec.source ? enc.source : `${enc.source}+${dec.source}`;
+    const sources = [...new Set([enc, dec, aln].map((x) => x.source))];
+    t.source = sources.join("+");
     t.loadMs = performance.now() - t0;
     t0 = performance.now();
     t.decoderDevice = decoderDevice || t.device;
@@ -144,9 +167,10 @@ export class Transcriber {
       ...(dev === "webgpu" && outs.length ? { preferredOutputLocation: Object.fromEntries(outs.map((o) => [o, "gpu-buffer"])) } : {}),
     });
     // keep cross K/V on the GPU only if the decoder runs there too
-    const encOuts = t.decoderDevice === "webgpu" ? ["cross_k", "cross_v"] : [];
+    const encOuts = [...(t.decoderDevice === "webgpu" ? ["cross_k", "cross_v"] : []), "h_ts", "h_wb"];
     t.encoder = await ort.InferenceSession.create(encBuf, opts(t.device, encOuts));
     t.decoder = await ort.InferenceSession.create(decBuf, opts(t.decoderDevice, ["present_k", "present_v"]));
+    t.align = await ort.InferenceSession.create(aln.buf, opts(t.device, []));
     t.initMs = performance.now() - t0;
     return t;
   }
@@ -163,8 +187,11 @@ export class Transcriber {
     ];
   }
 
-  /** Transcribe one ≤35 s chunk. onToken(textSoFar) is called as tokens arrive. */
-  async transcribeChunk(audio, { language = null, mode = "verbatim", onToken } = {}) {
+  /**
+   * Transcribe one ≤35 s chunk. onToken(textSoFar) is called as tokens arrive. With timestamps, the result
+   * also has words: [{ text, start, end }] in seconds from the chunk's start.
+   */
+  async transcribeChunk(audio, { language = null, mode = "verbatim", onToken, timestamps = false } = {}) {
     const timing = {};
     let t0 = performance.now();
     const { data, frames } = logMel(audio, this.mel);
@@ -172,7 +199,7 @@ export class Transcriber {
 
     t0 = performance.now();
     const feats = new ort.Tensor("float32", data, [1, frames, 128]);
-    const enc = await this.encoder.run({ features: feats }, ["cross_k", "cross_v"]);
+    const enc = await this.encoder.run({ features: feats }, ["cross_k", "cross_v", ...(timestamps ? ["h_ts", "h_wb"] : [])]);
     const crossK = enc.cross_k, crossV = enc.cross_v;
     timing.encoder = performance.now() - t0;
 
@@ -204,19 +231,43 @@ export class Transcriber {
     }
     timing.decoder = performance.now() - t0;
     timing.tokens = out.length;
-    return { text: this.tokenizer.decode(out).trim(), tokens: out, timing };
+    const text = this.tokenizer.decode(out).trim();
+    const result = { text, tokens: out, timing };
+    if (timestamps) {
+      t0 = performance.now();
+      try {
+        const targets = alignmentTargets(text, out, language, this.tokenizer, this.ctcTokenizer);
+        if (targets.labels.length) {
+          const r = await this.align.run({
+            h_ts: enc.h_ts, h_wb: enc.h_wb, features: feats,
+            labels: new ort.Tensor("int64", BigInt64Array.from(targets.labels, BigInt), [targets.labels.length]),
+          });
+          const S = ctcFrames(frames);
+          const ctc = r.ctc.data instanceof Float32Array ? r.ctc.data : await r.ctc.getData();
+          const boundary = r.boundary.data instanceof Float32Array ? r.boundary.data : await r.boundary.getData();
+          const timed = timeWords(targets, ctc, S, boundary, frames);
+          result.words = timed.words;
+          result.alignmentError = timed.error;
+        } else result.words = [];
+      } finally {
+        enc.h_ts.dispose?.(); enc.h_wb.dispose?.();
+      }
+      timing.align = performance.now() - t0;
+    }
+    return result;
   }
 
   /** Transcribe audio of any length. Returns segments with start/end seconds. */
-  async transcribe(audio, { language = null, mode = "verbatim", onSegment, onToken } = {}) {
+  async transcribe(audio, { language = null, mode = "verbatim", onSegment, onToken, timestamps = true } = {}) {
     const segments = [];
     for (const chunk of splitAudio(audio)) {
       const start = chunk.start / SAMPLE_RATE;
       const end = start + chunk.audio.length / SAMPLE_RATE;
       const r = await this.transcribeChunk(chunk.audio, {
-        language, mode, onToken: (text) => onToken?.(segments, { start, end, text }),
+        language, mode, timestamps, onToken: (text) => onToken?.(segments, { start, end, text }),
       });
       const seg = { start, end, text: r.text, timing: r.timing };
+      if (r.words) seg.words = r.words.map((w) => ({ ...w, start: w.start + start, end: w.end + start }));
       segments.push(seg);
       onSegment?.(seg, segments);
     }

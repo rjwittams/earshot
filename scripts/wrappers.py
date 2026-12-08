@@ -51,7 +51,10 @@ def conformer_block(layer, x, pe):
 
 
 class EncoderWrapper(nn.Module):
-    """features [1, T, 128] -> cross_k, cross_v [L, H, S, D], hidden [1, S, 768]."""
+    """features [1, T, 128] -> cross_k, cross_v [L, H, S, D], h_ts, h_wb [1, S, 768].
+
+    h_ts / h_wb are the outputs of the encoder blocks the alignment heads read (before the final norm).
+    """
 
     def __init__(self, model):
         super().__init__()
@@ -63,14 +66,18 @@ class EncoderWrapper(nn.Module):
         self.h = dc.num_attention_heads
         self.d = dc.head_dim
         self.eps = dc.rms_norm_eps
+        ac = model.config.alignment_head_config
+        self.ts_layer, self.wb_layer = ac.word_timestamp_layer, ac.word_boundary_layer
 
     def forward(self, features):
         enc = self.enc
         x = enc.subsampler(features)
         pos = torch.arange(x.shape[1], device=x.device)[None]
         pe = enc.rotary_emb(x, pos)
-        for layer in enc.layers:
+        taps = {}
+        for i, layer in enumerate(enc.layers):
             x = conformer_block(layer, x, pe)
+            taps[i] = x
         hidden = enc.out_norm(x)
         e = self.proj(hidden)
         ks, vs = [], []
@@ -81,7 +88,44 @@ class EncoderWrapper(nn.Module):
             v = a.v_proj(e).view(1, -1, self.h, self.d).transpose(1, 2)
             ks.append(k[0])
             vs.append(v[0])
-        return torch.stack(ks), torch.stack(vs), hidden
+        return torch.stack(ks), torch.stack(vs), taps[self.ts_layer], taps[self.wb_layer]
+
+
+class AlignWrapper(nn.Module):
+    """Alignment heads, gathering only the CTC log-probs of the transcript's labels.
+
+    h_ts, h_wb [1, S, 768], features [1, T, 128], labels int64 [L]
+    -> ctc [S, L + 1] (log-probs of each label, then of the blank), boundary [T, 2] (log-sigmoid start/end)
+    """
+
+    def __init__(self, model):
+        super().__init__()
+        head = model.alignment_head
+        cfg = head.config
+        self.ctc = head.word_timestamp_head[str(cfg.word_timestamp_layer)]
+        self.proj = head.projector
+        self.wb = head.word_boundary_head
+        self.blank = cfg.vocab_size - 1
+
+    def forward(self, h_ts, h_wb, features, labels):
+        w = self.ctc.weight[:, :, 0]  # [V, 768]
+        logits = nn.functional.linear(h_ts, w, self.ctc.bias)[0]  # [S, V] (3-D input exports as MatMul, which quantizes)
+        # explicit max-subtracted logsumexp: ORT WebGPU's ReduceLogSumExp overflows on these logits (spread ~800)
+        z = logits - logits.max(dim=-1, keepdim=True).values
+        logp = z - torch.log(torch.exp(z).sum(dim=-1, keepdim=True))
+        idx = torch.cat([labels, torch.tensor([self.blank], dtype=labels.dtype)])
+        ctc = logp.index_select(1, idx)
+        x = self.proj(h_wb, features)  # [1, C, T]
+        for block in self.wb.blocks:
+            r = x
+            h = block.norm(x)
+            h = block.activation(block.conv(h))
+            pw = block.pointwise_conv
+            h = nn.functional.linear(h.transpose(1, 2), pw.weight[:, :, 0], pw.bias).transpose(1, 2)
+            x = r + h
+        cl = self.wb.classifier
+        b = nn.functional.linear(x.transpose(1, 2), cl.weight[:, :, 0], cl.bias)[0]  # [T, 2]
+        return ctc, nn.functional.logsigmoid(b)
 
 
 class DecoderWrapper(nn.Module):
@@ -102,6 +146,8 @@ class DecoderWrapper(nn.Module):
         self.kvh = dc.num_key_value_heads
         self.d = dc.head_dim
         self.eps = dc.rms_norm_eps
+        ac = model.config.alignment_head_config
+        self.ts_layer, self.wb_layer = ac.word_timestamp_layer, ac.word_boundary_layer
         self.scale = self.d ** -0.5
 
     def forward(self, input_ids, past_k, past_v, cross_k, cross_v):
