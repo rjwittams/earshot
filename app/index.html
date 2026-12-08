@@ -120,9 +120,10 @@
   .main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 28px; margin: 22px 0 40px; align-items: start; }
   /* on a big enough window the page is one screen: the transcript takes the height that's left, and only it scrolls */
   @media (min-width: 861px) and (min-height: 600px) {
-    body { height: 100dvh; overflow: hidden; }
+    body { height: 100dvh; overflow: hidden auto; }
     .wrap { height: 100%; display: flex; flex-direction: column; }
-    .main { flex: 1; min-height: 0; margin: 16px 0 12px; align-items: stretch; }
+    /* the transcript keeps a usable height; if the window is too short even for that, the page scrolls */
+    .main { flex: 1 0 auto; height: 0; min-height: 280px; margin: 16px 0 12px; align-items: stretch; }
     .transcript { display: flex; flex-direction: column; min-height: 0; }
     .tbody { flex: 1; max-height: none; min-height: 0; }
     .readout { overflow: auto; min-height: 0; padding-right: 4px; }
@@ -282,6 +283,24 @@
     .wrap { padding: 0 16px; }
     .sources .spacer { flex-basis: 100%; height: 0; }
     .transcript { padding: 14px 14px 12px; }
+  }
+  /* (repeated here: the base rules above come later than the one-screen block) */
+  @media (min-width: 861px) and (min-height: 600px) { footer { padding: 8px 0 12px; } .tbody { max-height: none; } }
+  /* a short window (a laptop with the browser's bars, a split screen): the controls and the overview tighten up
+     so the transcript gets the height */
+  @media (min-width: 861px) and (max-height: 1000px) {
+    .top { padding: 12px 0 6px; align-items: center; }
+    .top h1 { font-size: 22px; }
+    .top p { margin: 2px 0 0; font-size: 13px; }
+    #modelStatus { margin: 2px 0 0; }
+    .deck { margin-top: 6px; }
+    .source-note { margin: 4px 0 0; }
+    .tape { margin-top: 6px; }
+    #tape { height: 36px; }
+    .transport { margin-top: 4px; min-height: 30px; }
+    .main { margin: 8px 0 6px; }
+    .transcript { padding: 12px 18px 10px; }
+    footer { padding: 4px 0 8px; font-size: 12px; }
   }
 </style>
 </head>
