@@ -5,7 +5,7 @@
 
 import { labelled, spread } from "./score.js";
 
-const STRIP_H = 36, RULER_H = 11, LINE_H = 21, ROW_GAP = 12, GAP_H = 22, MAX_LANES = 3;
+const STRIP_H = 36, RULER_H = 11, LINE_H = 21, ROW_GAP = 12, GAP_H = 22, MAX_LANES = 3, SPK_H = 24;
 
 export class Timeline {
   constructor(el, { onSeek, loudness } = {}) {
@@ -25,7 +25,7 @@ export class Timeline {
   clear() {
     this.el.textContent = "";
     Object.assign(this, { segments: [], pending: [], rows: [], hover: null, playhead: null });
-    this.words.clear(); this.canvases.clear();
+    this.words.clear(); this.canvases.clear(); this.spkSig = null;
     this.el.style.height = "";
   }
   live(on) {
@@ -83,15 +83,16 @@ export class Timeline {
     });
     list.sort((a, b) => a.start - b.start);
     list.forEach((w, i) => (w.until = list[i + 1]?.start ?? w.end + 0.3));
-    // speakers: the word where a new speaker starts carries their name
-    const spkOn = this.spk?.active();
-    let prevSpk = null;
+    // speakers: turns of consecutive committed words by one speaker, drawn on a lane above each row's waveform
+    const spkOn = !!this.spk?.active();
     this.spkSpans = [];
+    this.turns = [];
     for (const w of list) {
-      w.who = null;
       if (!spkOn || w.tent || w.speaker == null) continue;
-      if (w.speaker !== prevSpk) { w.who = this.spk.name(w.speaker); prevSpk = w.speaker; }
       this.spkSpans.push([w.start, w.until, this.spk.color(this.el, w.speaker)]);
+      const last = this.turns.at(-1);
+      if (last?.speaker === w.speaker) last.end = w.end;
+      else this.turns.push({ speaker: w.speaker, start: w.start, end: w.end });
     }
     this.list = list;
     const extent = Math.max(this.L.duration, list.at(-1)?.end || 0, 0.1);
@@ -111,9 +112,10 @@ export class Timeline {
       const ws = byRow[r], last = r === nRows - 1;
       if (!ws.length && !last) { if (emptyFrom == null) emptyFrom = r; continue; }
       closeGap(r);
-      const t0 = r * this.rowDur, ends = [];
+      const t0 = r * this.rowDur, ends = [], top = y;
+      if (spkOn) y += SPK_H;
       for (const w of ws) {
-        const width = this.width(w.label) + (w.who ? this.width(w.who) * 0.8 + 5 : 0);
+        const width = this.width(w.label);
         let x = Math.max(0, this.G + (w.start - t0) * this.pps);
         if (this.fit) { // one line: squeeze a word into the time before the next one starts (or the margin ends)
           const room = Math.min((w.until - w.start) * this.pps, W - x) - 5;
@@ -133,7 +135,7 @@ export class Timeline {
         ends[lane] = x + width;
         Object.assign(w, { x, y: y + STRIP_H + 3 + lane * LINE_H, row: r, lane, scale: 1, sound: 0 });
       }
-      rows.push({ r, t0, y, lanes: ends.length, words: ws });
+      rows.push({ r, t0, y, top, lanes: ends.length, words: ws });
       y += STRIP_H + 3 + Math.max(1, ends.length) * LINE_H + ROW_GAP;
     }
     this.rows = rows;
@@ -161,18 +163,7 @@ export class Timeline {
         this.el.append(el);
         requestAnimationFrame(() => el.classList.remove("enter"));
       }
-      if (el._label !== w.label || el._who !== w.who) {
-        el.textContent = "";
-        if (w.who) {
-          const who = document.createElement("span");
-          who.className = "who";
-          who.textContent = w.who;
-          who.style.setProperty("--c", `var(--spk${w.speaker % 6})`);
-          el.append(who);
-        }
-        el.append(w.label);
-        el._label = w.label; el._who = w.who;
-      }
+      if (el._label !== w.label) { el.textContent = w.label; el._label = w.label; }
       el.classList.toggle("tent", w.tent);
       el.style.setProperty("--lane", w.lane);
       el.style.transform = `translate(${w.x}px, ${w.y}px) scaleX(${w.scale})`;
@@ -186,6 +177,7 @@ export class Timeline {
     }
     for (const el of spare) el.remove();
     this.words = next;
+    this.placeSpeakers();
     // gap labels
     this.el.querySelectorAll(".tl-gap").forEach((e) => e.remove());
     for (const g of this.rows.filter((r) => r.gap)) {
@@ -193,6 +185,51 @@ export class Timeline {
       e.className = "tl-gap";
       e.style.top = `${g.y}px`;
       e.textContent = `${clock(g.from)}–${clock(g.to)}, no words`;
+      this.el.append(e);
+    }
+  }
+
+  /** The speaker lane above each row: a chip where a turn starts (a faded one at the left when a row opens
+   * mid-turn) and a bar in the speaker's colour for as long as they talk. Rebuilt only when it changes, so a
+   * chip being renamed survives live updates. */
+  placeSpeakers() {
+    const items = [];
+    if (this.spk?.active()) {
+      const G = this.G, pps = this.pps, W = this.W;
+      for (const row of this.rows) {
+        if (row.gap) continue;
+        const t1 = row.t0 + this.rowDur, xOf = (t) => G + (t - row.t0) * pps;
+        let chipEnd = -Infinity;
+        for (const tn of this.turns) {
+          if (tn.end <= row.t0 || tn.start >= t1) continue;
+          const x0 = xOf(Math.max(tn.start, row.t0)), x1 = Math.min(W, xOf(Math.min(tn.end, t1)));
+          items.push({ bar: true, x: x0, w: Math.max(2, x1 - x0), y: row.top + 9, id: tn.speaker });
+          const cont = tn.start < row.t0;
+          const name = this.spk.name(tn.speaker), cw = this.width(name) * 0.8 + 18;
+          let x = Math.min(x0, W - cw);
+          if (x < chipEnd + 4) { if (cont) continue; x = chipEnd + 4; } // a continuation chip gives way
+          chipEnd = x + cw;
+          items.push({ chip: true, cont, x, y: row.top, id: tn.speaker });
+        }
+      }
+    }
+    const sig = `${this.spk?.version?.() ?? 0}|${this.W}|` + items.map((i) => `${i.bar ? "b" : i.cont ? "c" : "s"}${i.id}@${i.x | 0},${i.y}${i.bar ? `+${i.w | 0}` : ""}`).join(";");
+    if (sig === this.spkSig) return;
+    this.spkSig = sig;
+    this.el.querySelectorAll(".tl-turn, .tl-spk").forEach((e) => e.remove());
+    for (const i of items) {
+      let e;
+      if (i.bar) {
+        e = document.createElement("div");
+        e.className = "tl-turn";
+        e.style.width = `${i.w}px`;
+        e.style.setProperty("--c", `var(--spk${i.id % 6})`);
+      } else {
+        e = this.spk.chip(i.id);
+        e.classList.add("tl-spk");
+        if (i.cont) { e.classList.add("cont"); e.title = `${this.spk.name(i.id)}, continued. ${e.title}`; }
+      }
+      e.style.transform = `translate(${i.x}px, ${i.y}px)`;
       this.el.append(e);
     }
   }

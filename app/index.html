@@ -119,7 +119,10 @@
   .spk:hover { background: var(--tape-soft); }
   .spk input { font: inherit; width: 9em; border: 0; padding: 0; background: none; color: var(--ink); outline: none; }
   .score .spk { margin-top: 24px; vertical-align: top; }
-  .tl-w .who { font: 600 12px var(--font); color: var(--c); margin-right: 5px; }
+  .tl-spk { position: absolute; left: 0; top: 0; margin: 0; padding: 2px 7px; font-size: 11.5px; z-index: 1; }
+  .tl-spk.cont { opacity: .55; border-style: dashed; }
+  .tl-spk.cont:hover, .tl-spk:focus-within { opacity: 1; }
+  .tl-turn { position: absolute; left: 0; top: 0; height: 0; border-top: 2px solid var(--c); opacity: .7; pointer-events: none; }
   #voices .btn { padding: 1px 8px; font-size: 12px; }
   .demo-group { display: inline-flex; }
   .demo-group .btn { border-radius: 8px 0 0 8px; }
