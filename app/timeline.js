@@ -69,7 +69,9 @@ export class Timeline {
     if (!W) return;
     // stacked: ~7 s a row on a laptop, ~5 s on a phone. squeezed: one line of words, so a larger scale
     this.pps = this.fit ? Math.min(170, Math.max(80, W / 5)) : Math.min(120, Math.max(55, W / 7));
-    this.rowDur = W / this.pps;
+    // squeezed rows keep a margin each side, so a word near the end of a row can run on rather than be crushed
+    this.G = this.fit ? Math.round(Math.min(64, Math.max(32, W * 0.06))) : 0;
+    this.rowDur = (W - 2 * this.G) / this.pps;
     const list = [];
     this.segments.forEach((s, i) => {
       const ws = s.words?.length ? labelled(s) : spread(s).map((w) => ({ ...w, label: w.text, tent: true }));
@@ -102,9 +104,9 @@ export class Timeline {
       const t0 = r * this.rowDur, ends = [];
       for (const w of ws) {
         const width = this.width(w.label);
-        let x = Math.max(0, (w.start - t0) * this.pps);
-        if (this.fit) { // one line: squeeze a word into the time before the next one starts
-          const room = (Math.min(w.until, t0 + this.rowDur) - w.start) * this.pps - 5;
+        let x = Math.max(0, this.G + (w.start - t0) * this.pps);
+        if (this.fit) { // one line: squeeze a word into the time before the next one starts (or the margin ends)
+          const room = Math.min((w.until - w.start) * this.pps, W - x) - 5;
           const scale = width > room ? Math.max(0.45, room / width) : 1;
           if (x + width * scale > W) x = Math.max(0, W - width * scale);
           ends[0] = x + width * scale;
@@ -183,14 +185,19 @@ export class Timeline {
     for (const row of this.rows) if (!row.gap) { this.paint(row, C); live.add(row.r); }
     for (const [r, c] of this.canvases) if (!live.has(r)) { c.remove(); this.canvases.delete(r); }
   }
-  paintAt(t) { const row = this.rows.find((x) => !x.gap && t >= x.t0 && t < x.t0 + this.rowDur) || this.rows.at(-1); if (row && !row.gap) this.paint(row); }
+  paintAt(t) {
+    const m = (this.G || 0) / this.pps;
+    const hit = this.rows.filter((x) => !x.gap && t >= x.t0 - m && t < x.t0 + this.rowDur + m);
+    if (!hit.length && this.rows.at(-1) && !this.rows.at(-1).gap) hit.push(this.rows.at(-1));
+    for (const row of hit) this.paint(row);
+  }
 
   paint(row, C = this.colors()) {
     let c = this.canvases.get(row.r);
     if (!c) {
       c = document.createElement("canvas");
       c.className = "tl-strip";
-      c.onpointerdown = (e) => this.onSeek?.(row.t0 + (e.offsetX / this.pps));
+      c.onpointerdown = (e) => this.onSeek?.(Math.max(0, row.t0 + (e.offsetX - this.G) / this.pps));
       this.el.prepend(c);
       this.canvases.set(row.r, c);
     }
@@ -200,41 +207,44 @@ export class Timeline {
     const g = c.getContext("2d");
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.clearRect(0, 0, W, STRIP_H);
-    const half = (STRIP_H - RULER_H - 6) / 2, mid = RULER_H + 1 + half, t0 = row.t0, pps = this.pps;
-    const end = Math.min(this.rowDur, this.L.duration - t0) * pps;
+    const half = (STRIP_H - RULER_H - 6) / 2, mid = RULER_H + 1 + half, t0 = row.t0, t1 = t0 + this.rowDur;
+    const pps = this.pps, G = this.G, xOf = (t) => G + (t - t0) * pps;
+    // the row's own time is drawn between the margins; the margins repeat the neighbouring rows' audio, faint
+    const from = Math.max(0, t0 - G / pps), to = Math.min(this.L.duration, t1 + G / pps);
     const spans = this.segments.map((s) => [s.start, s.end, s.words?.length ? 0 : 1]);
     for (const p of this.pending) spans.push([p.start, p.end, 1]);
-    if (this.hover && this.hover[1] > t0 && this.hover[0] < t0 + this.rowDur) {
+    if (this.hover && this.hover[1] > from && this.hover[0] < to) {
       g.fillStyle = C.soft;
-      g.fillRect((this.hover[0] - t0) * pps, RULER_H, (this.hover[1] - this.hover[0]) * pps, STRIP_H - RULER_H);
+      g.fillRect(xOf(this.hover[0]), RULER_H, (this.hover[1] - this.hover[0]) * pps, STRIP_H - RULER_H);
     }
     g.fillStyle = C.rule;
-    g.fillRect(0, mid - 0.5, Math.max(0, end), 1);
-    const ph = this.playhead == null ? Infinity : (this.playhead - t0) * pps;
-    for (let x = 0; x < end; x++) {
-      const t = t0 + (x + 0.5) / pps;
+    g.fillRect(xOf(from), mid - 0.5, Math.max(0, xOf(to) - xOf(from)), 1);
+    const ph = this.playhead == null ? Infinity : xOf(this.playhead);
+    for (let x = Math.floor(xOf(from)); x < xOf(to); x++) {
+      const t = t0 + (x + 0.5 - G) / pps;
       const sp = spans.find((s) => t >= s[0] && t <= s[1]);
       const a = Math.max(0.5, this.L.amp(t) * half);
+      const margin = t < t0 || t >= t1;
       g.fillStyle = !sp ? C.muted : sp[2] ? C.muted : C.tape;
-      g.globalAlpha = (!sp ? 0.35 : sp[2] ? 0.55 : 0.9) * (x > ph ? 0.4 : 1);
+      g.globalAlpha = (!sp ? 0.35 : sp[2] ? 0.55 : 0.9) * (margin ? 0.3 : x > ph ? 0.4 : 1);
       g.fillRect(x, mid - a, 1, a * 2);
     }
     g.globalAlpha = 1;
     // a tick where each word starts, the words hang from these
     for (const w of row.words) {
       g.fillStyle = w.tent ? C.muted : C.ink;
-      g.fillRect(Math.round((w.start - t0) * pps), STRIP_H - 5, 1, 5);
+      g.fillRect(Math.round(xOf(w.start)), STRIP_H - 5, 1, 5);
     }
     // seconds along the top, the row's start time at its left
     g.fillStyle = C.muted;
     g.font = `10px ${getComputedStyle(this.el).fontFamily}`;
     const label = clock(t0), lw = g.measureText(label).width + 6;
     g.fillText(label, 0, 8);
-    for (let s = Math.ceil(t0); s < t0 + this.rowDur; s++) if ((s - t0) * pps > lw) g.fillRect((s - t0) * pps, s % 5 ? 6 : 3, 1, s % 5 ? 3 : 6);
-    if (this.playhead != null && ph >= 0 && ph <= W) { g.fillStyle = C.ink; g.fillRect(Math.round(ph) - 1, RULER_H, 2, STRIP_H - RULER_H); }
-    if (this.liveMode && this.L.duration >= t0 && this.L.duration < t0 + this.rowDur) {
+    for (let s = Math.ceil(t0); s < t1; s++) if (xOf(s) > lw) g.fillRect(xOf(s), s % 5 ? 6 : 3, 1, s % 5 ? 3 : 6);
+    if (this.playhead != null && this.playhead >= t0 && this.playhead < t1) { g.fillStyle = C.ink; g.fillRect(Math.round(ph) - 1, RULER_H, 2, STRIP_H - RULER_H); }
+    if (this.liveMode && this.L.duration >= t0 && this.L.duration < t1) {
       g.fillStyle = C.signal;
-      g.beginPath(); g.arc(Math.min(W - 4, end + 4), mid, 3.5, 0, Math.PI * 2); g.fill();
+      g.beginPath(); g.arc(Math.min(W - 4, xOf(this.L.duration) + 4), mid, 3.5, 0, Math.PI * 2); g.fill();
     }
   }
 
