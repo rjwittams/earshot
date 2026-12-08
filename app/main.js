@@ -408,7 +408,7 @@ const kinetic = new KineticTranscript($("out"));
 function render(done, partial) {
   shown = { done, partial };
   if (views[view]) {
-    $("out").textContent = "";
+    kinetic.reset(); // also forgets its word layer, so switching back to Text rebuilds it
     showView();
     views[view].update(done, partial ? [partial] : []);
     return;
@@ -446,7 +446,7 @@ function highlight() {
 function renderLive(finals, tentative, session, pending) {
   shown = { live: true, finals, tentative, session, pending };
   if (views[view]) {
-    $("out").textContent = "";
+    kinetic.reset();
     if (!finals.length && !tentative) { $("out").innerHTML = '<p class="empty">Listening… start speaking.</p>'; showView(); return; }
     showView();
     views[view].update(finals, pending?.length ? pending : tentative ? [{ text: tentative, ...pendingSpan(session, finals) }] : []);
