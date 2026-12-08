@@ -26,7 +26,7 @@
   button, select, input { font: inherit; color: inherit; }
   :focus-visible { outline: 2px solid var(--tape); outline-offset: 2px; }
   .wrap { max-width: 1140px; margin: 0 auto; padding: 0 20px; }
-  @media (min-width: 1500px) { .wrap { max-width: 1760px; } } /* room for the transcript's columns */
+  @media (min-width: 1500px) { .wrap { max-width: none; padding: 0 32px; } } /* the whole width: room for the transcript's columns */
 
   /* header */
   .top { display: flex; align-items: flex-end; gap: 16px; padding: 28px 0 14px; flex-wrap: wrap; }
@@ -195,7 +195,7 @@
   .transcript.full #full .leave { display: inline; }
   /* full screen: the transcript alone (the browser's full screen where it has one, the window otherwise) */
   .transcript.full { position: fixed; inset: 0; z-index: 20; border-radius: 0; border: 0; display: flex; flex-direction: column;
-    padding: 18px max(22px, calc((100vw - 1800px) / 2)) 12px; }
+    padding: 18px 32px 12px; }
   .transcript.full .tbody { flex: 1; max-height: none; min-height: 0; }
   .transcript.full .tview { --tv-fs: 24px; }
   .transcript.full .tview[data-pace="time"] { --tv-fs: 17px; }
