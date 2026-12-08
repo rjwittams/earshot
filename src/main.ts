@@ -15,6 +15,7 @@ import type { PickerGroup } from "./picker.ts";
 import { TranscriptView } from "./transcript.ts";
 import type { ColumnWidths } from "./transcript.ts";
 import { Loudness } from "./loudness.ts";
+import { findPauses, PauseSkipper, timeSaved } from "./silence.ts";
 import { VoiceModel } from "./speaker.ts";
 import { Speakers } from "./speakers.ts";
 import type { AudioOf, SeedVoice, SpeakerSegment } from "./speakers.ts";
@@ -125,6 +126,25 @@ $("speed").onchange = () => {
   if (live?.media) live.setRate(rate);
 };
 player.addEventListener("loadedmetadata", () => (player.playbackRate = rate)); // a new source resets it
+// skipping pauses: the long silences in a recording are shortened as it plays
+const skipper = new PauseSkipper(player, () => rate, (from, to) =>
+  segments.filter((s) => s.end >= from && s.start <= to).flatMap((s) => s.words || []).filter((w) => w.end >= from && w.start <= to));
+skipper.setEnabled(localStorage.getItem("skipPauses") === "1");
+$<HTMLInputElement>("skipPauses").checked = skipper.enabled;
+$<HTMLInputElement>("skipPauses").onchange = () => {
+  skipper.setEnabled($<HTMLInputElement>("skipPauses").checked);
+  localStorage.setItem("skipPauses", skipper.enabled ? "1" : "0");
+};
+/** Measure a recording's loudness, and find its pauses from that. */
+function measure(a: Float32Array | null) {
+  if (!a) { skipper.setCuts([]); $("pausesSaved").textContent = ""; return; }
+  loudness.fromAudio(a, SAMPLE_RATE);
+  const { cuts } = findPauses(loudness.env, loudness.step);
+  skipper.setCuts(cuts);
+  const saved = timeSaved(cuts), m = Math.round(saved / 60);
+  $("pausesSaved").textContent = saved < 1 ? "" : `${m >= 1 ? `${m} min` : `${Math.round(saved)} s`} shorter`;
+  $("pausesSaved").title = `${cuts.length} pauses shortened, ${Math.round((100 * saved) / (a.length / SAMPLE_RATE))}% of the recording`;
+}
 player.addEventListener("play", () => { $("play").textContent = "Pause"; pinned = false; $("latest").hidden = true; requestAnimationFrame(follow); });
 player.addEventListener("pause", () => ($("play").textContent = "Play"));
 player.addEventListener("ended", () => ($("play").textContent = "Play"));
@@ -417,6 +437,7 @@ function loadModel() {
 });
 }
 (async () => {
+  await null; // let the rest of this module run first: loading straight away updates controls declared below
   const chosen = sessionStorage.getItem("loadModel") === "1"; // Load in the engine dialog
   sessionStorage.removeItem("loadModel");
   const opts = { device: choice.device === "wasm" ? "wasm" as const : "auto" as const, decoderDevice: choice.decoder, encoder: choice.encoder };
@@ -447,6 +468,7 @@ function updateButtons() {
     : pace === "live" ? "Play and transcribe" : busy ? "Transcribing…" : "Transcribe";
   $("play").hidden = !player.src || !!live;
   $("speedOpt").hidden = live ? !live.media : !(player.src || (source === "media" && pace === "live"));
+  $("pausesOpt").hidden = !player.src || !!live;
   for (const id of ["copy", "srt", "json"]) $<HTMLButtonElement>(id).disabled = !segments.length || busy;
   $<HTMLButtonElement>("benchRun").disabled = !idle;
   $<HTMLSelectElement>("lang").disabled = $<HTMLSelectElement>("mode").disabled = !!live;
@@ -589,7 +611,7 @@ async function startMedia() {
   audioPrint = got.print;
   if (player.src) URL.revokeObjectURL(player.src);
   player.src = URL.createObjectURL(got.blob);
-  loudness.fromAudio(audio, SAMPLE_RATE);
+  measure(audio);
   overview.start();
   demoMeta = got.meta;
   tview.clear();
@@ -1009,7 +1031,7 @@ async function toggleLive(demoClip?: Float32Array | null, { tab = false, meta = 
     audio = rec;
     if (!session.media) audioName = "recording";
     player.src = URL.createObjectURL(wavBlob(rec));
-    loudness.fromAudio(rec, SAMPLE_RATE);
+    measure(rec);
     overview.start();
     if (speakers) await labelSpeakers(segments, audioOfClip(rec));
     tview.live(false);
@@ -1032,6 +1054,7 @@ async function toggleLive(demoClip?: Float32Array | null, { tab = false, meta = 
   segments = [];
   audio = null;
   player.removeAttribute("src");
+  measure(null);
   const session = new LiveSession(asr!, { // Start is enabled once the model has loaded
     language: $<HTMLSelectElement>("lang").value || null,
     mode: $<HTMLSelectElement>("mode").value,

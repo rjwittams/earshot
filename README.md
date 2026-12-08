@@ -246,6 +246,14 @@ last MB) and per model, language and clean or verbatim. Opening the same audio a
 with a button to transcribe it again, and a run that was interrupted carries on with the chunks it hadn't done.
 Speakers aren't kept; they're labelled again from the audio. The last 40 transcripts are kept.
 
+"Skip pauses" shortens long silences as a recording plays (`src/silence.ts`). The pauses are found once, from the
+10 ms loudness the waveforms already use, with a threshold set from the recording's own noise floor (8 dB above it,
+at least 12 dB below speech, between −55 and −32 dBFS). A pause of 0.3 s or more keeps 0.1 s after speech, 0.07 s
+before it and a fifth of the rest, up to 0.4 s in all; what's left plays at four times the speed, or, past 1.5 s, is
+jumped over. Transcribed words veto any part of a pause they overlap, so loudness finds the pauses and the words only
+protect speech. It saves 3–6% on edited podcasts (Hard Fork, Mindscape, The Weekly Planet) and about a fifth on the
+Senate hearing. How other players do it, and where these numbers come from: `docs/research/silence-skipping.md`.
+
 ### The transcript view
 
 The transcript is one view (`src/transcript.ts`) with two presets. Both lay words out in rows with an optional
