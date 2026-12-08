@@ -198,14 +198,18 @@
   .view-opt { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; color: var(--graphite); margin-right: 6px; }
   #empty { color: var(--graphite); font-size: 16px; margin: 0; min-height: 120px; }
   @media (prefers-reduced-motion: no-preference) {
-    .tv-w { transition: transform .45s cubic-bezier(.2, .7, .2, 1), opacity .3s, color .4s; }
+    /* colour settles over time only as a tentative word is committed: the word being played changes its text and
+       background together */
+    .tv-w { transition: transform .45s cubic-bezier(.2, .7, .2, 1), opacity .3s; }
+    .tv-w.tent, .tv-w.settle { transition: transform .45s cubic-bezier(.2, .7, .2, 1), opacity .3s, color .4s; }
     .tview.still .tv-w { transition: none; }
+    .tview .tv-w.jump { transition: none; }
   }
   /* speakers */
   .spk { font: 600 12px/1 var(--font); color: var(--c); border: 1px solid currentColor; background: var(--card); border-radius: 10px;
     padding: 3px 8px; margin: 0 6px 0 0; cursor: pointer; vertical-align: 3px; white-space: nowrap; }
   .spk:hover { background: var(--tape-soft); }
-  .spk input { font: inherit; width: 9em; border: 0; padding: 0; background: none; color: var(--ink); outline: none; }
+  .spk-edit { position: absolute; z-index: 5; cursor: text; color: var(--ink); border-color: var(--c); outline: 2px solid var(--c); outline-offset: 1px; }
   #voices .btn { padding: 1px 8px; font-size: 12px; }
   .credit { color: var(--graphite); font-size: 12px; }
   .thead .btn { padding: 4px 10px; font-size: 13px; }

@@ -116,7 +116,7 @@ type Deco = ({ kind: "head" } & Head) | ({ kind: "gap" } & Gap)
 interface DecoFields { kind: string; x?: number; y: number; w?: number; h?: number; speaker?: number | null; guess?: boolean; tent?: boolean; cont?: boolean; start?: number; from?: number }
 interface Colors { tape: string; soft: string; muted: string; rule: string; ink: string; signal: string; spk: string[] }
 /** A word's element, with the text it shows and the word it is. */
-interface WordEl extends HTMLSpanElement { _label: string | null; _w: PlacedWord | null }
+interface WordEl extends HTMLSpanElement { _label: string | null; _w: PlacedWord | null; _tf?: string; _look?: string }
 /** A row's waveform strip, with the row and what it was last painted from. */
 interface StripCanvas extends HTMLCanvasElement { _row?: Row; _sig?: string }
 
@@ -143,8 +143,14 @@ export class TranscriptView {
   /** word elements by word key */
   words = new Map<string, WordEl>();
   rows: Row[] = [];
-  canvases: StripCanvas[] = [];
+  /** waveform strips, by row: only for rows within a screen of the view (each canvas is a compositing layer of its
+   * own, and 2000 of them took the compositor most of every frame) */
+  canvases = new Map<number, StripCanvas>();
   playhead: number | null = null;
+  timed: WordEl[] = [];
+  /** the keys of every word laid out, with an element or not */
+  keys = new Set<string>();
+  nowEls: WordEl[] = [];
   /** the hovered word's [start, end] */
   hover: [number, number] | null = null;
   liveMode = false;
@@ -199,6 +205,12 @@ export class TranscriptView {
     resized.observe(el);
     if (el.parentElement) resized.observe(el.parentElement);
     document.fonts?.addEventListener("loadingdone", () => { this.widths.clear(); this.layout(); });
+    let queued = false; // scrolling (the box, or the page): elements for the words coming into view
+    addEventListener("scroll", () => {
+      if (queued) return;
+      queued = true;
+      requestAnimationFrame(() => { queued = false; if (this.list?.length) { this.place(this.list); this.markNow(); this.paintAll(); } });
+    }, { capture: true, passive: true });
     matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => this.paintAll(true));
   }
 
@@ -217,7 +229,7 @@ export class TranscriptView {
 
   clear() {
     for (const el of this.el.querySelectorAll(".tv-w, .tv-strip, .tv-deco")) el.remove();
-    Object.assign(this, { segments: [], pending: [], rows: [], canvases: [], hover: null, playhead: null, list: [], decorSig: null });
+    Object.assign(this, { segments: [], pending: [], rows: [], canvases: new Map(), hover: null, playhead: null, list: [], decorSig: null });
     this.words.clear();
     this.sr.textContent = "";
     this.el.style.height = "";
@@ -536,23 +548,40 @@ export class TranscriptView {
     return this.pageH ? Math.floor(y / this.pageH) * this.pageH : y - viewH / 3;
   }
 
+  /** What's in view, give or take a screen, in the view's own coordinates: the box's visible part, and the
+   * window's (when the page itself scrolls). */
+  band(): [number, number] {
+    const r = this.el.getBoundingClientRect(), box = (this.el.parentElement || this.el).getBoundingClientRect();
+    const top = Math.max(box.top, 0), bottom = Math.min(box.bottom, innerHeight), m = Math.max(200, bottom - top);
+    return [top - r.top - m, bottom - r.top + m];
+  }
   /** Move word elements to their places, reusing an element of the same text where the key changed (a
-   * tentative word that has just been committed glides instead of popping). */
+   * tentative word that has just been committed glides instead of popping). Only words within a screen of the
+   * view have elements (an hour is 10,000 words, and each one on the page cost style, paint and compositing even
+   * out of sight); scrolling calls this again for the words coming into view. */
   place(list: PlacedWord[], shift = 0) {
     const old = this.words, next = new Map<string, WordEl>(), spare: WordEl[] = [];
+    const [lo, hi] = this.band();
+    // near: a place in view or within a screen of it, before the caller scrolls by shift; nearNew: after
+    const near = (y: number) => y > lo && y < hi, nearNew = (y: number) => near(y - shift);
+    const tf = (w: PlacedWord, y = w.y) => `translate(${w.x}px, ${y}px)${w.scale !== 1 ? ` scaleX(${w.scale})` : ""}`;
     if (shift) { // the caller scrolls by shift: move every word with it at once, so only real moves glide
+      const moved: WordEl[] = [];
       for (const el of old.values()) {
         const w = el._w!;
-        el.style.transition = "none";
-        el.style.transform = `translate(${w.x}px, ${w.y + shift}px)${w.scale !== 1 ? ` scaleX(${w.scale})` : ""}`;
+        if (near(w.y)) { el.style.transition = "none"; el.style.transform = el._tf = tf(w, w.y + shift); moved.push(el); }
         w.y += shift;
       }
-      void this.el.offsetHeight; // commit those before the transitions come back
-      for (const el of old.values()) el.style.transition = "";
+      if (moved.length) {
+        void this.el.offsetHeight; // commit those before the transitions come back
+        for (const el of moved) el.style.transition = "";
+      }
     }
-    const keys = new Set(list.map((w) => w.key));
+    const jumped: WordEl[] = [], before = this.keys;
+    const keys = (this.keys = new Set(list.map((w) => w.key)));
     for (const [k, el] of old) if (!keys.has(k)) spare.push(el);
     for (const w of list) {
+      if (!nearNew(w.y)) continue;
       let el = old.get(w.key);
       if (!el) {
         const i = spare.findIndex((e) => e._label === w.label && Math.abs(e._w!.start - w.start) < 3); // a nearby one only
@@ -560,33 +589,55 @@ export class TranscriptView {
       }
       if (!el) {
         const e = (el = document.createElement("span") as WordEl); // its fields are set next
-        e.className = "tv-w enter";
         e._label = null;
-        e.style.transform = `translate(${w.x}px, ${w.y + 6}px)`;
+        // the handlers read the word it shows now (an element is reused for another word)
+        e.onclick = () => { const x = e._w; if (x && !x.tent) this.onSeek?.(x.start); };
+        e.onmouseenter = () => { const x = e._w; if (x) { this.hover = [x.start, x.end]; this.paintAt(x.start); } };
+        e.onmouseleave = () => { const x = e._w; this.hover = null; if (x) this.paintAt(x.start); };
+        if (!before.has(w.key)) { // a new word (not one scrolled into view)
+          e.className = "tv-w enter";
+          e.style.transform = `translate(${w.x}px, ${w.y + 6}px)`;
+          requestAnimationFrame(() => e.classList.remove("enter"));
+        } else e.className = "tv-w";
         this.el.append(e);
-        requestAnimationFrame(() => e.classList.remove("enter"));
       }
       if (el._label !== w.label) { el.textContent = w.label; el._label = w.label; }
-      el.classList.toggle("tent", w.tent);
-      el.style.setProperty("--lane", String(w.lane));
-      el.style.setProperty("--c", w.who != null ? `var(--spk${w.who % 6})` : "");
-      el.style.transform = `translate(${w.x}px, ${w.y}px)${w.scale !== 1 ? ` scaleX(${w.scale})` : ""}`;
-      el.style.setProperty("--sound", `${w.sound / w.scale}px`);
-      el.classList.toggle("turn", w.to != null);
-      if (w.to != null) el.style.setProperty("--to", `${w.to.toFixed(0)}deg`);
-      el.onclick = w.tent ? null : () => this.onSeek?.(w.start);
-      el.onmouseenter = () => { this.hover = [w.start, w.end]; this.paintAt(w.start); };
-      el.onmouseleave = () => { this.hover = null; this.paintAt(w.start); };
-      el.title = w.tent ? "" : `${w.start.toFixed(2)}–${w.end.toFixed(2)} s`;
+      const t = tf(w);
+      if (el._tf !== t) {
+        if (el._w && !near(el._w.y)) { el.classList.add("jump"); jumped.push(el); } // from out of sight: no glide
+        el.style.transform = el._tf = t;
+      }
+      const look = `${w.tent}|${w.lane}|${w.who}|${w.sound / w.scale}|${w.to?.toFixed(0)}|${w.start}|${w.end}`;
+      if (el._look !== look) { // only what changed: a long transcript has tens of thousands of words to visit
+        el._look = look;
+        if (el.classList.contains("tent") && !w.tent) { // committed: its colour settles (the only colour that fades)
+          const e = el;
+          e.classList.add("settle");
+          setTimeout(() => e.classList.remove("settle"), 450);
+        }
+        el.classList.toggle("tent", w.tent);
+        el.style.setProperty("--lane", String(w.lane));
+        el.style.setProperty("--c", w.who != null ? `var(--spk${w.who % 6})` : "");
+        el.style.setProperty("--sound", `${w.sound / w.scale}px`);
+        el.classList.toggle("turn", w.to != null);
+        if (w.to != null) el.style.setProperty("--to", `${w.to.toFixed(0)}deg`);
+        el.title = w.tent ? "" : `${w.start.toFixed(2)}–${w.end.toFixed(2)} s`;
+      }
       el._w = w;
       next.set(w.key, el);
     }
+    if (jumped.length) requestAnimationFrame(() => { for (const el of jumped) el.classList.remove("jump"); });
+    for (const [k, el] of old) if (keys.has(k) && !next.has(k)) el.remove(); // still there, but out of sight now
     for (const el of spare) { // fade out where they were
       el.classList.add("exit");
       el._w = null;
       setTimeout(() => el.remove(), 300);
     }
     this.words = next;
+    // in time order, for finding the words being played without visiting every word each frame
+    this.timed = [...next.values()].filter((e) => !e._w!.tent).sort((a, b) => a._w!.start - b._w!.start);
+    const kept = new Set(next.values());
+    this.nowEls = this.nowEls.filter((e) => kept.has(e));
   }
 
   /** Paragraph heads (text pace), the speaker lane and "no words" lines (time pace). Rebuilt only when they
@@ -697,30 +748,33 @@ export class TranscriptView {
       spk: [0, 1, 2, 3, 4, 5].map((i) => v(`--spk${i}`)) };
   }
   paintAll(force = false) {
-    if (!this.wave) { for (const c of this.canvases) c.remove(); this.canvases = []; return; }
-    const C = this.colors();
-    while (this.canvases.length > this.rows.length) this.canvases.pop()!.remove();
-    this.rows.forEach((row, i) => this.paint(row, i, C, force));
+    if (!this.wave) { for (const c of this.canvases.values()) c.remove(); this.canvases.clear(); return; }
+    const C = this.colors(), [lo, hi] = this.band(), H = this.stripH;
+    const near = (i: number) => { const row = this.rows[i]; return !!row && row.y + H > lo && row.y < hi; };
+    for (const [i, c] of this.canvases) if (!near(i)) { c.remove(); this.canvases.delete(i); }
+    this.rows.forEach((row, i) => { if (near(i)) this.paint(row, i, C, force); });
   }
   paintAt(t: number) {
     if (!this.wave) return;
-    this.rows.forEach((row, i) => {
-      const [a, b] = span(row);
+    for (const i of this.canvases.keys()) { // only rows with a strip: the others are out of sight
+      const row = this.rows[i];
+      if (!row) continue;
+      const [a, b] = rowSpan(row);
       if (t >= a && t <= b) this.paint(row, i);
-    });
+    }
     const last = this.rows.length - 1;
     if (this.liveMode && last >= 0 && t > span(this.rows[last])[1]) this.paint(this.rows[last], last);
   }
 
   paint(row: Row, i: number, C = this.colors(), force = false) {
-    let c = this.canvases[i];
+    let c = this.canvases.get(i);
     if (!c) {
-      c = document.createElement("canvas") as StripCanvas; // _row and _sig are set when painted
-      c.className = "tv-strip";
-      c.setAttribute("aria-hidden", "true");
-      c.onpointerdown = (e) => { const t = c._row && tAt(c._row, e.offsetX); if (t != null) this.onSeek?.(Math.max(0, t)); };
-      this.el.prepend(c);
-      this.canvases[i] = c;
+      const n = (c = document.createElement("canvas") as StripCanvas); // _row and _sig are set when painted
+      n.className = "tv-strip";
+      n.setAttribute("aria-hidden", "true");
+      n.onpointerdown = (e) => { const t = n._row && tAt(n._row, e.offsetX); if (t != null) this.onSeek?.(Math.max(0, t)); };
+      this.el.prepend(n);
+      this.canvases.set(i, n);
     }
     c._row = row;
     const dpr = devicePixelRatio || 1, W = this.W, H = this.stripH, time = !!row.ruler;
@@ -826,9 +880,8 @@ export class TranscriptView {
   }
   /** The height in the view of the words at time t. */
   heightAt(t: number) {
-    let y = 0;
-    for (const w of this.list || []) { if (w.start > t) break; y = w.y; }
-    return y;
+    const list = this.list || [], i = lastAtOrBefore(list, t, (w) => w.start);
+    return i >= 0 ? list[i].y : 0;
   }
 
   setPlayhead(t: number | null) {
@@ -836,10 +889,30 @@ export class TranscriptView {
     this.playhead = t;
     if (prev != null) this.paintAt(prev);
     if (t != null) this.paintAt(t);
-    for (const el of this.words.values()) el.classList.toggle("now", t != null && !el._w!.tent && t >= el._w!.start && t < el._w!.end); // placed words all have one
+    this.markNow();
+  }
+  /** Marks the word being played (and any it overlaps): near the last that starts by the playhead. */
+  markNow() {
+    const t = this.playhead, now: WordEl[] = [];
+    if (t != null) {
+      const i = lastAtOrBefore(this.timed, t, (e) => e._w!.start);
+      for (let j = i; j >= 0 && j > i - 4; j--) { const w = this.timed[j]._w!; if (t < w.end) now.push(this.timed[j]); }
+    }
+    for (const el of this.nowEls) if (!now.includes(el)) el.classList.remove("now");
+    for (const el of now) el.classList.add("now");
+    this.nowEls = now;
   }
 }
 
+/** The index of the last item whose time is at or before t (-1 if none); items in time order. */
+function lastAtOrBefore<T>(items: readonly T[], t: number, time: (x: T) => number) {
+  let lo = 0, hi = items.length;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (time(items[m]) <= t) lo = m + 1; else hi = m; }
+  return lo - 1;
+}
+/** span(row), worked out once per row (rows are rebuilt by each layout). */
+const spans = new WeakMap<Row, [number, number]>();
+const rowSpan = (row: Row) => { let s = spans.get(row); if (!s) spans.set(row, (s = span(row))); return s; };
 const span = (row: Row): [number, number] => [Math.min(...row.pieces.map((p) => Math.min(p.t0, p.t1))), Math.max(...row.pieces.map((p) => Math.max(p.t0, p.t1)))];
 /** x of time t in a row: inside its pieces, or clamped to the row's ends. */
 function xIn(row: Row, t: number) {

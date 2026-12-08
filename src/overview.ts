@@ -88,7 +88,13 @@ export class Overview {
 
   /** What has been transcribed: spans [start, end, colour or null, tentative]; done: the stretches transcribed (null: all). */
   setTranscript(spans: CoverSpan[], done: [number, number][] | null = null) { this.spans = spans; this.done = done; this.draw(); }
-  setPlayhead(t: number | null) { this.playhead = t; this.draw(); }
+  /** Redrawn only when the playhead moves a pixel (on an hour, every few seconds), not on every frame. */
+  setPlayhead(t: number | null) {
+    const px = (x: number | null) => (x == null || !this.w ? null : Math.round((x * this.w) / (this.span() || 1)));
+    const moved = px(t) !== px(this.playhead);
+    this.playhead = t;
+    if (moved) this.draw();
+  }
   /** The part of the transcript in view: [t0, t1] or null. */
   setView(v: [number, number] | null) {
     if (v && this.view && Math.abs(v[0] - this.view[0]) < 0.05 && Math.abs(v[1] - this.view[1]) < 0.05) return;
