@@ -113,7 +113,7 @@ $("speed").onchange = () => {
   if (live?.media) live.setRate(rate);
 };
 player.addEventListener("loadedmetadata", () => (player.playbackRate = rate)); // a new source resets it
-player.addEventListener("play", () => { $("play").textContent = "Pause"; requestAnimationFrame(follow); });
+player.addEventListener("play", () => { $("play").textContent = "Pause"; pinned = false; $("latest").hidden = true; requestAnimationFrame(follow); });
 player.addEventListener("pause", () => ($("play").textContent = "Play"));
 player.addEventListener("ended", () => ($("play").textContent = "Play"));
 const playFrom = (t: number) => { seek(t); player.play(); };
@@ -619,10 +619,12 @@ addEventListener("keydown", (e) => { if (e.key === "Escape" && transcriptBox().c
 // ---- the transcript box: follows the newest words while they arrive, unless you scroll up -----------------
 let pinned = true;
 const tbody = $("tbody");
-const keepLatest = () => { if (pinned && (live || busy)) tbody.scrollTop = tbody.scrollHeight; };
+// while media plays, the words being played keep the view (follow); the newest words wait until it pauses
+const playing = () => !live && !player.paused;
+const keepLatest = () => { if (pinned && (live || busy) && !playing()) tbody.scrollTop = tbody.scrollHeight; };
 tbody.addEventListener("scroll", () => {
   pinned = tbody.scrollHeight - tbody.scrollTop - tbody.clientHeight < 48;
-  $("latest").hidden = pinned || !(live || busy);
+  $("latest").hidden = pinned || !(live || busy) || playing();
   syncOverview();
 });
 $("latest").onclick = () => { pinned = true; $("latest").hidden = true; tbody.scrollTop = tbody.scrollHeight; };
