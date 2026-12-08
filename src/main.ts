@@ -3,6 +3,7 @@ import { snapshot, trackModel, trackRuns } from "./meters.ts";
 import { Transcriber, LANGUAGES, storedModels, deleteStoredModel } from "./asr.ts";
 import type { ChunkTiming, DecoderDevice, Device, Manifest } from "./asr.ts";
 import { SAMPLE_RATE } from "./features.ts";
+import { decodeAudio } from "./decode.ts";
 import { LiveSession, wavBlob } from "./live.ts";
 import { runBenchmark, formatResults, deviceInfo } from "./benchmark.ts";
 import { Overview } from "./overview.ts";
@@ -513,20 +514,8 @@ function fail(message: string, where = $("status")) {
   where.append(err);
 }
 
-async function decode(blob: Blob) {
-  const ctx = new AudioContext({ sampleRate: SAMPLE_RATE });
-  try {
-    const buf = await ctx.decodeAudioData(await blob.arrayBuffer());
-    const out = new Float32Array(buf.length);
-    for (let c = 0; c < buf.numberOfChannels; c++) {
-      const ch = buf.getChannelData(c);
-      for (let i = 0; i < out.length; i++) out[i] += ch[i] / buf.numberOfChannels;
-    }
-    return out;
-  } finally {
-    ctx.close();
-  }
-}
+/** 16 kHz mono, with progress in the status line for anything that takes a while. */
+const decode = (blob: Blob) => decodeAudio(blob, (done) => { if (done < 1) $("status").textContent = `Decoding… ${Math.round(done * 100)}%`; });
 
 /** A file opened or dropped here joins the media list and starts at the chosen pace. */
 function openFile(f: File) {
@@ -658,13 +647,13 @@ async function run() {
     const result = await model.transcribe(clip, {
       language: $<HTMLSelectElement>("lang").value || null,
       mode: $<HTMLSelectElement>("mode").value,
-      onToken: (done, partial) => render(done, partial),
+      onToken: (done, partial) => renderSoon(done, partial),
       // the next chunk is the one being played (or where playback was put), then on from there; earlier audio is
       // filled in after
       priority: () => (player.src && !player.paused ? player.currentTime : wantFrom),
       onSegment: (seg, done) => {
         doneRanges?.push([seg.start, seg.end]);
-        render(done);
+        renderSoon(done);
         const covered = doneRanges ? doneRanges.reduce((a, [x, y]) => a + y - x, 0) : dur;
         $("status").textContent = `Transcribing… ${Math.min(100, (100 * covered) / dur).toFixed(0)}%`;
         if (done.length === 1 && wantFrom > 0) scrollToTime(wantFrom, true);
@@ -672,7 +661,7 @@ async function run() {
       },
     });
     segments = result;
-    render(segments);
+    renderNow(segments);
     if (speakers) { // the last chunks' labels (or all of them, if speakers were turned on part way)
       if (speakers !== spk) { speakers.reset(); if (demoMeta?.voices) speakers.seed(demoMeta.voices); for (const s of segments) s.speakersDone = false; }
       $("status").textContent = "Telling the voices apart…";
@@ -703,6 +692,25 @@ const ts = (s: number, sep = ".") => {
   return `${h ? String(h).padStart(2, "0") + ":" : ""}${String(m).padStart(2, "0")}:${String(Math.floor(sec)).padStart(2, "0")}${sep}${String(msec).padStart(3, "0")}`;
 };
 
+/** Redraws while running ahead: one for any number of tokens, spaced so that redrawing takes at most a fifth of the
+ * time (it costs more as the transcript grows: 15 ms at 3000 words), leaving the rest to the model. */
+const redraw = { timer: 0, cost: 0, last: 0, args: null as [Segment[], Segment?] | null };
+function renderSoon(done: Segment[], partial?: Segment) {
+  redraw.args = [done, partial];
+  if (redraw.timer) return;
+  redraw.timer = window.setTimeout(() => {
+    redraw.timer = 0;
+    const t = performance.now();
+    render(...redraw.args!);
+    redraw.last = performance.now();
+    redraw.cost = redraw.last - t;
+  }, Math.max(0, redraw.last + redraw.cost * 4 - performance.now()));
+}
+function renderNow(done: Segment[]) {
+  clearTimeout(redraw.timer);
+  redraw.timer = 0;
+  render(done);
+}
 function render(done: Segment[], partial?: Segment) {
   shown = { done, partial };
   setEmpty(!done.length && !partial);
