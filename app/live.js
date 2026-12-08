@@ -1,6 +1,9 @@
 // Live transcription from the microphone, modelled on simonw/cohere-transcribe-ui's live mode:
 // energy VAD splits speech into utterances; the open utterance is re-transcribed every 0.3 s of
 // new audio (tentative text) and committed after 1 s of silence, or force-split at 20 s.
+// Re-reading is budgeted by time as well: after each re-read the next one waits until re-reads have used at most
+// PARTIAL_DUTY of the time since, so a long utterance, a slow device or media played faster than real time gets
+// fewer tentative updates instead of a backlog. Committed utterances always go first.
 import { SAMPLE_RATE } from "./features.js";
 
 const FRAME = 480; // 30 ms at 16 kHz
@@ -8,6 +11,7 @@ const PREROLL_FRAMES = 17; // ~0.5 s kept before speech onset
 const END_SILENCE_FRAMES = Math.round(1.0 / 0.03);
 const MIN_SPEECH_FRAMES = Math.ceil(0.25 / 0.03);
 const PARTIAL_EVERY = 0.3 * SAMPLE_RATE;
+const PARTIAL_DUTY = 0.6;
 const MAX_SEGMENT = 20 * SAMPLE_RATE;
 const SPLIT_SEARCH = [5 * SAMPLE_RATE, 2 * SAMPLE_RATE]; // look for a quiet split 5 s..2 s before the end
 const NOISE_HISTORY = 100;
@@ -138,18 +142,30 @@ export class LiveSession {
     nudge();
   }
 
-  /** Feed a 16 kHz clip in real time instead of the microphone (the demo button), playing it as it goes. */
-  async startFromAudio(clip, { onEnded } = {}) {
+  /** Feed a 16 kHz clip instead of the microphone, playing it as it goes, at `rate` times real time. The audio
+   * fed follows what is heard: the player's position while it plays, a clock if the browser blocks playback. */
+  async startFromAudio(clip, { onEnded, rate = 1 } = {}) {
     this.running = true;
+    this.rate = rate;
     this.player = new Audio(URL.createObjectURL(wavBlob(clip)));
-    this.player.play().catch(() => {}); // the timer below keeps time either way
-    const t0 = performance.now();
-    let fed = 0;
+    this.player.preservesPitch = true;
+    this.player.playbackRate = rate;
+    this.player.play().catch(() => {});
+    let fed = 0, clock = 0, last = performance.now();
     this.feed = setInterval(() => {
-      const due = Math.min(clip.length, Math.floor(((performance.now() - t0) / 1000) * SAMPLE_RATE));
+      const now = performance.now();
+      clock += ((now - last) / 1000) * this.rate; last = now;
+      const playing = !this.player.paused && this.player.currentTime > 0;
+      if (playing) clock = this.player.currentTime;
+      const due = Math.min(clip.length, Math.floor((this.player.ended ? Infinity : clock) * SAMPLE_RATE));
       if (due > fed) { this.ingest(clip.slice(fed, due)); fed = due; }
       if (fed >= clip.length) { clearInterval(this.feed); onEnded?.(); }
     }, 50);
+  }
+  /** Media only: play faster or slower from now on. */
+  setRate(rate) {
+    this.rate = rate;
+    if (this.player) this.player.playbackRate = rate;
   }
 
   /** Snapshot for a status line: what the session has heard and done so far. */
@@ -161,6 +177,7 @@ export class LiveSession {
       inSpeech: !!this.seg,
       segSeconds: this.seg ? this.segLength() / SAMPLE_RATE : 0,
       partials: this.partials || 0,
+      partialGapS: this.partialGapS,
       queued: this.queue.length,
       finals: this.finals.length,
       busy: this.busy,
@@ -245,7 +262,8 @@ export class LiveSession {
       for (;;) {
         if (this.queue.length) {
           await this.commit(this.queue.shift());
-        } else if (this.seg && this.seg.speech >= MIN_SPEECH_FRAMES && this.segLength() - this.seg.lastPartialAt >= PARTIAL_EVERY) {
+        } else if (this.seg && this.seg.speech >= MIN_SPEECH_FRAMES && this.segLength() - this.seg.lastPartialAt >= PARTIAL_EVERY &&
+          performance.now() >= (this.nextPartialAt || 0)) {
           const s = this.seg;
           s.lastPartialAt = this.segLength();
           const t0 = performance.now();
@@ -255,6 +273,11 @@ export class LiveSession {
           const r = await this.asr.transcribeChunk(audio, { language: this.language, mode: this.mode, timestamps: true });
           this.latencyMs = performance.now() - t0;
           this.partials = (this.partials || 0) + 1;
+          // the model's own time (not the wait for it), and the pause that keeps re-reads within their share
+          const busyMs = ["features", "encoder", "decoder", "align"].reduce((a, k) => a + (r.timing?.[k] || 0), 0) || this.latencyMs;
+          this.nextPartialAt = performance.now() + (busyMs * (1 - PARTIAL_DUTY)) / PARTIAL_DUTY;
+          this.partialGapS = this.lastPartialWall ? (performance.now() - this.lastPartialWall) / 1000 : null;
+          this.lastPartialWall = performance.now();
           if (this.seg === s) {
             this.tentative = this.continuing ? decapitalize(r.text) : r.text;
             this.tentativeSeg = this.segment(r, s.start, audio.length, this.continuing);

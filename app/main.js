@@ -39,6 +39,18 @@ function seek(t) {
   highlight();
 }
 $("play").onclick = () => (player.paused ? player.play() : player.pause());
+// playback speed: the player's rate, and when media plays along, how fast it is fed to the model
+let rate = [0.75, 1, 1.25, 1.5, 2, 3].includes(+localStorage.getItem("speed")) ? +localStorage.getItem("speed") : 1;
+$("speed").value = String(rate);
+player.preservesPitch = true;
+player.playbackRate = rate;
+$("speed").onchange = () => {
+  rate = +$("speed").value;
+  localStorage.setItem("speed", rate);
+  player.playbackRate = rate;
+  if (live?.media) live.setRate(rate);
+};
+player.addEventListener("loadedmetadata", () => (player.playbackRate = rate)); // a new source resets it
 player.addEventListener("play", () => { $("play").textContent = "Pause"; requestAnimationFrame(follow); });
 player.addEventListener("pause", () => ($("play").textContent = "Play"));
 player.addEventListener("ended", () => ($("play").textContent = "Play"));
@@ -270,6 +282,7 @@ function updateButtons() {
   st.textContent = live ? "Stop" : source === "mic" ? "Start listening" : source === "tab" ? "Choose a tab…"
     : pace === "live" ? "Play and transcribe" : busy ? "Transcribing…" : "Transcribe";
   $("play").hidden = !player.src || !!live;
+  $("speedOpt").hidden = live ? !live.media : !(player.src || (source === "media" && pace === "live"));
   for (const id of ["copy", "srt", "json"]) $(id).disabled = !segments.length || busy;
   $("benchRun").disabled = !idle;
   $("lang").disabled = $("mode").disabled = !!live;
@@ -587,7 +600,7 @@ async function toggleLive(demoClip, { tab = false, meta = null } = {}) {
   live.media = !!demoClip;
   const ended = () => live === session && toggleLive();
   const starting = demoClip
-    ? live.startFromAudio(demoClip, { onEnded: ended })
+    ? live.startFromAudio(demoClip, { onEnded: ended, rate })
     : live.start({ tab, onEnded: ended }); // creates the AudioContext synchronously inside the click (iOS)
   live.tab = tab;
   demoMeta = meta;
@@ -609,7 +622,8 @@ async function toggleLive(demoClip, { tab = false, meta = null } = {}) {
     if (live !== session) return clearInterval(tick);
     const d = session.debug();
     $("status").textContent = `${meta ? meta.title : demoClip ? "Playing" : tab ? "Listening to the tab" : "Listening"}, ${d.heard.toFixed(0)} s heard, ${d.finals} sentence${d.finals === 1 ? "" : "s"} committed` +
-      `${d.inSpeech ? ", hearing speech" : ""}${d.queued ? `, ${d.queued} waiting for the model` : ""}.`;
+      `${d.inSpeech ? ", hearing speech" : ""}${d.queued ? `, ${d.queued} waiting for the model` : ""}` +
+      `${session.media && d.partialGapS && d.partialGapS > 0.45 ? `, tentative text every ${d.partialGapS.toFixed(1)} s` : ""}.`;
   }, 250);
   try {
     await starting;
@@ -697,7 +711,8 @@ function readout() {
   const m = snapshot();
   if (live && lastLive) {
     $("speedBig").innerHTML = `${(lastLive.latencyMs / 1000).toFixed(2)} s<small>per update</small>`;
-    $("speedNote").textContent = `Live mode re-reads the sentence in progress every 0.3 s of new audio. The model was busy ${Math.round(m.modelBusy * 100)}% of the last 10 s.`;
+    const gap = live.debug().partialGapS;
+    $("speedNote").textContent = `Live mode re-reads the sentence in progress every 0.3 s of new audio, or less often when that would take over 60% of the model's time${gap ? ` (now every ${gap.toFixed(2)} s)` : ""}. The model was busy ${Math.round(m.modelBusy * 100)}% of the last 10 s.`;
   } else if (lastRun) {
     const x = lastRun.audioS / lastRun.totalS;
     $("speedBig").innerHTML = `${x >= 10 ? Math.round(x) : x.toFixed(1)}×<small>real time</small>`;

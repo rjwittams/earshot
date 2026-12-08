@@ -98,6 +98,8 @@
   .transport { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin-top: 8px; min-height: 34px; }
   .transport .btn { padding: 5px 12px; }
   #status { color: var(--graphite); font-size: 13px; }
+  .speed { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; color: var(--graphite); }
+  .speed select { padding: 4px 6px; }
 
   /* transcript + readout */
   .main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 28px; margin: 22px 0 40px; align-items: start; }
@@ -281,6 +283,8 @@
     </div>
     <div class="transport">
       <button class="btn" id="play" hidden>Play</button>
+      <label class="speed" id="speedOpt" hidden title="Playing along faster than real time, tentative text updates less often so the model keeps up">Speed
+        <select id="speed"><option value="0.75">0.75×</option><option value="1">1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option><option value="3">3×</option></select></label>
       <span id="status" role="status"></span>
     </div>
   </section>

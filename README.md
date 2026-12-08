@@ -167,7 +167,12 @@ committed (with word timestamps) after 1 s of silence or force-split at a quiet 
 
 The audio comes from the microphone, another tab (or the screen), or media: an example, a file opened or dropped
 on the page, or an earlier recording. Media plays along (transcribed as it plays, the same path as live audio) or
-runs ahead (transcribed as fast as the device allows, then played back).
+runs ahead (transcribed as fast as the device allows, then played back). Speed (0.75× to 3×) sets the playback rate, and when media
+plays along, how fast it is fed to the model. Live mode re-reads the sentence in progress every 0.3 s of new audio,
+but no more often than keeps those re-reads to 60% of the model's time, so at higher speeds (or on a slow device, or
+in a long sentence) the tentative text updates less often instead of falling behind; committed sentences always go
+first. On an M-series laptop with Nano, the Kennedy clip at 3× kept the model under 62% busy and the committed text
+within one sentence of the audio.
 
 The transcript is one view (`app/transcript.js`) with two presets. Both lay words out in rows with an optional
 strip of waveform above each row and the speakers marked; they differ in what sets a word's place along its row:
