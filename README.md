@@ -142,6 +142,13 @@ Word/char error on the model card's 28 FLEURS test clips (14 languages), verbati
 | q4-b64 (asym, block 64) | 283 MB | 2.03% | 18.09% |
 | 4-bit symmetric, block 32 | ~300 MB | 3.44% | 18.73% |
 
+What changed in the default q4 (`scripts/check_onnx.py onnx/q4`): 21 of the 28 clips are identical to fp32. Of the
+other 7, four are case or punctuation only (two Greek proper nouns lower-cased, a full stop added, a colon dropped),
+and three change words, each time to the human reference's version: French "émigrant" → "immigrant", Dutch
+"Niet-Anvalsverdrag" → "Niet-Aanvalsverdrag", Chinese "二十九岁" → "29岁" (that clip also spells a transliterated
+name differently; both spellings are wrong). Those three are why q4 scores slightly better against the references;
+with 28 clips that is luck, not a gain.
+
 The larger model on the same clips: its published outputs score 17.03% against the human references (Nano's:
 17.76%), and large q4 scores 16.63% (1.27 GB download, 2.15% from its reference outputs). On this small set the
 bigger model is about one point better.
