@@ -5,6 +5,8 @@ import type { ChunkTiming, DecoderDevice, Device, Manifest } from "./asr.ts";
 import { SAMPLE_RATE } from "./features.ts";
 import { decodeAudio } from "./decode.ts";
 import { fingerprint, transcriptKey, loadTranscript, saveTranscript } from "./store.ts";
+import { searchPodcasts, episodesOf, readFeed, fetchAudio, isAudioUrl, Blocked } from "./podcasts.ts";
+import type { Podcast, Episode } from "./podcasts.ts";
 import { LiveSession, wavBlob } from "./live.ts";
 import { runBenchmark, formatResults, deviceInfo } from "./benchmark.ts";
 import { Overview } from "./overview.ts";
@@ -35,7 +37,7 @@ declare global {
 type Source = "mic" | "tab" | "media";
 type Pace = "live" | "ahead";
 type Preset = "script" | "timeline";
-type MediaKind = "example" | "file" | "recording";
+type MediaKind = "example" | "file" | "recording" | "podcast";
 /** A demo clip's sidecar JSON: its title, where it comes from, and voice prints of the people in it. */
 interface MediaMeta { title: string; source: string; url: string; voices?: SeedVoice[] }
 interface LoadedMedia { blob: Blob; audio: Float32Array; meta: MediaMeta | null; print: string | null } // print: null for a recording, which isn't kept
@@ -48,6 +50,8 @@ interface MediaItem {
   name?: string;
   blob?: Blob;
   loaded?: LoadedMedia;
+  /** a podcast episode: where its audio came from, for links */
+  episode?: Episode;
 }
 type StageKey = "features" | "encoder" | "decoder" | "align";
 interface RunStats { audioS: number; totalS: number; features: number; encoder: number; decoder: number; align: number; tokens: number }
@@ -397,12 +401,12 @@ let mediaCount = 0;
 const mediaPicker = new Picker($<HTMLButtonElement>("mediaBtn"), {
   label: "Media to transcribe",
   onPick: (id) => { if (!MEDIA.find((m) => m.id === id)?.kind) localStorage.setItem("media", id); },
-  onAction: () => $("file").click(), // inside the click, so the browser allows the file dialog
+  onAction: (id) => (id === "podcast" ? openPodcasts() : $("file").click()), // inside the click, so the browser allows the file dialog
 });
 function mediaOptions(select: string | null) {
-  const kinds: [string, MediaKind][] = [["Examples", "example"], ["Opened here", "file"], ["Recorded here", "recording"]];
+  const kinds: [string, MediaKind][] = [["Examples", "example"], ["Podcasts", "podcast"], ["Opened here", "file"], ["Recorded here", "recording"]];
   const groups: PickerGroup[] = kinds.map(([label, kind]) => ({ label, items: MEDIA.filter((m) => (m.kind || "example") === kind) }));
-  mediaPicker.set([...groups, { items: [{ id: "open", label: "Open a file…", action: true }] }], select);
+  mediaPicker.set([...groups, { items: [{ id: "open", label: "Open a file…", action: true }, { id: "podcast", label: "Find a podcast…", action: true }] }], select);
 }
 mediaOptions(localStorage.getItem("media"));
 async function loadMedia(m: MediaItem): Promise<LoadedMedia> {
@@ -413,11 +417,15 @@ async function loadMedia(m: MediaItem): Promise<LoadedMedia> {
   }
   return m.loaded;
 }
+const hoursMinutes = (s: number) => (s < 3600 ? `${Math.max(1, Math.round(s / 60))} min` : `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min`);
 const minutes = (s: number) => (s < 90 ? `${Math.round(s)} s` : `${(s / 60).toFixed(1)} min`);
 function addMedia(item: MediaItem) {
   MEDIA.push(item);
-  const recs = MEDIA.filter((m) => m.kind === "recording"); // keep the last three recordings
-  if (recs.length > 3) MEDIA.splice(MEDIA.indexOf(recs[0]), 1);
+  // keep the last three recordings and two episodes (an hour of podcast is about 300 MB here, audio and all)
+  for (const [kind, keep] of [["recording", 3], ["podcast", 2]] as const) {
+    const items = MEDIA.filter((m) => m.kind === kind);
+    if (items.length > keep) MEDIA.splice(MEDIA.indexOf(items[0]), 1);
+  }
   mediaOptions(item.id);
 }
 
@@ -578,13 +586,17 @@ if (params.get("full") === "1") setFull(true); // the window, not the screen: th
 
 // ---- links: Copy link writes the page's state as a URL that recreates it --------------------------------------
 /** The example being shown, if the media is one (a file or a recording can't go in a link). */
-const exampleShown = () => (source === "media" ? MEDIA.find((m) => m.id === mediaPicker.value && !m.kind) : undefined);
+const exampleShown = () => (source === "media" ? MEDIA.find((m) => m.id === mediaPicker.value && (!m.kind || m.kind === "podcast")) : undefined);
 function stateLink() {
   const p = new URLSearchParams();
   for (const k of ["model", "device", "decoder", "encoder", "models"]) { const v = params.get(k); if (v) p.set(k, v); } // the engine
   p.set("source", source);
   const ex = exampleShown();
-  if (source === "media") { if (ex) p.set("media", ex.id); p.set("pace", pace); }
+  if (source === "media") {
+    if (ex?.episode) { p.set("episode", ex.episode.url); p.set("title", ex.episode.title); if (ex.episode.podcast) p.set("podcast", ex.episode.podcast); }
+    else if (ex) p.set("media", ex.id);
+    p.set("pace", pace);
+  }
   p.set("view", preset);
   if (preset === "script") p.set("wave", $<HTMLInputElement>("wave").checked ? "1" : "0");
   else p.set("line", $<HTMLInputElement>("tlFit").checked ? "1" : "0");
@@ -608,11 +620,118 @@ $("link").onclick = async () => {
 };
 /** Once the model is ready: a link with run=1 transcribes its example (run ahead) and plays from t. */
 async function fromLink() {
-  if (params.get("run") !== "1" || !exampleShown() || pace !== "ahead" || busy || live) return;
+  const ep = params.get("episode");
+  if (params.get("run") !== "1" || (!exampleShown() && !ep) || pace !== "ahead" || busy || live) return;
   const t = Number(params.get("t")) || 0;
-  wantFrom = t; // transcribed from here first, earlier audio after
   if (t > 0) player.addEventListener("loadedmetadata", () => seek(t), { once: true });
+  if (ep && /^https?:/.test(ep)) return openEpisode({ url: ep, title: params.get("title") || "Episode", podcast: params.get("podcast") || "" }, t);
+  wantFrom = t; // transcribed from here first, earlier audio after
   await startMedia();
+}
+
+// ---- podcasts: found in Apple's directory, or by a feed's or episode's address ----------------------------
+const podDlg = $<HTMLDialogElement>("pod");
+let podResults: Podcast[] = [];
+const recentPods = (): Podcast[] => { try { return JSON.parse(localStorage.getItem("podcasts") || "[]"); } catch { return []; } };
+function openPodcasts() {
+  if (live || busy) return;
+  const recent = recentPods();
+  showPodcasts(recent, recent.length ? "Opened recently." : "Searches Apple's podcast directory. Episodes download to this device and are transcribed here; nothing is sent anywhere.");
+  podDlg.showModal();
+  $<HTMLInputElement>("podQuery").select();
+}
+$("podClose").onclick = () => podDlg.close();
+$("podBack").onclick = () => showPodcasts(podResults, "");
+function podRow(main: string, meta: string, art?: string) {
+  const li = document.createElement("li"), b = document.createElement("button");
+  b.type = "button";
+  if (art) { const img = document.createElement("img"); img.src = art; img.alt = ""; img.crossOrigin = "anonymous"; img.loading = "lazy"; b.append(img); }
+  else b.className = "ep";
+  const t = document.createElement("span"), m = document.createElement("span");
+  t.className = "t"; t.textContent = main; m.className = "m"; m.textContent = meta;
+  b.append(t, m);
+  li.append(b);
+  $("podList").append(li);
+  return b;
+}
+function showPodcasts(list: Podcast[], note: string) {
+  podResults = list;
+  $("podNote").textContent = note;
+  $("podBack").hidden = true;
+  $("podList").innerHTML = "";
+  for (const p of list) podRow(p.name, p.author, p.art || "data:,").onclick = () => showEpisodes(p);
+}
+async function showEpisodes(p: Podcast, eps?: Episode[]) {
+  $("podNote").textContent = `Loading ${p.name}…`;
+  $("podList").innerHTML = "";
+  $("podBack").hidden = !podResults.length;
+  try { eps ??= await episodesOf(p); } catch (e) { return podFail(e, "its feed"); }
+  localStorage.setItem("podcasts", JSON.stringify([p, ...recentPods().filter((x) => x.feed !== p.feed)].slice(0, 6)));
+  $("podNote").textContent = eps.length ? `${p.name}: the latest ${eps.length === 1 ? "episode" : `${eps.length} episodes`}.` : `${p.name} has no episodes to play.`;
+  const date = (d?: number) => (d ? new Date(d).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "");
+  for (const e of eps) podRow(e.title, [date(e.date), e.duration ? hoursMinutes(e.duration) : ""].filter(Boolean).join(", ")).onclick = () => {
+    podDlg.close();
+    openEpisode(e);
+  };
+}
+function podFail(e: unknown, what: string) {
+  $("podNote").innerHTML = "";
+  const err = document.createElement("span");
+  err.className = "err";
+  err.textContent = e instanceof Blocked ? `That host doesn't let other pages read ${what}.` : `That didn't work (${asError(e).message}).`;
+  $("podNote").append(err);
+}
+$("podForm").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const q = $<HTMLInputElement>("podQuery").value.trim();
+  if (!q) return;
+  let url: URL | null = null;
+  try { url = /^https?:\/\//i.test(q) ? new URL(q) : null; } catch { /* not an address */ }
+  if (url && isAudioUrl(url.href)) {
+    podDlg.close();
+    return openEpisode({ url: url.href, title: decodeURIComponent(url.pathname.split("/").pop() || "Episode"), podcast: url.host });
+  }
+  $("podNote").textContent = url ? "Reading the feed…" : "Searching…";
+  $("podList").innerHTML = "";
+  $("podBack").hidden = true;
+  try {
+    if (url) { const f = await readFeed(url.href); podResults = []; return showEpisodes(f.podcast, f.episodes); }
+    const found = await searchPodcasts(q);
+    showPodcasts(found, found.length ? "" : "Nothing found. A feed's address works too.");
+  } catch (e) { podFail(e, url ? "its feed" : "the directory"); }
+};
+
+/** Downloads an episode and transcribes it at the chosen pace (from `from` first, when running ahead). */
+async function openEpisode(e: Episode, from = 0) {
+  if (live || busy) return;
+  busy = true; updateButtons();
+  setSource("media");
+  const status = $("status"), ctl = new AbortController();
+  const cancel = document.createElement("button");
+  cancel.className = "again"; cancel.textContent = "Cancel"; cancel.onclick = () => ctl.abort();
+  status.textContent = `Downloading ${e.title}…`;
+  let blob: Blob;
+  try {
+    blob = await fetchAudio(e.url, (got, total) => {
+      status.textContent = `Downloading ${e.title}: ${Math.round(got / 1e6)}${total ? ` of ${Math.round(total / 1e6)}` : ""} MB. `;
+      status.append(cancel);
+    }, ctl.signal);
+  } catch (err) {
+    busy = false; updateButtons();
+    if (ctl.signal.aborted) { status.textContent = ""; return; }
+    if (!(err instanceof Blocked)) return fail(`The episode could not be downloaded (${asError(err).message}).`);
+    status.innerHTML = "";
+    const msg = document.createElement("span"), a = document.createElement("a");
+    msg.className = "err";
+    msg.textContent = `${new URL(e.url).host} doesn't let other pages read its audio. `;
+    a.href = e.url; a.target = "_blank"; a.rel = "noopener"; a.textContent = "Download the episode";
+    status.append(msg, a, document.createTextNode(", then drop the file here."));
+    return;
+  }
+  busy = false;
+  addMedia({ id: `pod${++mediaCount}`, kind: "podcast", label: e.title, name: e.title, blob, episode: e });
+  wantFrom = from;
+  if (asr) startMedia();
 }
 addEventListener("keydown", (e) => { if (e.key === "Escape" && transcriptBox().classList.contains("full") && !document.fullscreenElement) setFull(false); });
 

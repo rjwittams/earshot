@@ -265,6 +265,24 @@
   .opt .why { grid-column: 2 / 4; color: var(--graphite); font-size: 13px; }
   .opt .stored { font-size: 12px; color: var(--tape); white-space: nowrap; }
   .opt .remove { font-size: 12px; background: none; border: 0; padding: 0; color: var(--graphite); text-decoration: underline; cursor: pointer; }
+  /* podcast dialog */
+  .pod { padding: 20px 22px; display: flex; flex-direction: column; max-height: calc(100dvh - 26px); box-sizing: border-box; }
+  dialog .pod-search { display: flex; gap: 8px; margin: 10px 0 8px; padding: 0; }
+  .pod-search input { flex: 1; min-width: 0; padding: 7px 10px; border: 1px solid var(--rule); border-radius: 8px; background: var(--paper); }
+  .pod-search input:focus-visible { outline: 2px solid var(--tape); outline-offset: 1px; }
+  .pod .lede { font-size: 13px; margin: 0 0 6px; }
+  .pod-back { align-self: flex-start; background: none; border: 0; padding: 0 0 6px; color: var(--tape); cursor: pointer; font-size: 13px; }
+  .pod-back::before { content: "‹ "; }
+  .pod-list { list-style: none; margin: 0; padding: 0; overflow-y: auto; min-height: 0; border-top: 1px solid var(--rule); }
+  .pod-list li { border-bottom: 1px solid var(--rule); }
+  .pod-list button { display: grid; grid-template-columns: auto 1fr; gap: 1px 12px; align-items: center; width: 100%; padding: 9px 4px;
+    background: none; border: 0; text-align: left; cursor: pointer; border-radius: 6px; }
+  .pod-list button:hover, .pod-list button:focus-visible { background: var(--tape-soft); outline: none; }
+  .pod-list img { grid-row: span 2; width: 44px; height: 44px; border-radius: 6px; object-fit: cover; background: var(--rule); }
+  .pod-list .t { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pod-list .m { color: var(--graphite); font-size: 13px; }
+  .pod-list .ep { grid-template-columns: 1fr; }
+  .pod-list .ep .t { white-space: normal; font-weight: 550; }
   .dialog-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 18px; }
   .dialog-actions .primary { background: var(--tape); color: var(--on-tape); border-color: var(--tape); font-weight: 600; }
 
@@ -450,6 +468,20 @@
       <button class="btn primary" value="apply" id="engineApply">Load</button>
     </div>
   </form>
+</dialog>
+
+<dialog id="pod" aria-labelledby="podTitle">
+  <div class="pod">
+    <h2 id="podTitle">Find a podcast</h2>
+    <form id="podForm" class="pod-search" role="search">
+      <input id="podQuery" type="search" placeholder="A podcast's name, or a feed or episode address" autocomplete="off" aria-label="Podcast name or address">
+      <button class="btn">Search</button>
+    </form>
+    <p class="lede" id="podNote"></p>
+    <button type="button" class="pod-back" id="podBack" hidden>All results</button>
+    <ul class="pod-list" id="podList"></ul>
+    <div class="dialog-actions"><button type="button" class="btn" id="podClose">Close</button></div>
+  </div>
 </dialog>
 
 <div id="drop" hidden>Drop to transcribe</div>

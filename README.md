@@ -195,8 +195,8 @@ transcribed first and the rest filled in around it (Copy link includes the playb
 remembered like ones chosen on the page. Files and recordings stay on the device, so a link can't include them.
 
 
-The audio comes from the microphone, another tab (or the screen), or media: an example, a file opened or dropped
-on the page, or an earlier recording. The media menu (`src/picker.ts`, a small listbox) ends with "Open a file…",
+The audio comes from the microphone, another tab (or the screen), or media: an example, a podcast episode, a file
+opened or dropped on the page, or an earlier recording. The media menu (`src/picker.ts`, a small listbox) ends with "Open a file…",
 which a native select can't offer reliably: the file dialog has to open inside the click that asked for it. With
 more than one microphone, a second menu picks the input. The browser hides their names until the page may use the
 microphone, so the menu offers "Show their names…" (it asks once) or fills them in after the first recording. The
@@ -214,6 +214,31 @@ but no more often than keeps those re-reads to 60% of the model's time, so at hi
 in a long sentence) the tentative text updates less often instead of falling behind; committed sentences always go
 first. On an M-series laptop with Nano, the Kennedy clip at 3× kept the model under 62% busy and the committed text
 within one sentence of the audio.
+
+### Podcasts and long recordings
+
+"Find a podcast…" in the media menu searches Apple's podcast directory, or takes a feed's or an episode's address,
+and lists the latest episodes (`src/podcasts.ts`). Choosing one downloads it to the page and transcribes it at the
+chosen pace; Copy link then includes the episode's address, so a link opens that episode at that moment. Apple's
+search and episode lookup answer any page, and so do most feeds and audio hosts (Simplecast, Megaphone, Libsyn,
+Transistor, Substack, the BBC: 11 of 15 popular podcasts in a check). Where a host doesn't, the browser won't let the
+page read the audio, and the page says so and offers the episode to download and drop on the page instead.
+
+Decoding a whole file at once (`decodeAudioData`) keeps every channel at the file's own rate until it's done: a
+one-hour stereo MP3 peaked at 2.7 GB and a 2.7-hour one at 7.3 GB, enough to lose the tab on a tablet. MP3 is a run
+of self-contained frames, so `src/decode.ts` decodes it a minute at a time, starting each piece half a second early
+and matching the overlap against what's already decoded. Pieces start where the input and 16 kHz sample grids meet
+(every 49 frames at 44.1 kHz), so the seams don't drift: an hour matches the whole-file decode with no offset at
+the end. The 2.7-hour file now peaks at 833 MB, most of it the 16 kHz audio itself. Other formats are still decoded
+whole. Running ahead, the transcript is redrawn at most a fifth of the time (redrawing costs more as it grows), and
+an hour on Nano on an M4 takes about 66 s, decoding included.
+
+Transcripts are kept on the device (IndexedDB, `src/store.ts`), per audio (its size and a hash of its first and
+last MB) and per model, language and clean or verbatim. Opening the same audio again shows its transcript at once,
+with a button to transcribe it again, and a run that was interrupted carries on with the chunks it hadn't done.
+Speakers aren't kept; they're labelled again from the audio. The last 40 transcripts are kept.
+
+### The transcript view
 
 The transcript is one view (`src/transcript.ts`) with two presets. Both lay words out in rows with an optional
 strip of waveform above each row and the speakers marked; they differ in what sets a word's place along its row:
