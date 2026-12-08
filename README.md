@@ -215,6 +215,14 @@ in a long sentence) the tentative text updates less often instead of falling beh
 first. On an M-series laptop with Nano, the Kennedy clip at 3× kept the model under 62% busy and the committed text
 within one sentence of the audio.
 
+### When the model downloads
+
+A model already stored on the device loads as the page opens. Otherwise the page says how much it would download
+(Nano is 286 MB with the fp16 encoder, 310 MB on GPUs without 16-bit shaders) and waits: the first Transcribe, a
+dropped file or a podcast episode downloads it and carries on, and so does "Download now". The microphone and tab
+need another press once it's ready (the browser only lets a click start them). A model chosen in the engine dialog
+loads at once. The check fetches only the model's manifest and looks for its files in the page's storage.
+
 ### Podcasts and long recordings
 
 "Find a podcast…" in the media menu searches Apple's podcast directory, or takes a feed's or an episode's address,

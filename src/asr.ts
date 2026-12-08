@@ -117,6 +117,47 @@ export async function storedModels(dirs: Record<string, string>): Promise<Record
   return out;
 }
 
+/** Which of a model's files a device loads: the hand-written decoder on WebGPU (if the model has one), and the fp16
+ * encoder where WebGPU has shader-f16 (~1.7x faster, same accuracy on the test clips), fp32 otherwise. encoder
+ * "fp16" or "fp32" forces one (fp16 still needs shader-f16). */
+function pickFiles(manifest: Manifest, webgpu: GPUAdapter | null, decoderDevice: DecoderDevice | null, encoder: "fp16" | "fp32" | null) {
+  const device: Device = webgpu ? "webgpu" : "wasm";
+  let dec: DecoderDevice = decoderDevice || (device === "webgpu" && manifest.files["decoder.bin"] ? "custom" : device);
+  if (dec === "custom" && (device !== "webgpu" || !manifest.files["decoder.bin"])) dec = device;
+  const f16 = webgpu?.features?.has("shader-f16") && manifest.files["encoder-fp16.onnx"] && encoder !== "fp32";
+  const encoderFile: EncoderFile = f16 ? "encoder-fp16.onnx" : "encoder.onnx";
+  // a model file may keep its weights in "<name>.data" (see load)
+  const withData = (f: string) => (manifest.files[`${f}.data`] ? [f, `${f}.data`] : [f]);
+  const files = [...withData(encoderFile), ...(dec === "custom" ? ["decoder.bin", "decoder.json"] : withData("decoder.onnx")), ...withData("align.onnx")];
+  return { decoderDevice: dec, encoderFile, files };
+}
+
+/** What loading the model under `dir` would download on this device, without downloading it: the bytes still to
+ * fetch (0 when every file is stored here already). Fetches only its manifest. */
+export async function modelDownload(dir: string, { device = "auto", decoderDevice = null, encoder = null }: Pick<LoadOptions, "device" | "decoderDevice" | "encoder"> = {}) {
+  const webgpu = device !== "wasm" && "gpu" in navigator ? await navigator.gpu.requestAdapter().catch(() => null) : null;
+  const manifest: Manifest = await (await fetch(`${dir}manifest.json`, { cache: "no-store" })).json();
+  const { files } = pickFiles(manifest, webgpu, decoderDevice ?? null, encoder ?? null);
+  const opfs = await opfsDir();
+  let cache: Cache | null = null;
+  try { cache = await caches.open(CACHE_NAME); } catch { /* no Cache API */ }
+  let bytes = 0;
+  for (const f of files) {
+    const url = `${dir}${f}`, { sha256, size = 0 } = manifest.files[f];
+    let here = false;
+    if (opfs) {
+      try {
+        const name = storeName(url, sha256);
+        const ok = await (await (await opfs.getFileHandle(name + ".ok")).getFile()).text();
+        here = String((await (await opfs.getFileHandle(name)).getFile()).size) === ok;
+      } catch { /* not stored */ }
+    }
+    if (!here && cache) here = !!(await cache.match(`${url}?v=${sha256.slice(0, 16)}`).catch(() => null));
+    if (!here) bytes += size;
+  }
+  return bytes;
+}
+
 /** Delete every stored file of the model under `dirUrl` (it downloads again next time it's used). */
 export async function deleteStoredModel(dirUrl: string): Promise<void> {
   const dir = await opfsDir();
@@ -266,13 +307,10 @@ export class Transcriber implements ChunkTranscriber {
     // ("custom" is the default on WebGPU; ?decoder=webgpu picks ONNX Runtime's)
     const manifest: Manifest = await (await fetch(`${dir}manifest.json`, { cache: "no-store" })).json();
     t.manifest = manifest;
-    t.decoderDevice = decoderDevice || (t.device === "webgpu" && manifest.files["decoder.bin"] ? "custom" : t.device);
-    if (t.decoderDevice === "custom" && (t.device !== "webgpu" || !manifest.files["decoder.bin"])) t.decoderDevice = t.device;
+    const pick = pickFiles(manifest, webgpu || null, decoderDevice, encoder);
+    t.decoderDevice = pick.decoderDevice;
     const custom = t.decoderDevice === "custom";
-    // fp16 encoder where WebGPU has shader-f16 (~1.7x faster, same accuracy on the test clips); fp32 otherwise
-    // (encoder: "fp16" or "fp32" forces one; fp16 still needs shader-f16)
-    const f16 = (webgpu || null)?.features?.has("shader-f16") && manifest.files["encoder-fp16.onnx"] && encoder !== "fp32";
-    t.encoderFile = f16 ? "encoder-fp16.onnx" : "encoder.onnx";
+    t.encoderFile = pick.encoderFile;
     // A model file may keep its weights in "<name>.data": ONNX Runtime then uploads them straight to the GPU
     // instead of copying them through its WebAssembly heap, which never shrinks (~450 MB less memory for Nano).
     type Bufs = Record<string, Uint8Array<ArrayBuffer>>;
@@ -286,7 +324,7 @@ export class Transcriber implements ChunkTranscriber {
       for (const x of withData(f)) bufs[x] = (await fetchFile(x, onProg)).buf;
       return session(f, bufs, o);
     };
-    const files = [...withData(t.encoderFile), ...(custom ? ["decoder.bin", "decoder.json"] : withData("decoder.onnx")), ...withData("align.onnx")];
+    const files = pick.files;
     const progress = Object.fromEntries(files.map((f) => [f, [0, 0]]));
     const report = () => {
       const sum = (i: number) => files.reduce((a, f) => a + progress[f][i], 0);

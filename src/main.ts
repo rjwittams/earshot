@@ -1,6 +1,6 @@
 // The demo page. meters.js must load first: it counts GPU and WebAssembly memory as they are created.
 import { snapshot, trackModel, trackRuns } from "./meters.ts";
-import { Transcriber, LANGUAGES, storedModels, deleteStoredModel } from "./asr.ts";
+import { Transcriber, LANGUAGES, storedModels, deleteStoredModel, modelDownload } from "./asr.ts";
 import type { ChunkTiming, DecoderDevice, Device, Manifest } from "./asr.ts";
 import { SAMPLE_RATE } from "./features.ts";
 import { decodeAudio } from "./decode.ts";
@@ -88,6 +88,9 @@ for (const l of LANGUAGES) $("lang").append(new Option(names.of(l), l));
 if (LANGUAGES.includes(params.get("lang") || "")) $<HTMLSelectElement>("lang").value = params.get("lang")!;
 if (params.get("style") === "clean") $<HTMLSelectElement>("mode").value = "clean";
 
+// the model: being checked for on this device, waiting for a click to download, or loading (see loadModel)
+let modelWait: "check" | "click" | "loading" = "check";
+let afterLoad: (() => void) | null = null;
 let asr: Transcriber | null = null, audio: Float32Array | null = null, audioName = "audio", segments: Segment[] = [], busy = false,
   live: LiveSession | null = null, lastRun: RunStats | null = null, lastLive: { latencyMs: number } | null = null;
 window.app = { get asr() { return asr; }, get segments() { return segments; }, get view() { return tview; }, get speakers() { return speakers; }, snapshot }; // for the console and tests
@@ -355,14 +358,29 @@ const modelDir = (id: string) => (localModels || !HUB[id] ? `models/${id}/` : HU
 const modelName = (id: string) => MODELS.find((m) => m.id === id)?.name || id;
 $("engineName").textContent = modelName(choice.model);
 
-const t0 = performance.now();
-Transcriber.load({
+// The model loads at once if it's stored on this device (or was just chosen in the engine dialog). Otherwise the
+// page says how much it downloads and waits for something that needs it: Transcribe, Start listening, a dropped file
+// or a podcast episode (or "Download now"). Nothing else on the page changes, so nothing moves.
+/** Runs then once the model is ready, downloading it first if need be. */
+function withModel(then: () => void) {
+  if (asr) return then();
+  afterLoad = then;
+  if (modelWait === "click") loadModel();
+}
+let t0 = 0, modelBytes = -1; // what's left to download (-1: not known)
+function loadModel() {
+  modelWait = "loading";
+  updateButtons();
+  $("modelStatus").textContent = `Loading ${modelName(choice.model)}…`;
+  t0 = performance.now();
+  Transcriber.load({
   model: choice.model,
   dir: modelDir(choice.model),
   device: choice.device === "wasm" ? "wasm" : "auto",
   decoderDevice: choice.decoder,
   encoder: choice.encoder,
   onProgress: (got, total) => {
+    if (!modelBytes) return; // all stored here: "Loading…" says it
     $("modelStatus").textContent = `Downloading ${modelName(choice.model)}: ${Math.round(got / 1e6)}${total ? ` of ${Math.round(total / 1e6)}` : ""} MB. This happens once; afterwards it loads from this device.`;
     if (total) $("modelBar").style.width = `${(100 * got) / total}%`;
   },
@@ -386,7 +404,9 @@ Transcriber.load({
   if (ortSize) $("benchOrtSize").textContent = `~${Math.round(ortSize / 1e6)} MB`;
   updateButtons();
   readout();
-  fromLink();
+  const then = afterLoad;
+  afterLoad = null;
+  if (then) then(); else fromLink();
 }).catch((e) => {
   console.error(e);
   $("modelStatus").innerHTML = "";
@@ -395,6 +415,25 @@ Transcriber.load({
   err.textContent = `The model could not load: ${asError(e).message}. Try Change to pick the CPU or a smaller model.`;
   $("modelStatus").append(err);
 });
+}
+(async () => {
+  const chosen = sessionStorage.getItem("loadModel") === "1"; // Load in the engine dialog
+  sessionStorage.removeItem("loadModel");
+  const opts = { device: choice.device === "wasm" ? "wasm" as const : "auto" as const, decoderDevice: choice.decoder, encoder: choice.encoder };
+  // -1: not known (chosen just now, development files, or the check failed: just load, and say why it can't)
+  const bytes = chosen || localModels ? -1 : await modelDownload(modelDir(choice.model), opts).catch(() => -1);
+  modelBytes = bytes;
+  if (bytes <= 0 || afterLoad) return loadModel(); // stored, unknown, or asked for while this was checking
+  modelWait = "click";
+  updateButtons();
+  const st = $("modelStatus"), now = document.createElement("button");
+  const size = bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.round(bytes / 1e6)} MB`;
+  st.textContent = `${modelName(choice.model)} (${size}) downloads when you first transcribe, then stays on this device. `;
+  now.className = "again";
+  now.textContent = "Download now";
+  now.onclick = () => { if (modelWait === "click") loadModel(); };
+  st.append(now);
+})();
 
 function updateButtons() {
   const idle = asr && !busy && !live;
@@ -402,7 +441,7 @@ function updateButtons() {
   mediaPicker.disabled = !!live || busy;
   micPicker.disabled = !!live || busy;
   const st = $<HTMLButtonElement>("start");
-  st.disabled = !asr || (busy && !live) || (source === "tab" && !canShareTab);
+  st.disabled = (!asr && modelWait !== "click") || (busy && !live) || (source === "tab" && !canShareTab);
   st.classList.toggle("on", !!live);
   st.textContent = live ? "Stop" : source === "mic" ? "Start listening" : source === "tab" ? "Choose a tab…"
     : pace === "live" ? "Play and transcribe" : busy ? "Transcribing…" : "Transcribe";
@@ -518,6 +557,13 @@ for (const r of document.querySelectorAll<HTMLInputElement>("input[name=source]"
 for (const r of document.querySelectorAll<HTMLInputElement>("input[name=pace]")) r.onchange = () => { pace = r.value as Pace; localStorage.setItem("pace", pace); setSource("media"); };
 
 $("start").onclick = () => {
+  if (!asr) { // the first use downloads the model; media carries on once it's ready, sources need another click
+    if (modelWait !== "click") return;
+    if (source !== "media") afterLoad = () => { $("modelStatus").append(` Press ${$("start").textContent} to begin.`); };
+    else if (params.get("run") === "1") afterLoad = fromLink; // a link's example or episode, from its t
+    else afterLoad = () => { wantFrom = 0; startMedia(); };
+    return loadModel();
+  }
   if (live) return toggleLive();
   if (source === "mic") return toggleLive(); // starts the microphone synchronously inside the click (iOS)
   if (source === "tab") return toggleLive(null, { tab: true });
@@ -567,7 +613,7 @@ function openFile(f: File) {
   addMedia({ id: `file${++mediaCount}`, kind: "file", label: f.name, name: f.name, blob: f });
   setSource("media");
   wantFrom = 0;
-  if (asr) startMedia();
+  withModel(startMedia);
 }
 $("file").onchange = (e) => {
   const inp = e.target as HTMLInputElement; // the file input
@@ -765,7 +811,7 @@ async function openEpisode(e: Episode, from = 0) {
   busy = false;
   addMedia({ id: `pod${++mediaCount}`, kind: "podcast", label: e.title, name: e.title, blob, episode: e });
   wantFrom = from;
-  if (asr) startMedia();
+  withModel(startMedia);
 }
 addEventListener("keydown", (e) => { if (e.key === "Escape" && transcriptBox().classList.contains("full") && !document.fullscreenElement) setFull(false); });
 
@@ -1210,6 +1256,7 @@ $("engine").addEventListener("close", () => {
     if (v("decoder") === "webgpu") p.set("decoder", "webgpu");
     if (v("encoder") === "fp32") p.set("encoder", "fp32");
   }
+  sessionStorage.setItem("loadModel", "1"); // chosen here: load it straight away
   location.search = p.toString();
 });
 
