@@ -1,23 +1,25 @@
 // node --test tests/speakers.test.mjs — saved voices (several prints per name) and merging speakers by name.
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import type { Word } from "../src/types.ts";
 
-const store = new Map();
-globalThis.localStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)) };
-const { Speakers, cosine } = await import("../app/speakers.js");
+const store = new Map<string, string>();
+// only what speakers.ts uses
+globalThis.localStorage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => { store.set(k, String(v)); } } as Storage;
+const { Speakers, cosine } = await import("../src/speakers.ts");
 
 // prints are 256-d unit vectors; a voice is a direction, a recording condition nudges it
-const unit = (v) => { const n = Math.hypot(...v); return v.map((x) => x / n); };
-const axis = (i, j = null, mix = 0) => unit(Array.from({ length: 256 }, (_, k) => (k === i ? 1 - mix : 0) + (k === j ? mix : 0)));
+const unit = (v: number[]) => { const n = Math.hypot(...v); return v.map((x) => x / n); };
+const axis = (i: number, j: number | null = null, mix = 0) => unit(Array.from({ length: 256 }, (_, k) => (k === i ? 1 - mix : 0) + (k === j ? mix : 0)));
 const ALICE_MIC = axis(0), ALICE_TAB = axis(0, 1, 0.6), ALICE_FAR = axis(0, 1, 0.7), BOB = axis(5);
 
 /** A Speakers whose model returns the print queued for each phrase. */
-function session(prints) {
+function session(prints: number[][]) {
   const queue = [...prints];
-  return new Speakers({ embed: async () => Float32Array.from(queue.shift()) });
+  return new Speakers({ embed: async () => Float32Array.from(queue.shift()!) });
 }
 // one segment per print: a 2 s phrase each
-const segs = (n) => Array.from({ length: n }, (_, i) => ({ start: i * 3, end: i * 3 + 2, words: [{ text: "hello.", start: i * 3, end: i * 3 + 2 }] }));
+const segs = (n: number): { start: number; end: number; words: Word[] }[] => Array.from({ length: n }, (_, i) => ({ start: i * 3, end: i * 3 + 2, words: [{ text: "hello.", start: i * 3, end: i * 3 + 2 }] }));
 const audioOf = () => new Float32Array(0);
 
 beforeEach(() => store.clear());

@@ -7,10 +7,10 @@ export const NMEL = 80;
 const FLT_EPS = 1.1920928955078125e-7;
 
 const hamming = Float64Array.from({ length: WIN }, (_, i) => 0.54 - 0.46 * Math.cos((2 * Math.PI * i) / (WIN - 1)));
-const mel = (f) => 1127 * Math.log(1 + f / 700);
+const mel = (f: number) => 1127 * Math.log(1 + f / 700);
 // triangular filters over FFT bins 0..255, as torchaudio.compliance.kaldi.get_mel_banks
 const banks = (() => {
-  const lo = mel(LOW_HZ), hi = mel(SR / 2), d = (hi - lo) / (NMEL + 1), out = [];
+  const lo = mel(LOW_HZ), hi = mel(SR / 2), d = (hi - lo) / (NMEL + 1), out: { w: Float64Array; first: number; last: number }[] = [];
   for (let m = 0; m < NMEL; m++) {
     const l = lo + m * d, c = l + d, r = c + d, w = new Float64Array(NFFT / 2);
     let first = -1, last = -1;
@@ -28,7 +28,7 @@ const banks = (() => {
 const rev = Uint16Array.from({ length: NFFT }, (_, i) => { let r = 0; for (let b = 0; b < 9; b++) r |= ((i >> b) & 1) << (8 - b); return r; });
 const cosT = Float64Array.from({ length: NFFT / 2 }, (_, i) => Math.cos((2 * Math.PI * i) / NFFT));
 const sinT = Float64Array.from({ length: NFFT / 2 }, (_, i) => -Math.sin((2 * Math.PI * i) / NFFT));
-function fft(re, im) {
+function fft(re: Float64Array, im: Float64Array) {
   for (let i = 0; i < NFFT; i++) { const j = rev[i]; if (j > i) { [re[i], re[j]] = [re[j], re[i]]; [im[i], im[j]] = [im[j], im[i]]; } }
   for (let size = 2; size <= NFFT; size *= 2) {
     const half = size / 2, step = NFFT / size;
@@ -41,7 +41,7 @@ function fft(re, im) {
 }
 
 /** 16 kHz Float32Array (-1..1) → { data: Float32Array(frames * 80), frames }, mean-normalised. */
-export function fbank(audio) {
+export function fbank(audio: Float32Array): { data: Float32Array; frames: number } {
   const frames = audio.length < WIN ? 0 : 1 + Math.floor((audio.length - WIN) / HOP);
   const data = new Float32Array(frames * NMEL), re = new Float64Array(NFFT), im = new Float64Array(NFFT), x = new Float64Array(WIN);
   for (let f = 0; f < frames; f++) {

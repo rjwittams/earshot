@@ -1,0 +1,6 @@
+{
+  // type-checks the tests with the sources; nothing is emitted (node runs the .ts files)
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "noEmit": true, "rootDir": ".", "types": ["@webgpu/types", "node"] },
+  "include": ["src", "tests"]
+}

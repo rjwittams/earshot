@@ -8,23 +8,39 @@ const WINDOW = 48; // processor_config: word_boundary_window_frames
 const PENALTY = 0.05; // word_boundary_penalty
 const MIN_DURATION = 6; // word_boundary_min_duration_frames
 const NO_SPACE_LANGS = new Set(["ja", "zh"]);
+import type { Word } from "./types.ts";
+import type { Tokenizer } from "./tokenizer.ts";
+
+/** A [start, end) span of frames. */
+export type Span = [start: number, end: number];
 
 // ---------------------------------------------------------------- CTC label tokenizer (BPE)
 
+/** The ctc_tokenizer.json asset. */
+export interface CtcTokenizerJson {
+  vocab: Record<string, number>;
+  merges: string[];
+  blank: number;
+}
+
 export class CtcTokenizer {
-  constructor({ vocab, merges, blank }) {
+  vocab: Map<string, number>;
+  ranks: Map<string, number>;
+  blank: number;
+  cache: Map<string, number[]>;
+  constructor({ vocab, merges, blank }: CtcTokenizerJson) {
     this.vocab = new Map(Object.entries(vocab));
     this.ranks = new Map(merges.map((m, i) => [m, i]));
     this.blank = blank;
     this.cache = new Map();
   }
 
-  static async load(url) {
-    return new CtcTokenizer(await (await fetch(url)).json());
+  static async load(url: string) {
+    return new CtcTokenizer((await (await fetch(url)).json()) as CtcTokenizerJson);
   }
 
   /** The alignment tokenizer's normalizer, after NFKC + casefold as the processor applies them. */
-  static normalize(word) {
+  static normalize(word: string) {
     let s = word.normalize("NFKC").toLowerCase().replace(/ß/g, "ss").replace(/ς/g, "σ");
     s = s.replace(/[\s\x1C-\x1F]+/g, " ");
     s = s.replace(/(?<=[\p{Nd}\p{No}])٫(?=[\p{Nd}\p{No}])/gu, ".");
@@ -34,7 +50,7 @@ export class CtcTokenizer {
     return ("▁" + s).replace(/ /g, "▁");
   }
 
-  bpe(text) {
+  bpe(text: string) {
     let parts = [...text];
     for (;;) {
       let best = Infinity, at = -1;
@@ -44,7 +60,7 @@ export class CtcTokenizer {
       }
       if (at < 0) return parts;
       const a = parts[at], b = parts[at + 1];
-      const merged = [];
+      const merged: string[] = [];
       for (let i = 0; i < parts.length; i++) {
         if (i < parts.length - 1 && parts[i] === a && parts[i + 1] === b) { merged.push(a + b); i++; }
         else merged.push(parts[i]);
@@ -54,10 +70,11 @@ export class CtcTokenizer {
   }
 
   /** CTC labels of one word, without the blank ("▁"). */
-  labels(word) {
+  labels(word: string): number[] {
     const key = word;
-    if (this.cache.has(key)) return this.cache.get(key);
-    const ids = [];
+    const hit = this.cache.get(key);
+    if (hit) return hit;
+    const ids: number[] = [];
     for (const piece of this.bpe(CtcTokenizer.normalize(word))) {
       const id = this.vocab.get(piece);
       if (id !== undefined) ids.push(id);
@@ -74,14 +91,14 @@ export class CtcTokenizer {
 
 // ---------------------------------------------------------------- words to time
 
-const isCJChar = (cp) =>
+const isCJChar = (cp: number) =>
   (cp >= 0x4e00 && cp <= 0x9fff) || (cp >= 0x3400 && cp <= 0x4dbf) || (cp >= 0x20000 && cp <= 0x2a6df) ||
   (cp >= 0x2a700 && cp <= 0x2ceaf) || (cp >= 0xf900 && cp <= 0xfaff) || (cp >= 0x2f800 && cp <= 0x2fa1f) ||
   (cp >= 0x3040 && cp <= 0x30ff) || (cp >= 0x31f0 && cp <= 0x31ff) || (cp >= 0xff66 && cp <= 0xff9f);
 
-export function isChineseOrJapanese(text) {
+export function isChineseOrJapanese(text: string) {
   const letters = [...text].filter((c) => /\p{L}/u.test(c));
-  return 2 * letters.filter((c) => isCJChar(c.codePointAt(0))).length > letters.length;
+  return 2 * letters.filter((c) => isCJChar(c.codePointAt(0)!)).length > letters.length;
 }
 
 /**
@@ -89,10 +106,10 @@ export function isChineseOrJapanese(text) {
  * the generated tokens, as the processor times them token by token (byte-fallback tokens are grouped
  * until they form whole characters).
  */
-export function splitWords(text, tokens, tokenizer, noSpace, { groupBytes = true } = {}) {
+export function splitWords(text: string, tokens: Iterable<number>, tokenizer: Tokenizer, noSpace: boolean, { groupBytes = true }: SplitOptions = {}): string[] {
   if (!noSpace) return text.normalize("NFKC").split(" ").filter(Boolean);
-  const words = [];
-  let bytes = [];
+  const words: string[] = [];
+  let bytes: number[] = [];
   for (const t of tokens) {
     if (tokenizer.special.has(t)) continue;
     const piece = tokenizer.vocab[t];
@@ -118,10 +135,10 @@ export function splitWords(text, tokens, tokenizer, noSpace, { groupBytes = true
  * logp: Float32Array [T * (L + 1)] row-major, column L is the blank. Returns the frame spans [start, end) of
  * each label, or null if the labels can't fit.
  */
-export function forcedAlign(logp, T, L) {
+export function forcedAlign(logp: Float32Array, T: number, L: number): Span[] | null {
   const C = L + 1, blank = L;
   const S = 2 * L + 1;
-  const tok = (s) => (s % 2 === 0 ? blank : (s - 1) >> 1);
+  const tok = (s: number) => (s % 2 === 0 ? blank : (s - 1) >> 1);
   const NEG = -Infinity;
   let alpha = new Float64Array(S).fill(NEG);
   const back = new Uint8Array(T * S);
@@ -155,7 +172,7 @@ export function forcedAlign(logp, T, L) {
     if (t > 0) s -= back[t * S + s];
   }
   // merge consecutive frames of the same label (torchaudio merge_tokens)
-  const spans = [];
+  const spans: Span[] = [];
   let t = 0;
   while (t < T) {
     if (path[t] === blank) { t++; continue; }
@@ -169,12 +186,14 @@ export function forcedAlign(logp, T, L) {
 
 // ---------------------------------------------------------------- word boundary placement
 
-export function placeWordBoundaries(startScores, endScores, anchors, window = WINDOW, penalty = PENALTY, minDuration = MIN_DURATION) {
+export function placeWordBoundaries(startScores: ArrayLike<number>, endScores: ArrayLike<number>, anchors: readonly Span[], window = WINDOW,
+  penalty = PENALTY, minDuration = MIN_DURATION): Span[] | null {
   if (!anchors.length) return [];
   const N = startScores.length;
   const UNR = -1e18;
-  let prevStart = 0, prevValues = null, prevBest = null, prevBestIdx = null;
-  const backs = [];
+  // prevBest and prevBestIdx are read only once prevValues is set
+  let prevStart = 0, prevValues: Float64Array | null = null, prevBest = new Float64Array(0), prevBestIdx = new Int32Array(0);
+  const backs: ([number, Int32Array] | null)[] = [];
   for (let b = 0; b < 2 * anchors.length; b++) {
     const anchor = anchors[b >> 1][b & 1];
     const low = Math.max(0, Math.floor(anchor - window));
@@ -211,13 +230,14 @@ export function placeWordBoundaries(startScores, endScores, anchors, window = WI
       prevBestIdx[i] = runIdx;
     }
   }
+  if (!prevValues) return null; // unreachable: anchors is not empty
   let arg = 0;
   for (let i = 1; i < prevValues.length; i++) if (prevValues[i] > prevValues[arg]) arg = i;
   let pos = prevStart + arg;
   const path = [pos];
   let windowStart = prevStart;
   for (let b = 2 * anchors.length - 1; b > 0; b--) {
-    const [start, idx] = backs[b];
+    const [start, idx] = backs[b]!; // only backs[0] is null
     pos = start + idx[pos - windowStart];
     windowStart = start;
     path.push(pos);
@@ -228,9 +248,19 @@ export function placeWordBoundaries(startScores, endScores, anchors, window = WI
 
 // ---------------------------------------------------------------- putting it together
 
+export interface SplitOptions { groupBytes?: boolean }
+
+/** The words to time, each with its CTC labels; the flat label list; how many labels repeat the one before. */
+export interface AlignmentTargets {
+  words: { text: string; labels: number[] }[];
+  labels: number[];
+  repeats: number;
+}
+
 /** Which words get which labels: [{ text, labels }] and the flat label list. */
-export function alignmentTargets(text, tokens, language, tokenizer, ctcTokenizer, opts) {
-  const noSpace = NO_SPACE_LANGS.has(language) || (!language && isChineseOrJapanese(text));
+export function alignmentTargets(text: string, tokens: Iterable<number>, language: string | null | undefined, tokenizer: Tokenizer,
+  ctcTokenizer: CtcTokenizer, opts?: SplitOptions): AlignmentTargets {
+  const noSpace = (!!language && NO_SPACE_LANGS.has(language)) || (!language && isChineseOrJapanese(text));
   const words = splitWords(text, tokens, tokenizer, noSpace, opts).map((w) => ({ text: w, labels: ctcTokenizer.labels(w) }));
   const labels = words.flatMap((w) => w.labels);
   let repeats = 0;
@@ -239,13 +269,14 @@ export function alignmentTargets(text, tokens, language, tokenizer, ctcTokenizer
 }
 
 /** How many 80 ms frames the CTC head has for `frames` spectrogram frames. */
-export const ctcFrames = (frames) => Math.ceil(frames / SUBSAMPLING);
+export const ctcFrames = (frames: number) => Math.ceil(frames / SUBSAMPLING);
 
 /**
  * Times the words. ctc: Float32Array [S * (L + 1)]; boundary: Float32Array [frames * 2] (log-sigmoid start/end).
  * Returns { words: [{ text, start, end }], error }.
  */
-export function timeWords({ words, labels, repeats }, ctc, S, boundary, frames) {
+export function timeWords({ words, labels, repeats }: AlignmentTargets, ctc: Float32Array, S: number, boundary: Float32Array,
+  frames: number): { words: Word[]; error: string | null } {
   if (!labels.length) return { words: [], error: null };
   const L = labels.length;
   const split = [1, 2].find((p) => S * p >= L + repeats);
@@ -264,11 +295,11 @@ export function timeWords({ words, labels, repeats }, ctc, S, boundary, frames) 
   if (!spans) return { words: [], error: "forced alignment failed" };
   const step = SUBSAMPLING / split;
   let k = 0;
-  const wordSpans = [];
+  const wordSpans: Word[] = [];
   for (const w of words) {
     const ws = spans.slice(k, k + w.labels.length);
     k += w.labels.length;
-    if (ws.length) wordSpans.push({ text: w.text, start: ws[0][0] * step, end: ws.at(-1)[1] * step });
+    if (ws.length) wordSpans.push({ text: w.text, start: ws[0][0] * step, end: ws[ws.length - 1][1] * step });
   }
   const ctcTimed = wordSpans.map((w) => ({ text: w.text, start: w.start * HOP_S, end: Math.min(w.end, frames) * HOP_S }));
   const starts = new Float64Array(frames + 1), ends = new Float64Array(frames + 1);

@@ -237,14 +237,49 @@ fn main(@builtin(local_invocation_index) li: u32) {
   if (li == 0u) { tok[0] = bi[0]; }
 }`;
 
+/** decoder.json's model sizes. */
+export interface DecoderConfig {
+  hidden: number; heads: number; kv_heads: number; head_dim: number; layers: number; inter: number; vocab: number;
+  rope_theta: number; eps: number;
+}
+/** A decoder.json tensor: bytes in decoder.bin, or a quantized matrix (its ".q", ".s", ".m" parts are tensors). */
+export type DecoderTensor = { offset: number; size: number; K?: undefined } | { K: number; N: number; block: number };
+/** decoder.json */
+export interface DecoderMeta { config: DecoderConfig; tensors: Record<string, DecoderTensor> }
+
+interface QuantWeight { q: GPUBuffer; s: GPUBuffer; m: GPUBuffer; K: number; N: number; block: number }
+interface Buffers {
+  x: GPUBuffer; h: GPUBuffer; d: GPUBuffer; qkv: GPUBuffer; q: GPUBuffer; att: GPUBuffer; gu: GPUBuffer; m: GPUBuffer;
+  logits: GPUBuffer; tok: GPUBuffer; state: GPUBuffer; k: GPUBuffer[]; v: GPUBuffer[]; cs: GPUBuffer;
+}
+type Pipelines = Record<"gemv" | "embed" | "norm" | "heads" | "attn" | "silu" | "argmax", GPUComputePipeline>;
+/** One dispatch of the step: [pipeline, bind group, workgroups]. */
+type Op = [GPUComputePipeline, GPUBindGroup, number];
+/** A uniform value: a u32, or an f32 wrapped as {f}. */
+type UniformValue = number | { f: number };
+
 export class GpuDecoder {
+  device!: GPUDevice;
+  cfg!: DecoderConfig;
+  maxp!: number;
+  W!: Record<string, QuantWeight | GPUBuffer>;
+  B!: Buffers;
+  P!: Pipelines;
+  staging!: GPUBuffer[];
+  /** where in ops the cross-attention dispatches go (null until setCross()) */
+  crossOps!: number[];
+  ops!: (Op | null)[];
+  bind!: (p: GPUComputePipeline, bufs: (GPUBuffer | GPUBufferBinding)[]) => GPUBindGroup;
+  uni!: (words: ArrayBuffer) => GPUBuffer;
+  u32f32!: (...vals: UniformValue[]) => ArrayBuffer;
+
   /**
-   * @param {GPUDevice} device the device ONNX Runtime uses (so encoder outputs can be read directly)
-   * @param {{config, tensors}} meta decoder.json
-   * @param {ArrayBuffer} bin decoder.bin
-   * @param {number} maxPositions KV cache length
+   * @param device the device ONNX Runtime uses (so encoder outputs can be read directly)
+   * @param meta decoder.json
+   * @param bin decoder.bin
+   * @param maxPositions KV cache length
    */
-  static async create(device, meta, bin, maxPositions = 512) {
+  static async create(device: GPUDevice, meta: DecoderMeta, bin: ArrayBufferLike, maxPositions = 512): Promise<GpuDecoder> {
     const g = new GpuDecoder();
     g.device = device;
     g.cfg = meta.config;
@@ -253,38 +288,34 @@ export class GpuDecoder {
     const E = c.hidden, H = c.heads, KVH = c.kv_heads, D = c.head_dim;
     if (D !== 128) throw new Error("gpu decoder assumes head_dim 128");
 
-    const upload = (bytes, usage = U.STORAGE) => {
+    const upload = (bytes: ArrayBufferView, usage: GPUBufferUsageFlags = U.STORAGE) => {
       const b = device.createBuffer({ size: Math.max(16, Math.ceil(bytes.byteLength / 16) * 16), usage: usage | U.COPY_DST, mappedAtCreation: true });
-      new Uint8Array(b.getMappedRange()).set(new Uint8Array(bytes.buffer || bytes, bytes.byteOffset || 0, bytes.byteLength));
+      new Uint8Array(b.getMappedRange()).set(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength));
       b.unmap();
       return b;
     };
-    const tensor = (name) => {
-      const t = meta.tensors[name];
+    const tensor = (name: string) => {
+      const t = meta.tensors[name] as { offset: number; size: number }; // the ".q", ".s", ".m" parts and plain tensors
       return upload(new Uint8Array(bin, t.offset, t.size));
     };
-    const W = {};
+    const W: Record<string, QuantWeight | GPUBuffer> = {};
     for (const [name, t] of Object.entries(meta.tensors)) {
       if (t.K) W[name] = { q: tensor(name + ".q"), s: tensor(name + ".s"), m: tensor(name + ".m"), K: t.K, N: t.N, block: t.block };
       else if (!/\.(q|s|m)$/.test(name)) W[name] = tensor(name);
     }
     g.W = W;
-    const buf = (n, usage = U.STORAGE) => device.createBuffer({ size: Math.max(16, n * 4), usage: usage | U.COPY_DST | U.COPY_SRC });
-    const uni = (words) => {
+    // decoder.json says which names are quantized matrices and which plain tensors
+    const wq = (n: string) => W[n] as QuantWeight, wb = (n: string) => W[n] as GPUBuffer;
+    const buf = (n: number, usage: GPUBufferUsageFlags = U.STORAGE) => device.createBuffer({ size: Math.max(16, n * 4), usage: usage | U.COPY_DST | U.COPY_SRC });
+    const uni = (words: ArrayBuffer) => {
       const b = device.createBuffer({ size: Math.max(16, words.byteLength), usage: U.UNIFORM | U.COPY_DST });
       device.queue.writeBuffer(b, 0, words);
       return b;
     };
-    const u32f32 = (...vals) => { // mixed u32 / f32 uniform: numbers are u32 unless wrapped as {f}
+    const u32f32 = (...vals: UniformValue[]) => { // mixed u32 / f32 uniform: numbers are u32 unless wrapped as {f}
       const a = new ArrayBuffer(Math.ceil(vals.length / 4) * 16), dv = new DataView(a);
       vals.forEach((v, i) => (typeof v === "object" ? dv.setFloat32(i * 4, v.f, true) : dv.setUint32(i * 4, v, true)));
       return a;
-    };
-    const B = g.B = {
-      x: buf(E), h: buf(E), d: buf(E), qkv: buf((H + 2 * KVH) * D), q: buf(H * D), att: buf(H * D),
-      gu: buf(2 * c.inter), m: buf(c.inter), logits: buf(c.vocab), tok: buf(4), state: buf(4),
-      k: [...Array(c.layers)].map(() => buf(KVH * maxPositions * D)),
-      v: [...Array(c.layers)].map(() => buf(KVH * maxPositions * D)),
     };
     // RoPE table in float64 -> f32, as interleaved (cos, sin) pairs
     const cs = new Float32Array(maxPositions * 64 * 2);
@@ -294,49 +325,55 @@ export class GpuDecoder {
         cs[(pos * 64 + i) * 2] = Math.cos(a);
         cs[(pos * 64 + i) * 2 + 1] = Math.sin(a);
       }
-    B.cs = upload(cs);
+    const B: Buffers = g.B = {
+      x: buf(E), h: buf(E), d: buf(E), qkv: buf((H + 2 * KVH) * D), q: buf(H * D), att: buf(H * D),
+      gu: buf(2 * c.inter), m: buf(c.inter), logits: buf(c.vocab), tok: buf(4), state: buf(4),
+      k: [...Array(c.layers)].map(() => buf(KVH * maxPositions * D)),
+      v: [...Array(c.layers)].map(() => buf(KVH * maxPositions * D)),
+      cs: upload(cs),
+    };
     g.staging = [0, 1].map(() => device.createBuffer({ size: 16, usage: U.MAP_READ | U.COPY_DST }));
 
-    const pipe = (code, constants = {}) => device.createComputePipeline({
+    const pipe = (code: string, constants: Record<string, number> = {}) => device.createComputePipeline({
       layout: "auto", compute: { module: device.createShaderModule({ code }), entryPoint: "main", constants },
     });
-    const P = g.P = {
-      gemv: pipe(GEMV), embed: pipe(EMBED, { E, BS: meta.tensors.emb.block }), norm: pipe(NORM, { E }), heads: pipe(HEADS), attn: pipe(ATTN),
+    const P: Pipelines = g.P = {
+      gemv: pipe(GEMV), embed: pipe(EMBED, { E, BS: wq("emb").block }), norm: pipe(NORM, { E }), heads: pipe(HEADS), attn: pipe(ATTN),
       silu: pipe(SILU, { I: c.inter }), argmax: pipe(ARGMAX, { V: c.vocab }),
     };
-    const bind = (p, bufs) => device.createBindGroup({
+    const bind = (p: GPUComputePipeline, bufs: (GPUBuffer | GPUBufferBinding)[]) => device.createBindGroup({
       layout: p.getBindGroupLayout(0),
-      entries: bufs.map((b, i) => ({ binding: i, resource: b.buffer ? b : { buffer: b } })),
+      entries: bufs.map((b, i) => ({ binding: i, resource: "buffer" in b ? b : { buffer: b } })),
     });
     // the step as a list of [pipeline, bindGroup, workgroups]
-    const ops = [];
-    const gemv = (x, w, y) => ops.push([P.gemv, bind(P.gemv, [x, w.q, w.s, w.m, y, uni(u32f32(w.K, w.N, w.block / 8))]), Math.ceil(w.N / 8)]);
-    const norm = (add, w) => ops.push([P.norm, bind(P.norm, [B.x, B.d, w, B.h, uni(u32f32(add, { f: c.eps }))]), 1]);
-    ops.push([P.embed, bind(P.embed, [B.tok, W.emb.q, W.emb.s, W.emb.m, B.x]), Math.ceil(E / WG)]);
+    const ops: (Op | null)[] = [];
+    const gemv = (x: GPUBuffer, w: QuantWeight, y: GPUBuffer) => ops.push([P.gemv, bind(P.gemv, [x, w.q, w.s, w.m, y, uni(u32f32(w.K, w.N, w.block / 8))]), Math.ceil(w.N / 8)]);
+    const norm = (add: number, w: GPUBuffer) => ops.push([P.norm, bind(P.norm, [B.x, B.d, w, B.h, uni(u32f32(add, { f: c.eps }))]), 1]);
+    ops.push([P.embed, bind(P.embed, [B.tok, wq("emb").q, wq("emb").s, wq("emb").m, B.x]), Math.ceil(E / WG)]);
     g.crossOps = [];
     for (let i = 0; i < c.layers; i++) {
       const l = `l${i}`;
-      norm(i === 0 ? 0 : 1, W[`${l}.ln1`]);
-      gemv(B.h, W[`${l}.qkv`], B.qkv);
-      ops.push([P.heads, bind(P.heads, [B.qkv, W[`${l}.qn`], W[`${l}.kn`], B.cs, B.q, B.k[i], B.v[i],
+      norm(i === 0 ? 0 : 1, wb(`${l}.ln1`));
+      gemv(B.h, wq(`${l}.qkv`), B.qkv);
+      ops.push([P.heads, bind(P.heads, [B.qkv, wb(`${l}.qn`), wb(`${l}.kn`), B.cs, B.q, B.k[i], B.v[i],
         uni(u32f32(H, KVH, 1, maxPositions, { f: c.eps })), B.state]), H + KVH]);
       ops.push([P.attn, bind(P.attn, [B.q, B.k[i], B.v[i], B.att, uni(u32f32(0, 1, H / KVH, maxPositions * D, 0, { f: D ** -0.5 })), B.state]), H]);
-      gemv(B.att, W[`${l}.o`], B.d);
-      norm(1, W[`${l}.ln2`]);
-      gemv(B.h, W[`${l}.cq`], B.qkv);
+      gemv(B.att, wq(`${l}.o`), B.d);
+      norm(1, wb(`${l}.ln2`));
+      gemv(B.h, wq(`${l}.cq`), B.qkv);
       // q-norm only (no rope, no cache): nk = 0 so every workgroup is a q head
-      ops.push([P.heads, bind(P.heads, [B.qkv, W[`${l}.cqn`], W[`${l}.cqn`], B.cs, B.q, B.k[i], B.v[i],
+      ops.push([P.heads, bind(P.heads, [B.qkv, wb(`${l}.cqn`), wb(`${l}.cqn`), B.cs, B.q, B.k[i], B.v[i],
         uni(u32f32(H, 0, 0, maxPositions, { f: c.eps })), B.state]), H]);
       g.crossOps.push(ops.length);
       ops.push(null); // cross-attention, bound per chunk in setCross()
-      gemv(B.att, W[`${l}.co`], B.d);
-      norm(1, W[`${l}.ln3`]);
-      gemv(B.h, W[`${l}.gateup`], B.gu);
+      gemv(B.att, wq(`${l}.co`), B.d);
+      norm(1, wb(`${l}.ln3`));
+      gemv(B.h, wq(`${l}.gateup`), B.gu);
       ops.push([P.silu, bind(P.silu, [B.gu, B.m]), Math.ceil(c.inter / WG)]);
-      gemv(B.m, W[`${l}.down`], B.d);
+      gemv(B.m, wq(`${l}.down`), B.d);
     }
-    norm(1, W.norm);
-    gemv(B.h, W.lm, B.logits);
+    norm(1, wb("norm"));
+    gemv(B.h, wq("lm"), B.logits);
     ops.push([P.argmax, bind(P.argmax, [B.logits, B.tok]), 1]);
     g.ops = ops;
     g.bind = bind;
@@ -346,7 +383,7 @@ export class GpuDecoder {
   }
 
   /** Point cross-attention at the encoder's K/V ([L, H, S, D] f32 GPU buffers) for the next decode(). */
-  setCross(crossK, crossV, S) {
+  setCross(crossK: GPUBuffer, crossV: GPUBuffer, S: number): void {
     if (S > MAXT) throw new Error(`encoder length ${S} > ${MAXT}`);
     const c = this.cfg, D = c.head_dim, H = c.heads;
     const size = c.layers * H * S * D * 4;
@@ -356,13 +393,13 @@ export class GpuDecoder {
     });
   }
 
-  step(pos, forcedToken, stagingIdx) {
+  step(pos: number, forcedToken: number | null, stagingIdx: number | null): void {
     const dev = this.device;
     if (forcedToken != null) dev.queue.writeBuffer(this.B.tok, 0, Uint32Array.of(forcedToken));
     dev.queue.writeBuffer(this.B.state, 0, Uint32Array.of(pos));
     const enc = dev.createCommandEncoder();
     const pass = enc.beginComputePass();
-    for (const [p, bg, n] of this.ops) {
+    for (const [p, bg, n] of this.ops as Op[]) { // setCross() has filled the cross-attention slots
       pass.setPipeline(p);
       pass.setBindGroup(0, bg);
       pass.dispatchWorkgroups(n);
@@ -372,7 +409,7 @@ export class GpuDecoder {
     dev.queue.submit([enc.finish()]);
   }
 
-  async read(i) {
+  async read(i: number): Promise<number> {
     const s = this.staging[i];
     await s.mapAsync(GPUMapMode.READ);
     const t = new Uint32Array(s.getMappedRange())[0];
@@ -381,8 +418,8 @@ export class GpuDecoder {
   }
 
   /** Greedy decode after the prompt; returns the generated token ids (without EOS). */
-  async decode(prompt, { eos = 3, maxLength = this.maxp, onToken } = {}) {
-    const out = [];
+  async decode(prompt: number[], { eos = 3, maxLength = this.maxp, onToken }: { eos?: number; maxLength?: number; onToken?: (out: number[]) => void } = {}): Promise<number[]> {
+    const out: number[] = [];
     for (let p = 0; p < prompt.length - 1; p++) this.step(p, prompt[p], null);
     // two steps in flight: step p+1 is queued (reading the argmax of step p on the GPU) while p is read back
     let pos = prompt.length - 1;

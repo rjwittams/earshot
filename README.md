@@ -11,9 +11,19 @@ The page loads them from there, except on localhost and LAN addresses, where it 
 
 ## Run
 
+The page is TypeScript in `src/`, compiled file for file into `app/js/` (no bundler); ONNX Runtime Web comes from a
+CDN through the page's import map.
+
 ```bash
-python3 scripts/serve.py 8790 app
+npm install
+npm run dev                          # tsc --watch: src/*.ts -> app/js/*.js
+python3 scripts/serve.py 8790 app    # in another terminal
 ```
+
+`npm run check` type-checks the sources and tests, `npm test` runs the tests (Node runs the `.ts` files directly),
+and `npm run build && npm run site` assembles the static site in `site/`. Pushing to `main` does all of that in
+GitHub Actions and publishes `site/` to the [Hugging Face Space](https://huggingface.co/spaces/rjwittams/earshot)
+(it needs an `HF_TOKEN` repository secret with write access to the Space).
 
 Open http://127.0.0.1:8790/. The engine button at the top right picks the model (Nano, or Transcribe 2.0
 if its files are built), the device (WebGPU or WebAssembly), the decoder (hand-written WebGPU or ONNX
@@ -22,10 +32,10 @@ The choice lives in the URL, so it can be linked: `?model=q4-b64` (smallest, slo
 `?model=q4-traced` (the original traced decoder; these three only from a local build), `?model=large-q4`, `?decoder=webgpu` (ONNX Runtime's decoder
 instead of the hand-written one), `?decoder=wasm`, `?device=wasm` (CPU only), `?encoder=fp32`.
 
-The page is split into `app/index.html` (layout and styles), `app/main.js` (UI), `app/overview.js` (the strip above the transcript:
+The page is split into `app/index.html` (layout and styles), `src/main.ts` (UI), `src/overview.ts` (the strip above the transcript:
 the whole recording coloured by speaker, the part of the transcript in view boxed; click or drag to jump there),
-`app/transcript.js` (the transcript view, below) with `app/words.js`, `app/loudness.js` (the level data it draws),
-`app/speaker.js` + `app/fbank.js` + `app/speakers.js` (the Speakers option; see below) and `app/meters.js` (the readout's measurements: GPU buffers
+`src/transcript.ts` (the transcript view, below) with `src/words.ts`, `src/loudness.ts` (the level data it draws),
+`src/speaker.ts` + `src/fbank.ts` + `src/speakers.ts` (the Speakers option; see below) and `src/meters.ts` (the readout's measurements: GPU buffers
 allocated through WebGPU, JS + WebAssembly memory via `measureUserAgentSpecificMemory` where the page is
 cross-origin isolated, main-thread busy time, model busy time, CPU pressure where `PressureObserver` exists,
 and storage use). GPU memory is what the page allocated, not what the driver reports; no browser exposes GPU
@@ -51,9 +61,7 @@ PYTHONPATH=scripts uv run python scripts/export_align_assets.py  # CTC tokenizer
 uv run python scripts/check_onnx.py onnx/q4                      # accuracy on the 28 bundled clips
 uv run python scripts/check_fused.py onnx/q4-traced onnx/q4/decoder.onnx 28  # fused == traced decoder
 uv run python scripts/ref_decoder.py onnx/q4                     # numpy twin of the WebGPU decoder == ORT
-node tests/features.test.mjs                                     # JS log-mel vs transformers
-node tests/align.test.mjs                                        # JS word timestamps vs transformers
-node tests/live.test.mjs                                         # live-mode VAD/commit logic
+npm test                                                         # log-mel, word timestamps vs transformers; live mode; speakers
 ```
 
 ### The larger model
@@ -98,7 +106,7 @@ download them again.
   rows of the transcript's labels plus blank (a 4-bit table) and returns only those logits, unnormalized:
   Viterbi is unaffected by a per-frame constant, so the 15k-wide projection and its log-softmax never run
   (align 73 -> 17 ms). Forced alignment
-  (Viterbi) and the boundary-placement DP are in JS (`app/align.js`), matching transformers exactly on the
+  (Viterbi) and the boundary-placement DP are in TypeScript (`src/align.ts`), matching transformers exactly on the
   fixtures. Words are clickable, highlighted during playback, and used for SRT cues.
 - `decoder.onnx`: one greedy step; returns last-position logits and the per-layer KV caches, which stay on the
   GPU between steps. It is not traced from PyTorch but built op by op (`scripts/build_decoder.py`) from ONNX
@@ -106,7 +114,7 @@ download them again.
   causal mask and KV cache in one kernel), MultiHeadAttention over the encoder's K/V, MatMulNBits. That is 118
   nodes instead of 1042, with token-for-token identical output on the 28 clips. Used for the WASM fallback and
   `?decoder=webgpu`.
-- `app/gpu_decoder.js`: on WebGPU the decoder doesn't use ONNX Runtime at all. Profiling the ORT step showed the
+- `src/gpu_decoder.ts`: on WebGPU the decoder doesn't use ONNX Runtime at all. Profiling the ORT step showed the
   GPU busy for ~3 ms of each ~6-17 ms token; the rest was per-node CPU work. The hand-written decoder is seven
   WGSL kernels (4-bit GEMV, RMSNorm, per-head norm + RoPE + KV-cache write, attention, SiLU, embedding,
   argmax) recorded as one compute pass of 60 dispatches per token, reading the encoder's cross K/V straight
@@ -114,7 +122,7 @@ download them again.
   back. Weights are ORT's own 4-bit tensors (`decoder.bin`), and greedy output is token-identical to ORT.
   `scripts/ref_decoder.py` is its numpy twin.
 - Feature extraction (pre-emphasis, STFT, slaney mel, per-bin normalisation), the tokenizer decode, prompt
-  construction and >35 s chunking at quiet points are in plain JS (`app/features.js`, `app/tokenizer.js`, `app/asr.js`).
+  construction and >35 s chunking at quiet points are in plain TypeScript (`src/features.ts`, `src/tokenizer.ts`, `src/asr.ts`).
 
 Each .onnx file ships as a small graph plus `<name>.onnx.data` with the weights. ONNX Runtime Web uploads external
 weights straight to the GPU; weights inside the .onnx are copied through its WebAssembly heap, which grew to
@@ -172,7 +180,7 @@ committed (with word timestamps) after 1 s of silence or force-split at a quiet 
 ## Sources and the transcript view
 
 The audio comes from the microphone, another tab (or the screen), or media: an example, a file opened or dropped
-on the page, or an earlier recording. The media menu (`app/picker.js`, a small listbox) ends with "Open a file…",
+on the page, or an earlier recording. The media menu (`src/picker.ts`, a small listbox) ends with "Open a file…",
 which a native select can't offer reliably: the file dialog has to open inside the click that asked for it. With
 more than one microphone, a second menu picks the input. The browser hides their names until the page may use the
 microphone, so the menu offers "Show their names…" (it asks once) or fills them in after the first recording. The
@@ -189,7 +197,7 @@ in a long sentence) the tentative text updates less often instead of falling beh
 first. On an M-series laptop with Nano, the Kennedy clip at 3× kept the model under 62% busy and the committed text
 within one sentence of the audio.
 
-The transcript is one view (`app/transcript.js`) with two presets. Both lay words out in rows with an optional
+The transcript is one view (`src/transcript.ts`) with two presets. Both lay words out in rows with an optional
 strip of waveform above each row and the speakers marked; they differ in what sets a word's place along its row:
 
 - **Script** (text pace): words flow like text, a paragraph per speaker turn with the speaker's name, like a
@@ -210,7 +218,7 @@ settle where they land once committed.
 The Speakers checkbox labels who said what. Each sentence is cut into phrases at pauses; every phrase of 1 s or
 more gets a 256-number voice print from WeSpeaker's ResNet34 (`Wespeaker/wespeaker-voxceleb-resnet34-LM`,
 CC BY 4.0, 26.5 MB, downloaded on first use to `app/models/wespeaker/`) and joins the closest speaker so far
-(cosine >= 0.42) or starts a new one. Shorter phrases take their neighbour's speaker. `app/fbank.js` is a JS port
+(cosine >= 0.42) or starts a new one. Shorter phrases take their neighbour's speaker. `src/fbank.ts` is a JS port
 of the Kaldi filterbank WeSpeaker was trained on; it matches torchaudio to 2e-4 and gives the same embedding
 (cosine 1.000). Naming a speaker (click their label) saves their average voice print in localStorage; later
 recordings name a speaker whose print is within 0.5 of a saved one. Saved voices are listed under Voices, with Forget.

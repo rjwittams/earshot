@@ -1,12 +1,26 @@
-// node tests/align.test.mjs — JS word alignment vs transformers' align_word_timestamps on the same logits.
+// node tests/align.test.ts — JS word alignment vs transformers' align_word_timestamps on the same logits.
 import { readFileSync } from "node:fs";
-import { CtcTokenizer, alignmentTargets, timeWords, ctcFrames } from "../app/align.js";
-import { Tokenizer } from "../app/tokenizer.js";
+import { CtcTokenizer, alignmentTargets, timeWords, ctcFrames } from "../src/align.ts";
+import { Tokenizer } from "../src/tokenizer.ts";
 
-const json = (p) => JSON.parse(readFileSync(new URL(p, import.meta.url), "utf8"));
+/** One case of fixtures/align.json, as the Python side wrote it. */
+interface Fixture {
+  id: string;
+  language: string;
+  text: string;
+  tokens: number[];
+  words: [text: string, labels: number[]][];
+  frames: number;
+  ctc: number[];
+  ctc_shape: number[];
+  boundary: number[];
+  expected: [text: string, start: number, end: number][];
+}
+
+const json = (p: string) => JSON.parse(readFileSync(new URL(p, import.meta.url), "utf8"));
 const ctcTok = new CtcTokenizer(json("../app/assets/ctc_tokenizer.json"));
 const tok = new Tokenizer(json("../app/assets/tokenizer.json"));
-const fixtures = json("./fixtures/align.json");
+const fixtures: Fixture[] = json("./fixtures/align.json");
 
 let failures = 0, words = 0, maxDiff = 0;
 for (const f of fixtures) {

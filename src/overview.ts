@@ -3,16 +3,38 @@
 // or drag anywhere to jump there (and play from there, if there is something to play). Live, it covers the
 // whole session so far, rescaling as it grows, with "now" at the right.
 
+import type { Loudness } from "./loudness.ts";
+
+/** What the transcript covers: [start, end, speaker colour or null, tentative]. */
+export type CoverSpan = [start: number, end: number, colour: string | null, tent: boolean];
+export interface OverviewOptions {
+  loudness: Loudness;
+  onSeek?: (t: number, opts?: { dragging?: boolean }) => void;
+}
+
 const MIN_SPAN_S = 30; // live: the scale starts at 30 s across, so the first seconds aren't stretched wide
 
 export class Overview {
+  c: HTMLCanvasElement;
+  L: Loudness;
+  onSeek: OverviewOptions["onSeek"];
+  g: CanvasRenderingContext2D;
+  spans: CoverSpan[] = [];
+  doneTo = 0;
+  playhead: number | null = null;
+  view: [number, number] | null = null;
+  liveMode = false;
+  active = false;
+  w = 0;
+  h = 0;
+
   /** loudness: a Loudness (loudness.js). onSeek(t): a click or drag at time t. */
-  constructor(canvas, { loudness, onSeek } = {}) {
-    Object.assign(this, { c: canvas, L: loudness, onSeek, spans: [], doneTo: 0, playhead: null, view: null, liveMode: false, active: false });
-    this.g = canvas.getContext("2d");
+  constructor(canvas: HTMLCanvasElement, { loudness, onSeek }: OverviewOptions) {
+    this.c = canvas; this.L = loudness; this.onSeek = onSeek;
+    this.g = canvas.getContext("2d")!; // a 2d context is always available for a fresh canvas
     new ResizeObserver(() => this.resize()).observe(canvas);
     matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => this.draw());
-    const at = (e) => {
+    const at = (e: PointerEvent) => {
       const r = canvas.getBoundingClientRect();
       return Math.max(0, Math.min(this.L.duration, ((e.clientX - r.left) / r.width) * this.span()));
     };
@@ -24,7 +46,7 @@ export class Overview {
     });
     canvas.addEventListener("pointerup", () => (canvas.onpointermove = null));
     canvas.addEventListener("keydown", (e) => {
-      const step = { ArrowLeft: -5, ArrowRight: 5 }[e.key];
+      const steps: Partial<Record<string, number>> = { ArrowLeft: -5, ArrowRight: 5 }, step = steps[e.key];
       if (step && this.active) { e.preventDefault(); this.onSeek?.(Math.max(0, Math.min(this.L.duration, (this.playhead ?? this.view?.[0] ?? 0) + step))); }
     });
   }
@@ -45,13 +67,13 @@ export class Overview {
     this.draw();
   }
   /** Something to show: a clip (whole, from the start) or a live session (growing). */
-  start({ live = false } = {}) {
+  start({ live = false }: { live?: boolean } = {}) {
     Object.assign(this, { spans: [], doneTo: 0, playhead: null, view: null, active: true });
     this.c.tabIndex = 0;
     this.live(live);
     this.draw();
   }
-  live(on) {
+  live(on: boolean) {
     this.liveMode = on;
     if (!on) return;
     let last = -1;
@@ -64,10 +86,10 @@ export class Overview {
   }
 
   /** What has been transcribed: spans [start, end, colour or null, tentative]; doneTo: transcribed up to (s). */
-  setTranscript(spans, doneTo = Infinity) { this.spans = spans; this.doneTo = doneTo; this.draw(); }
-  setPlayhead(t) { this.playhead = t; this.draw(); }
+  setTranscript(spans: CoverSpan[], doneTo = Infinity) { this.spans = spans; this.doneTo = doneTo; this.draw(); }
+  setPlayhead(t: number | null) { this.playhead = t; this.draw(); }
   /** The part of the transcript in view: [t0, t1] or null. */
-  setView(v) {
+  setView(v: [number, number] | null) {
     if (v && this.view && Math.abs(v[0] - this.view[0]) < 0.05 && Math.abs(v[1] - this.view[1]) < 0.05) return;
     this.view = v; this.draw();
   }
@@ -78,7 +100,7 @@ export class Overview {
     g.clearRect(0, 0, W, H);
     const D = this.L.duration;
     if (!this.active || !D) return;
-    const cs = getComputedStyle(this.c), v = (n) => cs.getPropertyValue(n).trim();
+    const cs = getComputedStyle(this.c), v = (n: string) => cs.getPropertyValue(n).trim();
     const C = { tape: v("--tape"), muted: v("--graphite"), rule: v("--rule"), ink: v("--ink"), signal: v("--signal"), soft: v("--tape-soft") };
     const S = this.span(), sec = W / S, LABEL_H = 13, mid = (H - LABEL_H) / 2 + 1, half = mid - 3;
     // the part in view
@@ -129,4 +151,4 @@ export class Overview {
   }
 }
 
-const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;

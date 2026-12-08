@@ -1,8 +1,8 @@
-// node tests/features.test.mjs — compares the JS log-mel port with transformers' output.
+// node tests/features.test.ts — compares the JS log-mel port with transformers' output.
 import { readFileSync } from "node:fs";
-import { logMel } from "../app/features.js";
+import { logMel } from "../src/features.ts";
 
-const f32 = (p) => {
+const f32 = (p: URL) => {
   const b = readFileSync(p);
   return new Float32Array(b.buffer, b.byteOffset, b.byteLength / 4);
 };

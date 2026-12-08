@@ -15,34 +15,83 @@
 // Thresholds are cosine similarities measured on VoxConverse (73 recordings, 305 speakers): different speakers
 // in the same recording score above 0.42 about 0.6% of the time; for names across recordings, 0.5 (0.25%).
 
+import type { Segment, VoiceEmbedder, Word } from "./types.ts";
+
+/** A saved voice print and how many phrases are behind it; key: the recording-and-speaker it was first saved from. */
+export interface SavedPrint { print: number[]; n: number; key?: string }
+/** A voice saved under a name (localStorage). */
+export interface SavedVoice { name: string; prints: SavedPrint[] }
+/** A voice saved before names could have several prints. */
+interface OldSavedVoice { name: string; print: number[]; n?: number; prints?: undefined }
+/** A known voice to start from (e.g. bundled with a demo clip). */
+export interface SeedVoice { name: string; print: ArrayLike<number> }
+
+/** One speaker of this recording. */
+export interface Cluster {
+  /** sum of the prints of the phrases joined (unit(sum) is the speaker's print) */
+  sum: Float32Array;
+  /** phrases joined (0: a placeholder) */
+  n: number;
+  name?: string | null;
+  /** named by recognising a saved voice, not by the user */
+  auto?: boolean;
+  /** from seed(): named from the start, never saved */
+  seeded?: boolean;
+  /** merged into this speaker */
+  merged?: number | null;
+  /** the saved print this speaker added (see SavedPrint.key) */
+  key?: string;
+}
+
+/** A guessed speaker for a span of the sentence still being spoken (null: not close to anyone heard). */
+export interface Guess { start: number; end: number; speaker: number | null }
+
+/** Words between pauses, and who said them once known. */
+export interface Phrase { words: Word[]; start: number; end: number; speaker?: number | null }
+
+/** What Speakers needs of a segment (a Segment fits); speakersDone: set once its words have speakers. */
+export interface SpeakerSegment extends Pick<Segment, "end" | "words"> { speakersDone?: boolean }
+
+/** 16 kHz audio for a time range (s). */
+export type AudioOf = (t0: number, t1: number) => Float32Array;
+
 /** Cosine similarity of two unit-length prints. */
-export const cosine = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; };
+export const cosine = (a: ArrayLike<number>, b: ArrayLike<number>) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; };
 
 const JOIN = 0.42, NAMED = 0.5, SAME = 0.7, MAX_PRINTS = 5, MIN_PHRASE_S = 1.0, SHORT_PHRASE_S = 0.6, PAUSE_S = 0.4;
 const STORE = "voices";
 
 export class Speakers {
-  constructor(model) {
+  model: VoiceEmbedder;
+  clusters!: Cluster[];
+  /** bumped on every change to who is who, so views know to redraw */
+  version!: number;
+  lastSpeaker!: number | null;
+  guesses!: Guess[];
+  /** how often a guess agreed with the committed labelling */
+  guessStats!: { agree: number; total: number };
+  constructor(model: VoiceEmbedder) {
     this.model = model;
     this.reset();
   }
   reset() { this.clusters = []; this.version = 0; this.lastSpeaker = null; this.guesses = []; this.guessStats = { agree: 0, total: 0 }; }
 
   /** Saved voices: [{ name, prints: [{ print: number[], n }] }] (n: phrases behind the print). */
-  static saved() {
-    let v;
-    try { v = JSON.parse(localStorage.getItem(STORE)) || []; } catch { v = []; }
+  static saved(): SavedVoice[] {
+    let v: (SavedVoice | OldSavedVoice)[];
+    // (JSON.parse(null) is null: nothing saved yet)
+    try { v = JSON.parse(localStorage.getItem(STORE) as string) || []; } catch { v = []; }
     return v.map((x) => (x.prints ? x : { name: x.name, prints: [{ print: x.print, n: x.n || 1 }] })); // one print, as saved before
   }
-  static forget(name) { localStorage.setItem(STORE, JSON.stringify(Speakers.saved().filter((v) => v.name !== name))); }
+  static forget(name: string) { localStorage.setItem(STORE, JSON.stringify(Speakers.saved().filter((v) => v.name !== name))); }
 
-  nameOf(id) { const c = this.clusters[id]; return c?.name || `Speaker ${id + 1}`; }
-  named(id) { return !!this.clusters[id]?.name; }
+  nameOf(id: number) { const c = this.clusters[id]; return c?.name || `Speaker ${id + 1}`; }
+  named(id: number) { return !!this.clusters[id]?.name; }
 
   /** Give a speaker a name and remember their voice. If another speaker in this recording already has that
    * name, the two are one person: this one is merged into that one, whose id is returned (relabel the words
    * with it); otherwise returns id. */
-  rename(id, name) {
+  rename(id: number, name: string) {
     let c = this.clusters[id];
     name = name.trim();
     if (!c || !name) return id;
@@ -63,14 +112,14 @@ export class Speakers {
     return id;
   }
   /** Save a named speaker's print: into the closest print of that name if it sounds the same, else as another. */
-  remember(c, name) {
+  remember(c: Cluster, name: string) {
     const voices = Speakers.saved(), print = Array.from(unit(c.sum));
     let v = voices.find((x) => x.name === name);
     if (!v) voices.push((v = { name, prints: [] }));
     const mine = v.prints.find((p) => p.key && p.key === c.key);
     if (mine) Object.assign(mine, { print, n: c.n }); // named again in the same recording: this print, updated
     else {
-      let best = null, bestSim = SAME;
+      let best: SavedPrint | null = null, bestSim = SAME;
       for (const p of v.prints) { const sim = cosine(print, p.print); if (sim >= bestSim) { best = p; bestSim = sim; } }
       if (best) { // the same voice heard before: weighted into that print (capped, so it keeps adapting)
         best.print = Array.from(unit(best.print.map((x, i) => x * best.n + print[i] * c.n)));
@@ -85,7 +134,7 @@ export class Speakers {
   }
 
   /** Label the words of `segments` with speakers. audioOf(t0, t1) returns 16 kHz audio for a time range. */
-  async label(segments, audioOf) {
+  async label(segments: SpeakerSegment[], audioOf: AudioOf) {
     for (const s of segments) {
       if (!s.words?.length || s.speakersDone) continue;
       const ps = phrases(s.words);
@@ -110,15 +159,15 @@ export class Speakers {
         if (g) { this.guessStats.total++; if (g.speaker === w.speaker) this.guessStats.agree++; }
       }
       this.guesses = this.guesses.filter((g) => g.end > s.end);
-      if (ps.length) this.lastSpeaker = ps.at(-1).speaker;
+      if (ps.length) this.lastSpeaker = ps[ps.length - 1].speaker ?? null; // every phrase has a speaker by now
       if (this.clusters.length === 0) this.clusters.push({ sum: new Float32Array(256), n: 0 }); // nothing long enough
       s.speakersDone = true;
       this.version++;
     }
   }
 
-  closest(print) { return this.nearest(print)[0]; }
-  nearest(print) {
+  closest(print: Float32Array) { return this.nearest(print)[0]; }
+  nearest(print: Float32Array): [id: number, similarity: number] {
     let best = 0, bestSim = -2;
     this.clusters.forEach((c, i) => { if (c.n > 0 && c.merged == null) { const sim = cosine(print, unit(c.sum)); if (sim > bestSim) { bestSim = sim; best = i; } } });
     return [best, bestSim];
@@ -128,7 +177,7 @@ export class Speakers {
    * guessed yet), given that audio up to `now` (s) has been heard. Returns whether it guessed anything, so a
    * caller can run it once per update and stay within a budget. A voice not close to anyone heard is left
    * unlabelled until its sentence is committed. */
-  async guess(pending, audioOf, now) {
+  async guess(pending: readonly (Pick<Segment, "words"> | null | undefined)[], audioOf: AudioOf, now: number) {
     if (!this.clusters.some((c) => c.n > 0)) return false;
     for (const [k, s] of pending.entries()) {
       if (!s?.words?.length) continue;
@@ -146,9 +195,9 @@ export class Speakers {
     }
     return false;
   }
-  guessAt(t) { return this.guesses.find((g) => t >= g.start && t <= g.end && g.speaker != null); }
+  guessAt(t: number) { return this.guesses.find((g) => t >= g.start && t <= g.end && g.speaker != null); }
   /** Mark pending words with guessed speakers (`speaker`, `guess: true`). */
-  annotate(pending) {
+  annotate(pending: readonly (Pick<Segment, "words"> | null | undefined)[]) {
     for (const s of pending) for (const w of s?.words || []) {
       const g = this.guessAt((w.start + w.end) / 2);
       if (g) Object.assign(w, { speaker: g.speaker, guess: true });
@@ -157,12 +206,12 @@ export class Speakers {
 
   /** Start from known voices (e.g. bundled with a demo clip): [{ name, print }]. They're named from the start and
    * anchor the clustering; anyone else who speaks still becomes "Speaker N". Nothing is saved. */
-  seed(voices) {
+  seed(voices: readonly SeedVoice[]) {
     for (const v of voices) this.clusters.push({ sum: Float32Array.from(v.print, (x) => x * 3), n: 3, name: v.name, seeded: true });
     this.version++;
   }
 
-  assign(print) {
+  assign(print: Float32Array) {
     let best = -1, bestSim = -1;
     this.clusters.forEach((c, i) => { if (c.merged != null) return; const sim = cosine(print, unit(c.sum)); if (sim > bestSim) { bestSim = sim; best = i; } });
     const empty = this.clusters.findIndex((c) => c.n === 0 && c.merged == null); // a placeholder from a sentence too short to judge
@@ -182,10 +231,10 @@ export class Speakers {
   }
 
   /** Name a speaker after the closest saved voice, if close enough and not already taken in this recording. */
-  recognise(c) {
+  recognise(c: Cluster) {
     if (c.seeded || (c.name && !c.auto)) return;
     const p = unit(c.sum);
-    let best = null, bestSim = NAMED;
+    let best: string | null = null, bestSim = NAMED;
     for (const v of Speakers.saved()) {
       const sim = Math.max(...v.prints.map((x) => cosine(p, x.print)));
       if (sim >= bestSim && !this.clusters.some((o) => o !== c && o.name === v.name)) { best = v.name; bestSim = sim; }
@@ -195,9 +244,9 @@ export class Speakers {
 }
 
 /** Words split at pauses of PAUSE_S or more and after sentence ends. */
-export function phrases(words) {
-  const out = [];
-  let cur = null;
+export function phrases(words: Word[]): Phrase[] {
+  const out: Phrase[] = [];
+  let cur: Phrase | null = null;
   words.forEach((w, i) => {
     const prev = words[i - 1];
     if (!cur || w.start - prev.end >= PAUSE_S || /[.?!。？！]$/.test(prev.text)) {
@@ -210,7 +259,7 @@ export function phrases(words) {
   return out;
 }
 
-function unit(v) {
+function unit(v: Float32Array | number[]) {
   let n = 0;
   for (const x of v) n += x * x;
   n = Math.sqrt(n) || 1;

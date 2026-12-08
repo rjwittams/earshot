@@ -2,12 +2,38 @@
 // <select> can't do reliably: opening a file dialog has to happen inside the click that asked for it.
 // Keyboard: Enter, Space or the arrow keys open it; arrows move; Enter or Space picks; Escape or Tab closes.
 
+/** A choice, or an action (opening a file) when `action` is set. */
+export interface PickerItem {
+  id: string;
+  label: string;
+  note?: string;
+  action?: boolean;
+}
+export interface PickerGroup {
+  label?: string;
+  items: PickerItem[];
+}
+export interface PickerOptions {
+  label?: string;
+  onPick?: (id: string) => void;
+  onAction?: (id: string) => void;
+}
+
 let count = 0;
 
 export class Picker {
+  button: HTMLButtonElement;
+  label: string;
+  onPick: PickerOptions["onPick"];
+  onAction: PickerOptions["onAction"];
+  items: (PickerItem & { el: HTMLDivElement })[] = [];
+  value: string | null = null;
+  active = -1;
+  list: HTMLDivElement;
+
   /** button: the element that shows the current choice. onPick(id) for a choice, onAction(id) for an action. */
-  constructor(button, { label = "", onPick, onAction } = {}) {
-    Object.assign(this, { button, label, onPick, onAction, items: [], value: null, active: -1 });
+  constructor(button: HTMLButtonElement, { label = "", onPick, onAction }: PickerOptions = {}) {
+    this.button = button; this.label = label; this.onPick = onPick; this.onAction = onAction;
     this.list = document.createElement("div");
     this.list.className = "picker-list";
     this.list.id = `picker${++count}`;
@@ -22,11 +48,14 @@ export class Picker {
     button.onclick = () => (this.list.hidden ? this.open() : this.close());
     button.onkeydown = (e) => { if (["ArrowDown", "ArrowUp"].includes(e.key)) { e.preventDefault(); this.open(); } };
     this.list.onkeydown = (e) => this.key(e);
-    addEventListener("pointerdown", (e) => { if (!this.list.hidden && !this.list.contains(e.target) && !button.contains(e.target)) this.close(false); });
+    addEventListener("pointerdown", (e) => {
+      const target = e.target as Node | null; // a pointer event's target is a node
+      if (!this.list.hidden && !this.list.contains(target) && !button.contains(target)) this.close(false);
+    });
   }
 
   /** groups: [{ label, items: [{ id, label, note?, action? }] }]; value: the chosen id. */
-  set(groups, value = this.value) {
+  set(groups: PickerGroup[], value: string | null = this.value) {
     this.items = [];
     this.list.replaceChildren();
     for (const g of groups) {
@@ -59,14 +88,14 @@ export class Picker {
     }
     this.select(value);
   }
-  select(id) {
+  select(id: string | null) {
     const it = this.items.find((x) => x.id === id && !x.action) || this.items.find((x) => !x.action);
     this.value = it?.id ?? null;
     for (const x of this.items) x.el.setAttribute("aria-selected", String(x.id === this.value && !x.action));
-    this.button.querySelector(".picker-value").textContent = it?.label ?? "";
+    this.button.querySelector(".picker-value")!.textContent = it?.label ?? ""; // the button holds a .picker-value
     this.button.setAttribute("aria-label", `${this.label}: ${it?.label ?? "none"}`);
   }
-  set disabled(on) { this.button.disabled = on; if (on) this.close(false); }
+  set disabled(on: boolean) { this.button.disabled = on; if (on) this.close(false); }
 
   open() {
     if (this.button.disabled) return;
@@ -81,20 +110,20 @@ export class Picker {
     this.button.setAttribute("aria-expanded", "false");
     if (focus) this.button.focus();
   }
-  highlight(i) {
+  highlight(i: number) {
     this.active = i;
     this.items.forEach((x, k) => x.el.classList.toggle("active", k === i));
     const el = this.items[i]?.el;
     if (el) { this.list.setAttribute("aria-activedescendant", el.id); el.scrollIntoView({ block: "nearest" }); }
   }
-  choose(i) {
+  choose(i: number) {
     const it = this.items[i];
     if (!it) return;
     this.close();
     if (it.action) this.onAction?.(it.id);
     else { this.select(it.id); this.onPick?.(it.id); }
   }
-  key(e) {
+  key(e: KeyboardEvent) {
     const n = this.items.length;
     if (e.key === "ArrowDown") this.highlight((this.active + 1) % n);
     else if (e.key === "ArrowUp") this.highlight((this.active - 1 + n) % n);

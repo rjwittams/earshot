@@ -38,7 +38,7 @@ for (let k = 0; k <= M; k++) {
   sinN[k] = -Math.sin((2 * Math.PI * k) / N_FFT);
 }
 
-function fftM(re, im) {
+function fftM(re: Float64Array, im: Float64Array) {
   for (let i = 0; i < M; i++) {
     const j = rev[i];
     if (j > i) {
@@ -63,7 +63,7 @@ function fftM(re, im) {
 }
 
 /** |X[k]|^2 for k = 0..256 of the 512-point real signal frame[] */
-function powerSpectrum(frame, re, im, power) {
+function powerSpectrum(frame: Float64Array, re: Float64Array, im: Float64Array, power: Float64Array) {
   for (let n = 0; n < M; n++) {
     re[n] = frame[2 * n];
     im[n] = frame[2 * n + 1];
@@ -82,8 +82,9 @@ function powerSpectrum(frame, re, im, power) {
 }
 
 // Slaney mel filters are narrow triangles (~500 of 33k weights are nonzero): keep each row's nonzero span.
-const sparseCache = new WeakMap();
-function sparseMel(melFilters) {
+interface MelRow { lo: number; w: Float64Array }
+const sparseCache = new WeakMap<Float32Array, MelRow[]>();
+function sparseMel(melFilters: Float32Array): MelRow[] {
   let sp = sparseCache.get(melFilters);
   if (sp) return sp;
   sp = [];
@@ -100,8 +101,8 @@ function sparseMel(melFilters) {
 
 const WIN_OFF = (N_FFT - WIN) / 2;
 
-/** @param {Float32Array} audio @param {Float32Array} melFilters [128 * 257] row-major */
-export function logMel(audio, melFilters) {
+/** melFilters: [128 * 257] row-major */
+export function logMel(audio: Float32Array, melFilters: Float32Array): { data: Float32Array; frames: number } {
   const T = audio.length;
   const frames = Math.floor(T / HOP); // valid frames (the last STFT frame is masked out upstream)
   if (frames < 2) throw new Error("audio too short");

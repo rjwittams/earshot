@@ -1,10 +1,11 @@
 // Cohere Transcribe 2 Nano in the browser with onnxruntime-web.
-import * as ort from "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.webgpu.min.mjs";
-import { logMel, SAMPLE_RATE } from "./features.js";
-import { Tokenizer } from "./tokenizer.js";
-import { CtcTokenizer, alignmentTargets, ctcFrames, timeWords } from "./align.js";
-import { GpuDecoder } from "./gpu_decoder.js";
-import { exclusive } from "./ortlock.js";
+import * as ort from "onnxruntime-web/webgpu";
+import { logMel, SAMPLE_RATE } from "./features.ts";
+import { Tokenizer } from "./tokenizer.ts";
+import { CtcTokenizer, alignmentTargets, ctcFrames, timeWords } from "./align.ts";
+import { GpuDecoder } from "./gpu_decoder.ts";
+import { exclusive } from "./ortlock.ts";
+import type { ChunkResult, ChunkTranscriber, Segment, TranscribeOptions, Word } from "./types.ts";
 
 ort.env.wasm.wasmPaths = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/";
 
@@ -16,16 +17,71 @@ const MAX_LAYERS = 32; // only for naming the cache outputs to keep on the GPU; 
 const CHUNK_S = 35, OVERLAP_S = 5, ENERGY_WIN = 1600;
 const CACHE_NAME = "cohere-transcribe-web-v1";
 
+export type Device = "webgpu" | "wasm";
+/** Where the decoder runs: an ONNX Runtime session on a device, or the hand-written WebGPU decoder. */
+export type DecoderDevice = Device | "custom";
+export type EncoderFile = "encoder-fp16.onnx" | "encoder.onnx";
+/** Bytes downloaded so far and in all (0 when unknown). */
+export type ProgressFn = (got: number, total: number) => void;
+/** Where a model file came from. */
+export type StoreSource = "opfs" | "cache" | "network";
+
+/** A model's manifest.json: its files with their hashes (and sizes). */
+export interface Manifest { files: Record<string, { sha256: string; size?: number }> }
+
+export interface LoadOptions {
+  base?: string;
+  model?: string;
+  dir?: string;
+  device?: "auto" | Device;
+  decoderDevice?: DecoderDevice | null;
+  /** "fp16" or "fp32" forces one encoder (fp16 still needs shader-f16) */
+  encoder?: "fp16" | "fp32" | null;
+  onProgress?: ProgressFn;
+}
+
+/** Milliseconds per stage of one chunk (and its token count). */
+export type ChunkTiming = { features: number; encoder: number; decoder: number; tokens: number; align?: number };
+
+export interface ChunkOptions extends TranscribeOptions {
+  /** called with the text so far as tokens arrive */
+  onToken?: (text: string) => void;
+}
+
+export interface TranscriberResult extends ChunkResult {
+  tokens: number[];
+  timing: ChunkTiming;
+  alignmentError?: string | null;
+}
+
+/** A transcribed chunk of long audio, times in seconds from the audio's start. */
+export interface TimedSegment extends Segment { timing: ChunkTiming }
+
+export interface TranscribeAllOptions extends TranscribeOptions {
+  onSegment?: (seg: TimedSegment, segments: TimedSegment[]) => void;
+  /** the segments so far and the chunk in progress */
+  onToken?: (segments: TimedSegment[], partial: Segment) => void;
+}
+
+/** What transcribeChunkNow hands finish(). */
+interface FinishInputs {
+  frames: number;
+  feats: ort.Tensor;
+  enc: ort.InferenceSession.ReturnType;
+  timestamps: boolean;
+  language: string | null;
+}
+
 // Model storage: the Origin Private File System first (Safari keeps large files there reliably),
 // then the Cache API. A "<name>.ok" marker holding the byte length is written after the data, so
 // an interrupted write is never mistaken for a complete file.
 // Stored copies are keyed by the file's hash from the model's manifest.json, so a republished model is fetched again.
-const storePath = (url) => new URL(url, location.href).pathname.replace(/[^\w.-]+/g, "_");
-const storeName = (url, hash) => `${CACHE_NAME}_${hash.slice(0, 16)}_` + storePath(url);
+const storePath = (url: string) => new URL(url, location.href).pathname.replace(/[^\w.-]+/g, "_");
+const storeName = (url: string, hash: string) => `${CACHE_NAME}_${hash.slice(0, 16)}_` + storePath(url);
 
 /** Delete stored files of the model under `dirUrl` that its current manifest no longer references (old versions);
  * other models' files are left alone, so switching between models doesn't re-download them. */
-async function pruneStore(keep, dirUrl) {
+async function pruneStore(keep: Set<string>, dirUrl: string) {
   const dir = await opfsDir();
   if (!dir) return;
   const prefix = storePath(dirUrl);
@@ -37,25 +93,25 @@ async function pruneStore(keep, dirUrl) {
   } catch { /* keys() unsupported: leave it */ }
 }
 
-const stripName = (name) => name.replace(/\.ok$/, "").slice(CACHE_NAME.length + 18); // drop the prefix and hash
+const stripName = (name: string) => name.replace(/\.ok$/, "").slice(CACHE_NAME.length + 18); // drop the prefix and hash
 
 /** Bytes stored on this device per model, given each model's directory URL: { q4: 300e6, "large-q4": 1.3e9 }. */
-export async function storedModels(dirs) {
-  const dir = await opfsDir(), out = {};
+export async function storedModels(dirs: Record<string, string>): Promise<Record<string, number>> {
+  const dir = await opfsDir(), out: Record<string, number> = {};
   if (!dir) return out;
   const prefixes = Object.entries(dirs).map(([id, url]) => [id, storePath(url)]);
   try {
     for await (const [name, handle] of dir.entries()) {
       if (!name.startsWith(CACHE_NAME) || name.endsWith(".ok")) continue;
       const id = prefixes.find(([, p]) => stripName(name).startsWith(p))?.[0];
-      if (id) out[id] = (out[id] || 0) + (await handle.getFile()).size;
+      if (id) out[id] = (out[id] || 0) + (await (handle as FileSystemFileHandle).getFile()).size; // only files are stored
     }
   } catch { /* entries() unsupported */ }
   return out;
 }
 
 /** Delete every stored file of the model under `dirUrl` (it downloads again next time it's used). */
-export async function deleteStoredModel(dirUrl) {
+export async function deleteStoredModel(dirUrl: string): Promise<void> {
   const dir = await opfsDir();
   if (!dir) return;
   const prefix = storePath(dirUrl);
@@ -66,7 +122,7 @@ async function opfsDir() {
   try { return await navigator.storage.getDirectory(); } catch { return null; }
 }
 
-async function opfsRead(dir, name) {
+async function opfsRead(dir: FileSystemDirectoryHandle, name: string): Promise<Uint8Array<ArrayBuffer> | null> {
   try {
     const ok = await (await (await dir.getFileHandle(name + ".ok")).getFile()).text();
     const file = await (await dir.getFileHandle(name)).getFile();
@@ -75,9 +131,9 @@ async function opfsRead(dir, name) {
   } catch { return null; }
 }
 
-async function opfsWrite(dir, name, buf) {
+async function opfsWrite(dir: FileSystemDirectoryHandle, name: string, buf: Uint8Array<ArrayBuffer>): Promise<boolean> {
   try {
-    const put = async (n, data) => {
+    const put = async (n: string, data: Uint8Array<ArrayBuffer> | string) => {
       const w = await (await dir.getFileHandle(n, { create: true })).createWritable();
       await w.write(data);
       await w.close();
@@ -89,7 +145,7 @@ async function opfsWrite(dir, name, buf) {
 }
 
 /** Returns { buf, source: "opfs" | "cache" | "network" }. */
-async function fetchCached(url, hash, onProgress) {
+async function fetchCached(url: string, hash: string, onProgress?: ProgressFn): Promise<{ buf: Uint8Array<ArrayBuffer>; source: StoreSource }> {
   const name = storeName(url, hash);
   const cacheKey = `${url}?v=${hash.slice(0, 16)}`;
   const dir = await opfsDir();
@@ -97,7 +153,7 @@ async function fetchCached(url, hash, onProgress) {
     const buf = await opfsRead(dir, name);
     if (buf) { onProgress?.(buf.length, buf.length); return { buf, source: "opfs" }; }
   }
-  let cache = null;
+  let cache: Cache | null = null;
   try {
     cache = await caches.open(CACHE_NAME);
     const hit = await cache.match(cacheKey);
@@ -113,8 +169,8 @@ async function fetchCached(url, hash, onProgress) {
   const res = await fetch(url);
   if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
   const total = Number(res.headers.get("content-length")) || 0;
-  const reader = res.body.getReader();
-  const parts = [];
+  const reader = res.body!.getReader();
+  const parts: Uint8Array<ArrayBuffer>[] = [];
   let got = 0;
   for (;;) {
     const { done, value } = await reader.read();
@@ -133,10 +189,10 @@ async function fetchCached(url, hash, onProgress) {
 }
 
 /** Split long audio at the quietest 0.1 s window in the last 5 s of each 35 s chunk (as transformers does). */
-export function splitAudio(audio) {
+export function splitAudio(audio: Float32Array): { start: number; audio: Float32Array }[] {
   const size = CHUNK_S * SAMPLE_RATE, ctx = OVERLAP_S * SAMPLE_RATE;
   if (audio.length <= (CHUNK_S - OVERLAP_S) * SAMPLE_RATE) return [{ start: 0, audio }];
-  const chunks = [];
+  const chunks: [number, number][] = [];
   let idx = 0;
   while (idx < audio.length) {
     if (idx + size >= audio.length) { chunks.push([idx, audio.length]); break; }
@@ -157,8 +213,34 @@ export function splitAudio(audio) {
   return chunks.map(([a, b]) => ({ start: a, audio: audio.subarray(a, b) }));
 }
 
-export class Transcriber {
-  static async load({ base = "./", model = "q4", dir = `${base}models/${model}/`, device = "auto", decoderDevice = null, encoder = null, onProgress } = {}) {
+export class Transcriber implements ChunkTranscriber {
+  /** where the encoder (and alignment) run */
+  device!: Device;
+  decoderDevice!: DecoderDevice;
+  encoderFile!: EncoderFile;
+  manifest!: Manifest;
+  /** where the model files came from, e.g. "opfs" or "opfs+network" */
+  source!: string;
+  /** whether the browser agreed not to evict the stored model */
+  persisted!: boolean | undefined;
+  /** why the fp16 encoder or the hand-written decoder failed (and a fallback is used) */
+  encoderError?: string;
+  decoderError?: string;
+  /** ms to fetch the model files, and to create the sessions */
+  loadMs!: number;
+  initMs!: number;
+  mel!: Float32Array;
+  tokenizer!: Tokenizer;
+  ctcTokenizer!: CtcTokenizer;
+  encoder!: ort.InferenceSession;
+  decoder?: ort.InferenceSession;
+  align!: ort.InferenceSession;
+  gpuDecoder?: GpuDecoder;
+  /** for the benchmark: decode with ONNX Runtime's decoder even when the hand-written one is loaded */
+  useOrtDecoder?: boolean;
+  loadOrtDecoder!: (onProgress?: ProgressFn) => Promise<ort.InferenceSession>;
+
+  static async load({ base = "./", model = "q4", dir = `${base}models/${model}/`, device = "auto", decoderDevice = null, encoder = null, onProgress }: LoadOptions = {}): Promise<Transcriber> {
     const t = new Transcriber();
     const webgpu = device !== "wasm" && "gpu" in navigator && (await navigator.gpu.requestAdapter().catch(() => null));
     t.device = webgpu ? "webgpu" : "wasm";
@@ -175,36 +257,37 @@ export class Transcriber {
     t.persisted = await navigator.storage?.persist?.().catch(() => false);
     // decoder: ONNX Runtime session, or the hand-written WebGPU runtime (?decoder=custom) with its own weight file
     // ("custom" is the default on WebGPU; ?decoder=webgpu picks ONNX Runtime's)
-    const manifest = await (await fetch(`${dir}manifest.json`, { cache: "no-store" })).json();
+    const manifest: Manifest = await (await fetch(`${dir}manifest.json`, { cache: "no-store" })).json();
     t.manifest = manifest;
     t.decoderDevice = decoderDevice || (t.device === "webgpu" && manifest.files["decoder.bin"] ? "custom" : t.device);
     if (t.decoderDevice === "custom" && (t.device !== "webgpu" || !manifest.files["decoder.bin"])) t.decoderDevice = t.device;
     const custom = t.decoderDevice === "custom";
     // fp16 encoder where WebGPU has shader-f16 (~1.7x faster, same accuracy on the test clips); fp32 otherwise
     // (encoder: "fp16" or "fp32" forces one; fp16 still needs shader-f16)
-    const f16 = webgpu?.features?.has("shader-f16") && manifest.files["encoder-fp16.onnx"] && encoder !== "fp32";
+    const f16 = (webgpu || null)?.features?.has("shader-f16") && manifest.files["encoder-fp16.onnx"] && encoder !== "fp32";
     t.encoderFile = f16 ? "encoder-fp16.onnx" : "encoder.onnx";
     // A model file may keep its weights in "<name>.data": ONNX Runtime then uploads them straight to the GPU
     // instead of copying them through its WebAssembly heap, which never shrinks (~450 MB less memory for Nano).
-    const withData = (f) => (manifest.files[`${f}.data`] ? [f, `${f}.data`] : [f]);
-    const fetchFile = (f, onProg) => fetchCached(`${dir}${f}`, manifest.files[f].sha256, onProg);
-    const session = (f, bufs, o) => ort.InferenceSession.create(bufs[f],
+    type Bufs = Record<string, Uint8Array<ArrayBuffer>>;
+    const withData = (f: string) => (manifest.files[`${f}.data`] ? [f, `${f}.data`] : [f]);
+    const fetchFile = (f: string, onProg?: ProgressFn) => fetchCached(`${dir}${f}`, manifest.files[f].sha256, onProg);
+    const session = (f: string, bufs: Bufs, o: ort.InferenceSession.SessionOptions) => ort.InferenceSession.create(bufs[f],
       bufs[`${f}.data`] ? { ...o, externalData: [{ path: `${f}.data`, data: bufs[`${f}.data`] }] } : o);
-    const loadSession = async (f, o, onProg) => {
-      const bufs = {};
+    const loadSession = async (f: string, o: ort.InferenceSession.SessionOptions, onProg?: ProgressFn) => {
+      const bufs: Bufs = {};
       for (const x of withData(f)) bufs[x] = (await fetchFile(x, onProg)).buf;
       return session(f, bufs, o);
     };
     const files = [...withData(t.encoderFile), ...(custom ? ["decoder.bin", "decoder.json"] : withData("decoder.onnx")), ...withData("align.onnx")];
     const progress = Object.fromEntries(files.map((f) => [f, [0, 0]]));
     const report = () => {
-      const sum = (i) => files.reduce((a, f) => a + progress[f][i], 0);
+      const sum = (i: number) => files.reduce((a, f) => a + progress[f][i], 0);
       onProgress?.(sum(0), sum(1));
     };
     let t0 = performance.now();
     const got = await Promise.all(files.map((f) => fetchFile(f, (g, n) => { progress[f] = [g, n]; report(); })));
     // no closure may reference `got` or `bufs`: t.loadOrtDecoder would keep the downloaded weights alive with them
-    let bufs = {};
+    let bufs: Bufs | null = {};
     for (let i = 0; i < files.length; i++) bufs[files[i]] = got[i].buf;
     const decJson = custom ? JSON.parse(new TextDecoder().decode(bufs["decoder.json"])) : null;
     // keep every stored file of this model (e.g. the comparison decoder the benchmark loads); drop the rest
@@ -214,11 +297,11 @@ export class Transcriber {
     t.source = sources.join("+");
     t.loadMs = performance.now() - t0;
     t0 = performance.now();
-    const opts = (dev, outs) => ({
+    const opts = (dev: string, outs: string[]): ort.InferenceSession.SessionOptions => ({
       executionProviders: [dev],
       logSeverityLevel: 3, // errors only: the graphs carry harmless unused-initializer warnings
       graphOptimizationLevel: "all",
-      ...(dev === "webgpu" && outs.length ? { preferredOutputLocation: Object.fromEntries(outs.map((o) => [o, "gpu-buffer"])) } : {}),
+      ...(dev === "webgpu" && outs.length ? { preferredOutputLocation: Object.fromEntries(outs.map((o) => [o, "gpu-buffer" as const])) } : {}),
     });
     // keep cross K/V on the GPU only if the decoder runs there too
     const encOuts = [...(t.decoderDevice !== "wasm" ? ["cross_k", "cross_v"] : []), "h_ts", "h_wb"];
@@ -228,36 +311,36 @@ export class Transcriber {
       if (t.encoderFile === "encoder.onnx") throw e;
       // fp16 kernels missing on this browser: fall back to the fp32 encoder
       console.warn("fp16 encoder failed, using fp32:", e);
-      t.encoderError = e.message;
+      t.encoderError = (e as Error).message;
       t.encoderFile = "encoder.onnx";
       t.encoder = await loadSession("encoder.onnx", opts(t.device, encOuts), onProgress);
     }
     // KV caches stay on the GPU; names cover both the traced and the fused (per-layer) decoder
-    const caches = ["present_k", "present_v", ...[...Array(MAX_LAYERS).keys()].flatMap((i) => [`present_k_${i}`, `present_v_${i}`])];
+    const kvOuts = ["present_k", "present_v", ...[...Array(MAX_LAYERS).keys()].flatMap((i) => [`present_k_${i}`, `present_v_${i}`])];
     if (custom) {
       try {
-        t.gpuDecoder = await GpuDecoder.create(await ort.env.webgpu.device, decJson, bufs["decoder.bin"].buffer ?? bufs["decoder.bin"], MAX_LENGTH);
+        t.gpuDecoder = await GpuDecoder.create(await ort.env.webgpu.device, decJson, bufs["decoder.bin"].buffer, MAX_LENGTH);
       } catch (e) {
         // unexpected WebGPU limits etc.: fall back to ONNX Runtime's decoder
         console.warn("custom WebGPU decoder failed, using ONNX Runtime's:", e);
-        t.decoderError = e.message;
+        t.decoderError = (e as Error).message;
         t.decoderDevice = "webgpu";
-        t.decoder = await loadSession("decoder.onnx", opts("webgpu", caches));
+        t.decoder = await loadSession("decoder.onnx", opts("webgpu", kvOuts));
       }
-    } else t.decoder = await session("decoder.onnx", bufs, opts(t.decoderDevice, caches));
+    } else t.decoder = await session("decoder.onnx", bufs, opts(t.decoderDevice, kvOuts));
     t.align = await session("align.onnx", bufs, opts(t.device, []));
     bufs = null; // the weights live on the GPU (or in ONNX Runtime) now
     t.initMs = performance.now() - t0;
     // for the benchmark: ONNX Runtime's decoder alongside the hand-written one (downloaded once on demand)
     t.loadOrtDecoder = async (onProgress) => {
       if (t.decoder) return t.decoder;
-      t.decoder = await loadSession("decoder.onnx", opts(t.device, caches), onProgress);
+      t.decoder = await loadSession("decoder.onnx", opts(t.device, kvOuts), onProgress);
       return t.decoder;
     };
     return t;
   }
 
-  prompt(language, mode) {
+  prompt(language: string | null | undefined, mode: string): number[] {
     const tk = this.tokenizer;
     return [
       DECODER_START,
@@ -273,9 +356,9 @@ export class Transcriber {
    * Transcribe one ≤35 s chunk. onToken(textSoFar) is called as tokens arrive. With timestamps, the result
    * also has words: [{ text, start, end }] in seconds from the chunk's start.
    */
-  transcribeChunk(audio, opts) { return exclusive(() => this.transcribeChunkNow(audio, opts)); }
-  async transcribeChunkNow(audio, { language = null, mode = "verbatim", onToken, timestamps = false } = {}) {
-    const timing = {};
+  transcribeChunk(audio: Float32Array, opts?: ChunkOptions): Promise<TranscriberResult> { return exclusive(() => this.transcribeChunkNow(audio, opts)); }
+  async transcribeChunkNow(audio: Float32Array, { language = null, mode = "verbatim", onToken, timestamps = false }: ChunkOptions = {}): Promise<TranscriberResult> {
+    const timing: ChunkTiming = { features: 0, encoder: 0, decoder: 0, tokens: 0 };
     let t0 = performance.now();
     const { data, frames } = logMel(audio, this.mel);
     timing.features = performance.now() - t0;
@@ -291,7 +374,7 @@ export class Transcriber {
     t0 = performance.now();
     const prompt = this.prompt(language, mode);
     if (this.gpuDecoder && !this.useOrtDecoder) {
-      let out;
+      let out: number[];
       try {
         this.gpuDecoder.setCross(crossK.gpuBuffer, crossV.gpuBuffer, crossK.dims[2]);
         out = await this.gpuDecoder.decode(prompt, { eos: EOS, maxLength: MAX_LENGTH, onToken: (o) => onToken?.(this.tokenizer.decode(o)) });
@@ -301,22 +384,27 @@ export class Transcriber {
       return this.finish(out, timing, t0, { frames, feats, enc, timestamps, language });
     }
     // fused decoder (build_decoder.py): per-layer caches, sequence lengths passed in
-    const fused = this.decoder.inputNames.includes("past_k_0");
+    const decoder = this.decoder!; // loaded whenever the hand-written decoder isn't used
+    const fused = decoder.inputNames.includes("past_k_0");
     // cache sizes from the decoder's own input shapes: past_k_<i> [1, kv heads, past, head dim] (fused) or
     // past_k [layers, kv heads, past, head dim] (traced); cross_k gives the layer count
-    const meta = (n) => this.decoder.inputMetadata?.find?.((m) => m.name === n)?.shape;
+    const meta = (n: string) => {
+      const m = decoder.inputMetadata?.find?.((m) => m.name === n);
+      // the head counts and sizes are fixed numbers; only the sequence dims are symbolic
+      return m?.isTensor ? (m.shape as readonly number[]) : undefined;
+    };
     const LAYERS = crossK.dims[0];
     const [, KV_HEADS = 4, , HEAD_DIM = 128] = meta(fused ? "past_k_0" : "past_k") || [];
-    const empty = (shape) => new ort.Tensor("float32", new Float32Array(0), shape);
-    let cache = fused
+    const empty = (shape: number[]) => new ort.Tensor("float32", new Float32Array(0), shape);
+    let cache: Record<string, ort.Tensor> = fused
       ? Object.fromEntries([...Array(LAYERS).keys()].flatMap((i) => [[`past_k_${i}`, empty([1, KV_HEADS, 0, HEAD_DIM])], [`past_v_${i}`, empty([1, KV_HEADS, 0, HEAD_DIM])]]))
       : { past_k: empty([LAYERS, KV_HEADS, 0, HEAD_DIM]), past_v: empty([LAYERS, KV_HEADS, 0, HEAD_DIM]) };
     let ids = prompt;
     let past = 0;
-    const out = [];
+    const out: number[] = [];
     try {
       while (prompt.length + out.length < MAX_LENGTH) {
-        const feed = {
+        const feed: Record<string, ort.Tensor> = {
           input_ids: new ort.Tensor("int64", BigInt64Array.from(ids, BigInt), [1, ids.length]),
           cross_k: crossK, cross_v: crossV, ...cache,
         };
@@ -324,11 +412,11 @@ export class Transcriber {
           feed.seqlens_k = new ort.Tensor("int32", Int32Array.of(past + ids.length - 1), [1]);
           feed.total_seq_len = new ort.Tensor("int32", Int32Array.of(past + ids.length), []);
         }
-        const r = await this.decoder.run(feed);
+        const r = await decoder.run(feed);
         past += ids.length;
         for (const t of Object.values(cache)) t.dispose?.();
         cache = Object.fromEntries(Object.keys(cache).map((k) => [k, r[k.replace("past", "present")]]));
-        const logits = r.logits.data;
+        const logits = r.logits.data as Float32Array; // float32 logits on the CPU
         let best = 0;
         for (let i = 1; i < logits.length; i++) if (logits[i] > logits[best]) best = i;
         r.logits.dispose?.();
@@ -345,11 +433,11 @@ export class Transcriber {
   }
 
   /** Text, timings and (optionally) word timestamps for decoded tokens. */
-  async finish(out, timing, t0, { frames, feats, enc, timestamps, language }) {
+  async finish(out: number[], timing: ChunkTiming, t0: number, { frames, feats, enc, timestamps, language }: FinishInputs): Promise<TranscriberResult> {
     timing.decoder = performance.now() - t0;
     timing.tokens = out.length;
     const text = this.tokenizer.decode(out).trim();
-    const result = { text, tokens: out, timing };
+    const result: TranscriberResult = { text, tokens: out, timing };
     if (timestamps) {
       const ta = performance.now();
       try {
@@ -360,8 +448,9 @@ export class Transcriber {
             labels: new ort.Tensor("int64", BigInt64Array.from(targets.labels, BigInt), [targets.labels.length]),
           });
           const S = ctcFrames(frames);
-          const ctc = r.ctc.data instanceof Float32Array ? r.ctc.data : await r.ctc.getData();
-          const boundary = r.boundary.data instanceof Float32Array ? r.boundary.data : await r.boundary.getData();
+          // both outputs are float32 (read back from the GPU when they live there)
+          const ctc = r.ctc.data instanceof Float32Array ? r.ctc.data : (await r.ctc.getData()) as Float32Array;
+          const boundary = r.boundary.data instanceof Float32Array ? r.boundary.data : (await r.boundary.getData()) as Float32Array;
           const timed = timeWords(targets, ctc, S, boundary, frames);
           result.words = timed.words;
           result.alignmentError = timed.error;
@@ -375,16 +464,16 @@ export class Transcriber {
   }
 
   /** Transcribe audio of any length. Returns segments with start/end seconds. */
-  async transcribe(audio, { language = null, mode = "verbatim", onSegment, onToken, timestamps = true } = {}) {
-    const segments = [];
+  async transcribe(audio: Float32Array, { language = null, mode = "verbatim", onSegment, onToken, timestamps = true }: TranscribeAllOptions = {}): Promise<TimedSegment[]> {
+    const segments: TimedSegment[] = [];
     for (const chunk of splitAudio(audio)) {
       const start = chunk.start / SAMPLE_RATE;
       const end = start + chunk.audio.length / SAMPLE_RATE;
       const r = await this.transcribeChunk(chunk.audio, {
         language, mode, timestamps, onToken: (text) => onToken?.(segments, { start, end, text }),
       });
-      const seg = { start, end, text: r.text, timing: r.timing };
-      if (r.words) seg.words = r.words.map((w) => ({ ...w, start: w.start + start, end: w.end + start }));
+      const seg: TimedSegment = { start, end, text: r.text, timing: r.timing };
+      if (r.words) seg.words = r.words.map((w): Word => ({ ...w, start: w.start + start, end: w.end + start }));
       segments.push(seg);
       onSegment?.(seg, segments);
     }

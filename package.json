@@ -1,1 +1,18 @@
-{"type":"module","private":true}
+{
+  "type": "module",
+  "private": true,
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@webgpu/types": "^0.1.74",
+    "onnxruntime-common": "1.31.1",
+    "typescript": "^7.0.2"
+  },
+  "name": "earshot",
+  "scripts": {
+    "build": "tsc -p .",
+    "dev": "tsc -p . --watch",
+    "check": "tsc -p tsconfig.test.json",
+    "test": "node --test tests/",
+    "site": "node scripts/site.ts"
+  }
+}

@@ -1,24 +1,34 @@
 // Minimal decode-only tokenizer: "▁" -> space, <0xXX> byte fallback, skip special tokens.
 
+/** The tokenizer.json asset. */
+export interface TokenizerJson {
+  vocab: string[];
+  special: number[];
+  ids: Record<string, number>;
+}
+
 export class Tokenizer {
-  constructor({ vocab, special, ids }) {
+  vocab: string[];
+  special: Set<number>;
+  ids: Record<string, number>;
+  constructor({ vocab, special, ids }: TokenizerJson) {
     this.vocab = vocab;
     this.special = new Set(special);
     this.ids = ids;
   }
 
-  static async load(url) {
-    return new Tokenizer(await (await fetch(url)).json());
+  static async load(url: string) {
+    return new Tokenizer((await (await fetch(url)).json()) as TokenizerJson);
   }
 
-  id(token) {
+  id(token: string) {
     const i = this.ids[token];
     if (i === undefined) throw new Error(`unknown token ${token}`);
     return i;
   }
 
-  decode(tokens) {
-    const bytes = [];
+  decode(tokens: Iterable<number>) {
+    const bytes: number[] = [];
     const enc = new TextEncoder();
     for (const t of tokens) {
       if (this.special.has(t)) continue;

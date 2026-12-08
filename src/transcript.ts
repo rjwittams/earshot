@@ -24,7 +24,93 @@
 // both. Words are positioned elements that glide to their new place when a revision moves them, which is what
 // live mode looks like: tentative words are faint and settle where they land once committed.
 
-import { labelled, spread, unspaced, rtl } from "./words.js";
+import { labelled, spread, unspaced, rtl } from "./words.ts";
+import type { Loudness } from "./loudness.ts";
+import type { CoverSpan } from "./overview.ts";
+import type { Segment, Word } from "./types.ts";
+
+/** What the page knows about speakers, for the marks. */
+export interface SpeakerUI {
+  /** speakers are being told apart */
+  active(): boolean;
+  name(id: number): string;
+  /** a new chip (a button naming the speaker) */
+  chip(id: number): HTMLElement;
+  /** changes whenever a name or a label does */
+  version?(): number;
+}
+export interface TranscriptViewOptions {
+  loudness: Loudness;
+  onSeek?: (t: number) => void;
+}
+/** pace: "text" | "time"; wave: draw the waveform; fit: time pace, one squeezed line of words per row;
+ * columns: set in columns where the box is wide enough and has a fixed height. */
+export interface ViewOptions {
+  pace: "text" | "time";
+  wave: boolean;
+  fit: boolean;
+  columns: boolean;
+}
+
+/** A word as laid out. */
+interface PlacedWord {
+  key: string;
+  label: string;
+  start: number;
+  end: number;
+  /** when the next word starts */
+  until: number;
+  /** segment index, or `p<i>` for a pending one */
+  seg: number | string;
+  /** the first word of its segment */
+  first: boolean;
+  tent: boolean;
+  speaker?: number | null;
+  guess?: boolean;
+  /** the speaker as drawn */
+  who: number | null;
+  x: number;
+  y: number;
+  scale: number;
+  lane: number;
+  /** the width of its audio (px) */
+  sound: number;
+}
+/** A stretch of a row: x0..x1 shows t0..t1 (t1 < t0 right to left); rest: a squeezed pause. */
+interface Piece { x0: number; x1: number; t0: number; t1: number; rest?: boolean }
+interface Row {
+  top: number;
+  y: number;
+  h: number;
+  textY: number;
+  pieces: Piece[];
+  words: PlacedWord[];
+  ruler: boolean;
+  t0: number;
+  t1: number;
+  /** the column's offset */
+  dx: number;
+  /** time pace: the row's number */
+  r?: number;
+}
+/** A paragraph's head: who and when. */
+interface Head { x: number; y: number; start: number; speaker: number | null; guess: boolean; tent: boolean }
+/** Time pace: rows with no words, folded into one line. */
+interface Gap { x: number; y: number; from: number; to: number }
+/** A turn on the speaker lane. */
+interface Turn { speaker: number; start: number; end: number; guess?: boolean }
+interface Cols { n: number; colW: number; H: number }
+type Deco = ({ kind: "head" } & Head) | ({ kind: "gap" } & Gap)
+  | { kind: "page"; x?: number; y: number; h: number } | { kind: "rule"; x: number; y: number; h: number }
+  | { kind: "bar"; x: number; w: number; y: number; speaker: number; guess?: boolean }
+  | { kind: "chip"; cont: boolean; x: number; y: number; speaker: number; guess?: boolean };
+/** Every field a decoration may have, for its signature. */
+interface DecoFields { kind: string; x?: number; y: number; w?: number; h?: number; speaker?: number | null; guess?: boolean; tent?: boolean; cont?: boolean; start?: number; from?: number }
+interface Colors { tape: string; soft: string; muted: string; rule: string; ink: string; signal: string; spk: string[] }
+/** A word's element, with the text it shows and the word it is. */
+interface WordEl extends HTMLSpanElement { _label: string | null; _w: PlacedWord | null }
+/** A row's waveform strip, with the row and what it was last painted from. */
+interface StripCanvas extends HTMLCanvasElement { _row?: Row; _sig?: string }
 
 const REST_S = 0.6; // text pace: pauses longer than this are squeezed
 const TEXT_PPS = 90; // text pace with the waveform: the fewest pixels a second of a word's audio gets
@@ -37,13 +123,58 @@ const COL_TIME = 480; // time pace: the narrowest column, px
 const ROOMY = "(min-width: 861px) and (min-height: 600px)"; // the page's fit-to-window layout: the box has a fixed height
 
 export class TranscriptView {
+  el: HTMLElement;
+  onSeek: TranscriptViewOptions["onSeek"];
+  L: Loudness;
+  /** set by the page */
+  spk?: SpeakerUI;
+  /** called after each layout */
+  onLayout?: () => void;
+  segments: Segment[] = [];
+  pending: Segment[] = [];
+  /** word elements by word key */
+  words = new Map<string, WordEl>();
+  rows: Row[] = [];
+  canvases: StripCanvas[] = [];
+  playhead: number | null = null;
+  /** the hovered word's [start, end] */
+  hover: [number, number] | null = null;
+  liveMode = false;
+  /** live: the audio's duration when last painted */
+  painted = 0;
+  pageH = 0;
+  opts: ViewOptions = { pace: "text", wave: false, fit: false, columns: true };
+  measure: CanvasRenderingContext2D;
+  /** text widths at the current font */
+  widths = new Map<string, number>();
+  sr: HTMLDivElement;
+  list?: PlacedWord[];
+  heads: Head[] = [];
+  gaps: Gap[] = [];
+  lane: Turn[] = [];
+  cols: Cols | null = null;
+  pages = 0;
+  decorSig?: string | null;
+  fontNow?: string;
+  fullW?: number;
+  laidBoxH?: number;
+  laidOut?: number;
+  W = 0;
+  stripH = 0;
+  lineH = 0;
+  wave = false;
+  noSpace = false;
+  rtl = false;
+  flow = false;
+  /** time pace: pixels a second, and seconds a row */
+  pps!: number;
+  rowDur!: number; // undefined until a time-pace layout, as the live loop expects
+
   /** el: the container. loudness: a Loudness (loudness.js). spk (set later): what the page knows about speakers. */
-  constructor(el, { onSeek, loudness } = {}) {
-    Object.assign(this, { el, onSeek, L: loudness, segments: [], pending: [], words: new Map(), rows: [], canvases: [],
-      playhead: null, hover: null, liveMode: false, painted: 0, pageH: 0, opts: { pace: "text", wave: false, fit: false, columns: true } });
+  constructor(el: HTMLElement, { onSeek, loudness }: TranscriptViewOptions) {
+    this.el = el; this.onSeek = onSeek; this.L = loudness;
     el.classList.add("tview");
-    this.measure = document.createElement("canvas").getContext("2d");
-    this.widths = new Map();
+    this.measure = document.createElement("canvas").getContext("2d")!; // a 2d context is always available for a fresh canvas
     this.sr = document.createElement("div");
     this.sr.className = "sr-only";
     el.append(this.sr);
@@ -61,7 +192,7 @@ export class TranscriptView {
 
   /** pace: "text" | "time"; wave: draw the waveform; fit: time pace, one squeezed line of words per row;
    * columns: set in columns where the box is wide enough and has a fixed height. */
-  set(opts) {
+  set(opts: Partial<ViewOptions>) {
     Object.assign(this.opts, opts);
     this.el.dataset.pace = this.opts.pace;
     this.el.classList.toggle("fit", this.opts.pace === "time" && this.opts.fit);
@@ -82,7 +213,7 @@ export class TranscriptView {
   /** Something about speakers changed (a name, the labels): redraw the marks. */
   refresh() { this.decorSig = null; this.layout(); }
 
-  live(on) {
+  live(on: boolean) {
     this.liveMode = on;
     if (!on) return;
     const loop = () => {
@@ -102,7 +233,7 @@ export class TranscriptView {
 
   /** segments: [{start, end, text, words}]; pending: the same, still being revised (faint; one without words
    * gets them spread over its span). */
-  update(segments, pending = []) {
+  update(segments: Segment[], pending: Segment[] = []) {
     this.segments = segments;
     this.pending = pending.filter((p) => p?.text?.trim());
     this.layout();
@@ -113,10 +244,10 @@ export class TranscriptView {
     const cs = getComputedStyle(this.el);
     return `${cs.getPropertyValue("--tv-fs").trim() || "18px"} ${cs.fontFamily}`;
   }
-  width(text) {
+  width(text: string) {
     let w = this.widths.get(text);
     if (w == null) {
-      this.measure.font = this.fontNow;
+      this.measure.font = this.fontNow!; // set by layout(), the only caller
       w = this.measure.measureText(text).width;
       this.widths.set(text, w);
     }
@@ -125,15 +256,17 @@ export class TranscriptView {
 
   /** All words in time order: committed ones from their alignment, pending ones faint. */
   wordList() {
-    const list = [];
+    type Labelled = Word & { label: string };
+    const list: PlacedWord[] = [], unplaced = { until: 0, who: null, x: 0, y: 0, scale: 1, lane: 0, sound: 0 }; // set by layout
+
     this.segments.forEach((s, i) => {
-      const ws = s.words?.length ? labelled(s) : spread(s).map((w) => ({ ...w, label: w.text, tent: true }));
-      ws.forEach((w, k) => list.push({ key: `${i}:${k}:${w.label}`, label: w.label, start: w.start, end: w.end, seg: i, first: k === 0,
+      const ws: Labelled[] = s.words?.length ? labelled(s) : spread(s).map((w) => ({ ...w, label: w.text, tent: true }));
+      ws.forEach((w, k) => list.push({ ...unplaced, key: `${i}:${k}:${w.label}`, label: w.label, start: w.start, end: w.end, seg: i, first: k === 0,
         tent: !!w.tent, speaker: w.speaker }));
     });
     this.pending.forEach((p, i) => {
-      const ws = p.words?.length ? labelled(p) : spread(p).map((w) => ({ ...w, label: w.text }));
-      ws.forEach((w, k) => list.push({ key: `p${i}:${k}:${w.label}`, label: w.label, start: w.start, end: w.end, seg: `p${i}`, first: k === 0,
+      const ws: Labelled[] = p.words?.length ? labelled(p) : spread(p).map((w) => ({ ...w, label: w.text }));
+      ws.forEach((w, k) => list.push({ ...unplaced, key: `p${i}:${k}:${w.label}`, label: w.label, start: w.start, end: w.end, seg: `p${i}`, first: k === 0,
         tent: true, speaker: w.speaker, guess: !!w.guess }));
     });
     list.sort((a, b) => a.start - b.start);
@@ -144,7 +277,7 @@ export class TranscriptView {
   /** The height of the scrolling box the view sits in. */
   boxH() { return this.el.parentElement?.clientHeight || 0; }
   /** Columns for this width, or null: { n, colW, H } where H is a page's height. */
-  columns(W, font) {
+  columns(W: number, font: string): Cols | null {
     const H = this.boxH();
     if (!this.opts.columns || H < 240 || !(matchMedia(ROOMY).matches || this.el.closest(".full"))) return null;
     const min = this.opts.pace === "time" ? COL_TIME : COL_EM * parseFloat(font);
@@ -187,15 +320,19 @@ export class TranscriptView {
   /** Words flow into lines, each taking the wider of its text (squeezed at most to minScale) and its audio at
    * pps pixels a second; pauses longer than rest are folded and marked //. Text pace: a new paragraph at each
    * speaker turn (or each sentence, without speakers). Elastic time: one flow, speakers on a lane above lines. */
-  layoutFlow(list, W, spkOn, { pps, minScale, rest, gap, paragraphs = false }) {
-    const rows = [], heads = [], wave = this.wave, lane = !paragraphs && spkOn;
+  layoutFlow(list: PlacedWord[], W: number, spkOn: boolean,
+    { pps, minScale, rest, gap, paragraphs = false }: { pps: number; minScale: number; rest: number; gap: number; paragraphs?: boolean }) {
+    type FlowRow = Row & { x: number };
+    const rows: FlowRow[] = [], heads: Head[] = [], wave = this.wave, lane = !paragraphs && spkOn;
     const lineH = this.lineH, stripH = wave ? this.stripH + 2 : 0, ruler = !paragraphs;
-    let y = 0, row = null, paraSpk, prevSeg = null;
-    const newRow = () => {
+    let y = 0, row: FlowRow | null = null, paraSpk: number | null | undefined, prevSeg: number | string | null = null;
+    const newRow = (): FlowRow => {
       if (row) y += row.h + (wave ? (ruler ? ROW_GAP : 8) : 0);
       const top = y, sy = y + (lane ? SPK_H : 0);
-      row = { top, y: sy, h: sy - top + stripH + lineH + (ruler ? 3 : 0), textY: sy + stripH + (ruler ? 3 : 0), pieces: [], words: [], x: 0, ruler };
-      rows.push(row);
+      const r = { top, y: sy, h: sy - top + stripH + lineH + (ruler ? 3 : 0), textY: sy + stripH + (ruler ? 3 : 0), pieces: [], words: [], x: 0, ruler,
+        t0: 0, t1: 0, dx: 0 }; // times set below, dx by setColumns
+      rows.push(r);
+      return r;
     };
     for (const w of list) {
       if (paragraphs) {
@@ -206,18 +343,18 @@ export class TranscriptView {
         if (!row || turn) {
           if (row) y += row.h + PARA_GAP;
           row = null;
-          heads.push({ y, start: w.start, speaker: w.who, guess: !!w.guess, tent: w.tent && !w.guess });
+          heads.push({ x: 0, y, start: w.start, speaker: w.who, guess: !!w.guess, tent: w.tent && !w.guess });
           y += HEAD_H;
-          newRow();
+          row = newRow();
           paraSpk = w.who;
         }
         prevSeg = w.seg;
-      } else if (!row) newRow();
+      } else if (!row) row = newRow();
       const tw = this.width(w.label), speech = Math.max(0.05, w.end - w.start), pause = Math.max(0, w.until - w.end);
       const shown = speech + Math.min(pause, rest);
       const slot = Math.max(tw * minScale + gap, shown * pps);
       const scale = Math.min(1, (slot - gap) / tw);
-      if (row.x > 0 && row.x + tw * scale > W) newRow();
+      if (row.x > 0 && row.x + tw * scale > W) row = newRow();
       const x = row.x, sp = (slot * speech) / shown;
       row.pieces.push({ x0: x, x1: x + sp, t0: w.start, t1: w.end });
       if (w.until > w.end) row.pieces.push({ x0: x + sp, x1: x + slot, t0: w.end, t1: w.until, rest: pause > rest });
@@ -247,27 +384,27 @@ export class TranscriptView {
   }
 
   /** Time pace: rows of equal duration; words at their start times, in lanes where they collide or squeezed. */
-  layoutTime(list, W, spkOn) {
+  layoutTime(list: PlacedWord[], W: number, spkOn: boolean) {
     // ~7 s a row on a laptop, ~5 s on a phone
     this.pps = Math.min(120, Math.max(55, W / 7));
     const pps = this.pps, lineH = this.lineH;
     this.rowDur = W / pps;
     const extent = Math.max(this.L.duration, list.at(-1)?.end || 0, 0.1);
     const nRows = Math.ceil(extent / this.rowDur);
-    const byRow = Array.from({ length: nRows }, () => []);
+    const byRow = Array.from({ length: nRows }, (): PlacedWord[] => []);
     for (const w of list) byRow[Math.min(nRows - 1, Math.floor(w.start / this.rowDur))].push(w);
-    const rows = [], gaps = [];
-    let y = 0, emptyFrom = null;
-    const closeGap = (to) => {
+    const rows: Row[] = [], gaps: Gap[] = [];
+    let y = 0, emptyFrom: number | null = null;
+    const closeGap = (to: number) => {
       if (emptyFrom == null) return;
-      gaps.push({ from: emptyFrom * this.rowDur, to: to * this.rowDur, y });
+      gaps.push({ x: 0, from: emptyFrom * this.rowDur, to: to * this.rowDur, y });
       y += GAP_H; emptyFrom = null;
     };
     for (let r = 0; r < nRows; r++) {
       const ws = byRow[r], last = r === nRows - 1;
       if (!ws.length && !last) { if (emptyFrom == null) emptyFrom = r; continue; }
       closeGap(r);
-      const t0 = r * this.rowDur, t1 = t0 + this.rowDur, ends = [], top = y;
+      const t0 = r * this.rowDur, t1 = t0 + this.rowDur, ends: number[] = [], top = y;
       if (spkOn) y += SPK_H;
       const textY = y + this.stripH + 3;
       for (const w of ws) {
@@ -283,7 +420,7 @@ export class TranscriptView {
         ends[lane] = x + width;
         Object.assign(w, { x, y: textY + lane * (lineH + LANE_GAP), lane, scale: 1, sound: 0 });
       }
-      rows.push({ r, t0, t1, top, y, textY, words: ws, ruler: true, pieces: [{ x0: 0, x1: W, t0, t1 }], h: y - top + this.stripH + 3 + Math.max(1, ends.length) * (lineH + LANE_GAP) });
+      rows.push({ r, t0, t1, dx: 0, top, y, textY, words: ws, ruler: true, pieces: [{ x0: 0, x1: W, t0, t1 }], h: y - top + this.stripH + 3 + Math.max(1, ends.length) * (lineH + LANE_GAP) });
       y += this.stripH + 3 + Math.max(1, ends.length) * (lineH + LANE_GAP) + ROW_GAP;
     }
     this.rows = rows;
@@ -295,7 +432,7 @@ export class TranscriptView {
 
   /** Cut the one-column layout into columns of the page's height where a row, paragraph or gap starts (a speaker's
    * head stays with its first line), and move everything to its column and page. */
-  setColumns(cols) {
+  setColumns(cols: Cols | null) {
     this.cols = cols;
     this.pageH = cols ? cols.H : 0;
     for (const r of this.rows) r.dx = 0;
@@ -306,7 +443,7 @@ export class TranscriptView {
     const kept = new Set(this.heads.map((h) => h.y + HEAD_H)); // first lines of paragraphs
     const starts = [...new Set([...this.heads.map((h) => h.y), ...this.gaps.map((g) => g.y),
       ...this.rows.filter((r) => !kept.has(r.top)).map((r) => r.top)])].sort((a, b) => a - b);
-    const cuts = []; // [from y, dx, dy]
+    const cuts: [number, number, number][] = []; // [from y, dx, dy]
     let col = 0, colTop = starts[0] ?? 0;
     starts.forEach((y0, i) => {
       const y1 = starts[i + 1] ?? total;
@@ -314,7 +451,7 @@ export class TranscriptView {
       const c = col % n;
       cuts.push([y0, (this.rtl ? n - 1 - c : c) * (colW + COL_GAP), Math.floor(col / n) * H - colTop]);
     });
-    const at = (y) => {
+    const at = (y: number) => {
       let lo = 0, hi = cuts.length - 1, f = 0;
       while (lo <= hi) { const m = (lo + hi) >> 1; if (cuts[m][0] <= y + 0.5) { f = m; lo = m + 1; } else hi = m - 1; }
       return cuts[f] || [0, 0, 0];
@@ -331,15 +468,15 @@ export class TranscriptView {
   }
 
   /** Where to scroll to show time t: the top of its page in columns, else with it a third of the way down. */
-  scrollTarget(t, viewH) {
+  scrollTarget(t: number, viewH: number) {
     const y = this.heightAt(t);
     return this.pageH ? Math.floor(y / this.pageH) * this.pageH : y - viewH / 3;
   }
 
   /** Move word elements to their places, reusing an element of the same text where the key changed (a
    * tentative word that has just been committed glides instead of popping). */
-  place(list) {
-    const old = this.words, next = new Map(), spare = [];
+  place(list: PlacedWord[]) {
+    const old = this.words, next = new Map<string, WordEl>(), spare: WordEl[] = [];
     const keys = new Set(list.map((w) => w.key));
     for (const [k, el] of old) if (!keys.has(k)) spare.push(el);
     for (const w of list) {
@@ -349,16 +486,16 @@ export class TranscriptView {
         if (i >= 0) [el] = spare.splice(i, 1);
       }
       if (!el) {
-        el = document.createElement("span");
-        el.className = "tv-w enter";
-        el._label = null;
-        el.style.transform = `translate(${w.x}px, ${w.y + 6}px)`;
-        this.el.append(el);
-        requestAnimationFrame(() => el.classList.remove("enter"));
+        const e = (el = document.createElement("span") as WordEl); // its fields are set next
+        e.className = "tv-w enter";
+        e._label = null;
+        e.style.transform = `translate(${w.x}px, ${w.y + 6}px)`;
+        this.el.append(e);
+        requestAnimationFrame(() => e.classList.remove("enter"));
       }
       if (el._label !== w.label) { el.textContent = w.label; el._label = w.label; }
       el.classList.toggle("tent", w.tent);
-      el.style.setProperty("--lane", w.lane);
+      el.style.setProperty("--lane", String(w.lane));
       el.style.setProperty("--c", w.who != null ? `var(--spk${w.who % 6})` : "");
       el.style.transform = `translate(${w.x}px, ${w.y}px)${w.scale !== 1 ? ` scaleX(${w.scale})` : ""}`;
       el.style.setProperty("--sound", `${w.sound / w.scale}px`);
@@ -380,7 +517,7 @@ export class TranscriptView {
   /** Paragraph heads (text pace), the speaker lane and "no words" lines (time pace). Rebuilt only when they
    * change, so a speaker label being renamed survives live updates. */
   decorate() {
-    const items = [], W = this.W;
+    const items: Deco[] = [], W = this.W;
     for (const h of this.heads) items.push({ kind: "head", ...h });
     for (const g of this.gaps || []) if (this.opts.pace === "time") items.push({ kind: "gap", ...g });
     if (this.cols) { // a rule between columns and a scroll stop at each page
@@ -392,14 +529,14 @@ export class TranscriptView {
     }
     if (this.opts.pace === "time") {
       for (const row of this.rows) {
-        const xOf = (t) => xIn(row, t);
+        const xOf = (t: number) => xIn(row, t);
         let chipEnd = -Infinity;
         for (const tn of this.lane) {
           if (tn.end <= row.t0 || tn.start >= row.t1) continue;
           const x0 = xOf(Math.max(tn.start, row.t0)), x1 = Math.min(W, xOf(Math.min(tn.end, row.t1)));
           items.push({ kind: "bar", x: row.dx + x0, w: Math.max(2, x1 - x0), y: row.top + 9, speaker: tn.speaker, guess: tn.guess });
           const cont = tn.start < row.t0;
-          const cw = this.spk.name(tn.speaker).length * 7 + 18;
+          const cw = this.spk!.name(tn.speaker).length * 7 + 18;
           let x = Math.min(x0, W - cw);
           if (x < chipEnd + 4) { if (cont) continue; x = chipEnd + 4; } // a continuation label gives way
           chipEnd = x + cw;
@@ -407,12 +544,12 @@ export class TranscriptView {
         }
       }
     }
-    const sig = `${this.spk?.version?.() ?? 0}|${W}|${this.opts.pace}|` + items.map((i) => `${i.kind}${i.speaker ?? ""}${i.guess ? "?" : ""}${i.tent ? "~" : ""}${i.cont ? "c" : ""}@${i.x | 0},${i.y | 0},${i.w | 0},${i.h | 0},${i.start ?? i.from ?? ""}`).join(";");
+    const sig = `${this.spk?.version?.() ?? 0}|${W}|${this.opts.pace}|` + items.map((i: DecoFields) => `${i.kind}${i.speaker ?? ""}${i.guess ? "?" : ""}${i.tent ? "~" : ""}${i.cont ? "c" : ""}@${(i.x ?? 0) | 0},${i.y | 0},${(i.w ?? 0) | 0},${(i.h ?? 0) | 0},${i.start ?? i.from ?? ""}`).join(";");
     if (sig === this.decorSig) return;
     this.decorSig = sig;
     this.el.querySelectorAll(".tv-deco").forEach((e) => e.remove());
     for (const i of items) {
-      let e;
+      let e: HTMLElement;
       if (i.kind === "head") {
         e = document.createElement("div");
         e.className = "tv-deco tv-head" + (i.tent ? " tent" : "");
@@ -446,31 +583,31 @@ export class TranscriptView {
       } else {
         e = this.chipFor(i.speaker, i.guess);
         e.classList.add("tv-deco", "tv-lane-chip");
-        if (i.cont) { e.classList.add("cont"); e.title = `${this.spk.name(i.speaker)}, continued. ${e.title}`; }
+        if (i.cont) { e.classList.add("cont"); e.title = `${this.spk!.name(i.speaker)}, continued. ${e.title}`; }
         e.style.transform = `translate(${i.x}px, ${i.y}px)`;
       }
       this.el.append(e);
     }
   }
-  chipFor(id, guess) {
-    const c = this.spk.chip(id);
+  chipFor(id: number, guess?: boolean) {
+    const c = this.spk!.chip(id); // only called while speakers are active
     if (guess) { c.classList.add("guess"); c.title = `A first guess; checked when the sentence is done. ${c.title}`; }
     return c;
   }
 
   // ---- painting ---------------------------------------------------------------------------------------------
-  colors() {
-    const cs = getComputedStyle(this.el), v = (n) => cs.getPropertyValue(n).trim();
+  colors(): Colors {
+    const cs = getComputedStyle(this.el), v = (n: string) => cs.getPropertyValue(n).trim();
     return { tape: v("--tape"), soft: v("--tape-soft"), muted: v("--graphite"), rule: v("--rule"), ink: v("--ink"), signal: v("--signal"),
       spk: [0, 1, 2, 3, 4, 5].map((i) => v(`--spk${i}`)) };
   }
   paintAll(force = false) {
     if (!this.wave) { for (const c of this.canvases) c.remove(); this.canvases = []; return; }
     const C = this.colors();
-    while (this.canvases.length > this.rows.length) this.canvases.pop().remove();
+    while (this.canvases.length > this.rows.length) this.canvases.pop()!.remove();
     this.rows.forEach((row, i) => this.paint(row, i, C, force));
   }
-  paintAt(t) {
+  paintAt(t: number) {
     if (!this.wave) return;
     this.rows.forEach((row, i) => {
       const [a, b] = span(row);
@@ -480,10 +617,10 @@ export class TranscriptView {
     if (this.liveMode && last >= 0 && t > span(this.rows[last])[1]) this.paint(this.rows[last], last);
   }
 
-  paint(row, i, C = this.colors(), force = false) {
+  paint(row: Row, i: number, C = this.colors(), force = false) {
     let c = this.canvases[i];
     if (!c) {
-      c = document.createElement("canvas");
+      c = document.createElement("canvas") as StripCanvas; // _row and _sig are set when painted
       c.className = "tv-strip";
       c.setAttribute("aria-hidden", "true");
       c.onpointerdown = (e) => { const t = c._row && tAt(c._row, e.offsetX); if (t != null) this.onSeek?.(Math.max(0, t)); };
@@ -493,7 +630,7 @@ export class TranscriptView {
     c._row = row;
     const dpr = devicePixelRatio || 1, W = this.W, H = this.stripH, time = !!row.ruler;
     const [a, b] = span(row);
-    const inRow = (t) => t != null && t >= a && t <= b;
+    const inRow = (t: number | null): t is number => t != null && t >= a && t <= b;
     const live = this.liveMode && this.L.duration >= a - 1 && this.L.duration <= b + 1 ? this.L.duration.toFixed(2) : "";
     const sig = [W, H, row.y, row.dx, row.pieces.map((p) => `${p.x0 | 0}:${p.x1 | 0}:${p.t0.toFixed(2)}:${p.t1.toFixed(2)}`).join(","),
       row.words.map((w) => `${w.key}${w.tent ? "~" : ""}${w.who ?? ""}`).join(","), inRow(this.playhead) ? this.playhead.toFixed(2) : this.playhead != null && this.playhead > b ? "after" : "",
@@ -503,12 +640,12 @@ export class TranscriptView {
     if (c.width !== Math.round(W * dpr) || c.height !== Math.round(H * dpr)) { c.width = Math.round(W * dpr); c.height = Math.round(H * dpr); }
     c.style.width = `${W}px`;
     c.style.transform = `translate(${row.dx || 0}px, ${row.y}px)`;
-    const g = c.getContext("2d");
+    const g = c.getContext("2d")!; // always available for a canvas only ever used in 2d
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.clearRect(0, 0, W, H);
     const top = time ? RULER_H : 0, half = (H - top - (time ? 6 : 3)) / 2, mid = top + 1 + half;
     const words = row.words, ph = this.playhead;
-    const wordAt = (t) => { // the word whose audio t is in (words are in time order)
+    const wordAt = (t: number) => { // the word whose audio t is in (words are in time order)
       let lo = 0, hi = words.length - 1, f = -1;
       while (lo <= hi) { const m = (lo + hi) >> 1; if (words[m].start <= t) { f = m; lo = m + 1; } else hi = m - 1; }
       return f >= 0 && t < words[f].until ? words[f] : null;
@@ -524,7 +661,7 @@ export class TranscriptView {
     }
     g.fillStyle = C.rule;
     for (const p of xs) g.fillRect(p.x0, mid - 0.5, p.x1 - p.x0, 1);
-    const core = (t) => !time || (t >= row.t0 && t < row.t1);
+    const core = (t: number) => !time || (t >= row.t0 && t < row.t1);
     for (const p of xs) {
       for (let x = Math.floor(p.x0); x < p.x1; x++) {
         const t = p.t0 + ((x + 0.5 - p.x0) / (p.x1 - p.x0)) * (p.t1 - p.t0);
@@ -576,43 +713,43 @@ export class TranscriptView {
 
   // ---- for the overview --------------------------------------------------------------------------------------
   /** What the words cover, in time order: [start, until, speaker colour or null, tentative]. */
-  spans() {
+  spans(): CoverSpan[] {
     const C = this.colors();
     return (this.list || []).map((w) => [w.start, w.until, w.who != null ? C.spk[w.who % 6] : null, w.tent]);
   }
   /** The time range of the words between two heights of the view (e.g. the part scrolled into sight). */
-  timeRange(top, bottom) {
+  timeRange(top: number, bottom: number): [number, number] | null {
     let a = Infinity, b = -Infinity;
     for (const w of this.list || []) if (w.y + this.lineH > top && w.y < bottom) { a = Math.min(a, w.start); b = Math.max(b, w.until); }
     return a <= b ? [a, b] : null;
   }
   /** The height in the view of the words at time t. */
-  heightAt(t) {
+  heightAt(t: number) {
     let y = 0;
     for (const w of this.list || []) { if (w.start > t) break; y = w.y; }
     return y;
   }
 
-  setPlayhead(t) {
+  setPlayhead(t: number | null) {
     const prev = this.playhead;
     this.playhead = t;
     if (prev != null) this.paintAt(prev);
     if (t != null) this.paintAt(t);
-    for (const el of this.words.values()) el.classList.toggle("now", t != null && !el._w.tent && t >= el._w.start && t < el._w.end);
+    for (const el of this.words.values()) el.classList.toggle("now", t != null && !el._w!.tent && t >= el._w!.start && t < el._w!.end); // placed words all have one
   }
 }
 
-const span = (row) => [Math.min(...row.pieces.map((p) => Math.min(p.t0, p.t1))), Math.max(...row.pieces.map((p) => Math.max(p.t0, p.t1)))];
+const span = (row: Row): [number, number] => [Math.min(...row.pieces.map((p) => Math.min(p.t0, p.t1))), Math.max(...row.pieces.map((p) => Math.max(p.t0, p.t1)))];
 /** x of time t in a row: inside its pieces, or clamped to the row's ends. */
-function xIn(row, t) {
+function xIn(row: Row, t: number) {
   const ps = row.pieces;
   const p = ps.find((q) => t >= Math.min(q.t0, q.t1) && t <= Math.max(q.t0, q.t1));
   if (p) return xAt(p, t);
   return t < span(row)[0] ? Math.min(...ps.map((q) => q.x0)) : Math.max(...ps.map((q) => q.x1));
 }
 /** The speaker lane: turns of consecutive words by one speaker. */
-function turns(list) {
-  const out = [];
+function turns(list: PlacedWord[]) {
+  const out: Turn[] = [];
   for (const w of list) {
     if (w.who == null) continue;
     const last = out.at(-1);
@@ -621,9 +758,9 @@ function turns(list) {
   }
   return out;
 }
-const xAt = (p, t) => p.x0 + ((t - p.t0) / (p.t1 - p.t0 || 1)) * (p.x1 - p.x0);
-function tAt(row, x) {
+const xAt = (p: Piece, t: number) => p.x0 + ((t - p.t0) / (p.t1 - p.t0 || 1)) * (p.x1 - p.x0);
+function tAt(row: Row, x: number) {
   const p = row.pieces.find((q) => x >= q.x0 && x < q.x1);
   return p ? p.t0 + ((x - p.x0) / (p.x1 - p.x0)) * (p.t1 - p.t0) : null;
 }
-const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;

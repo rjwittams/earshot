@@ -1,18 +1,62 @@
 // The demo page. meters.js must load first: it counts GPU and WebAssembly memory as they are created.
-import { snapshot, trackModel, trackRuns } from "./meters.js";
-import { Transcriber, LANGUAGES, storedModels, deleteStoredModel } from "./asr.js";
-import { SAMPLE_RATE } from "./features.js";
-import { LiveSession, wavBlob } from "./live.js";
-import { runBenchmark, formatResults, deviceInfo } from "./benchmark.js";
-import { Overview } from "./overview.js";
-import { Picker } from "./picker.js";
-import { TranscriptView } from "./transcript.js";
-import { Loudness } from "./loudness.js";
-import { VoiceModel } from "./speaker.js";
-import { Speakers } from "./speakers.js";
-import { labelled } from "./words.js";
+import { snapshot, trackModel, trackRuns } from "./meters.ts";
+import { Transcriber, LANGUAGES, storedModels, deleteStoredModel } from "./asr.ts";
+import type { ChunkTiming, DecoderDevice, Device, Manifest } from "./asr.ts";
+import { SAMPLE_RATE } from "./features.ts";
+import { LiveSession, wavBlob } from "./live.ts";
+import { runBenchmark, formatResults, deviceInfo } from "./benchmark.ts";
+import { Overview } from "./overview.ts";
+import { Picker } from "./picker.ts";
+import type { PickerGroup } from "./picker.ts";
+import { TranscriptView } from "./transcript.ts";
+import { Loudness } from "./loudness.ts";
+import { VoiceModel } from "./speaker.ts";
+import { Speakers } from "./speakers.ts";
+import type { AudioOf, SeedVoice, SpeakerSegment } from "./speakers.ts";
+import { labelled } from "./words.ts";
+import type { Segment, Word } from "./types.ts";
 
-const $ = (id) => document.getElementById(id);
+declare global {
+  interface Window {
+    /** for the console and tests */
+    app: {
+      readonly asr: Transcriber | null;
+      readonly segments: Segment[];
+      readonly view: TranscriptView;
+      readonly speakers: Speakers | null;
+      snapshot: typeof snapshot;
+    };
+  }
+}
+
+type Source = "mic" | "tab" | "media";
+type Pace = "live" | "ahead";
+type Preset = "script" | "timeline";
+type MediaKind = "example" | "file" | "recording";
+/** A demo clip's sidecar JSON: its title, where it comes from, and voice prints of the people in it. */
+interface MediaMeta { title: string; source: string; url: string; voices?: SeedVoice[] }
+interface LoadedMedia { blob: Blob; audio: Float32Array; meta: MediaMeta | null }
+interface MediaItem {
+  id: string;
+  label: string;
+  url?: string;
+  meta?: string;
+  kind?: MediaKind;
+  name?: string;
+  blob?: Blob;
+  loaded?: LoadedMedia;
+}
+type StageKey = "features" | "encoder" | "decoder" | "align";
+interface RunStats { audioS: number; totalS: number; features: number; encoder: number; decoder: number; align: number; tokens: number }
+/** What the transcript shows now: a finished (or running ahead) transcript, or a live one. */
+type Shown =
+  | { live?: false; done: Segment[]; partial?: Segment; finals?: undefined; pending?: undefined }
+  | { live: true; finals: Segment[]; tentative: string; session: LiveSession; pending?: Segment[]; done?: undefined; partial?: undefined };
+
+// every id asked for is on the page, as the element type asked for
+const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+/** Whatever was thrown, read as an Error (its message and name), as the page always has. */
+const asError = (e: unknown) => e as Error;
 const params = new URLSearchParams(location.search);
 const MODELS = [
   { id: "q4", name: "Nano", why: "Fast on phones and laptops alike." },
@@ -21,19 +65,20 @@ const MODELS = [
 const names = new Intl.DisplayNames(["en"], { type: "language" });
 for (const l of LANGUAGES) $("lang").append(new Option(names.of(l), l));
 
-let asr = null, audio = null, audioName = "audio", segments = [], busy = false, live = null, lastRun = null, lastLive = null;
+let asr: Transcriber | null = null, audio: Float32Array | null = null, audioName = "audio", segments: Segment[] = [], busy = false,
+  live: LiveSession | null = null, lastRun: RunStats | null = null, lastLive: { latencyMs: number } | null = null;
 window.app = { get asr() { return asr; }, get segments() { return segments; }, get view() { return tview; }, get speakers() { return speakers; }, snapshot }; // for the console and tests
 
-const mb = (b) => (b >= 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${Math.round(b / 1e6)} MB`);
-const ms = (x) => `${Math.round(x)} ms`;
+const mb = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${Math.round(b / 1e6)} MB`);
+const ms = (x: number) => `${Math.round(x)} ms`;
 
 // ---- overview + player ------------------------------------------------------------------------------------
 const loudness = new Loudness();
 // a click or drag on the overview brings that part of the transcript into view, and moves playback there
-const overview = new Overview($("tape"), { loudness, onSeek: (t, { dragging } = {}) => { scrollToTime(t, dragging); seek(t); } });
-const player = $("player");
+const overview = new Overview($<HTMLCanvasElement>("tape"), { loudness, onSeek: (t, { dragging } = {}) => { scrollToTime(t, dragging); seek(t); } });
+const player = $<HTMLAudioElement>("player");
 let doneTo = Infinity; // run ahead: transcribed up to here (s)
-function seek(t) {
+function seek(t: number) {
   if (!player.src || live) return;
   player.currentTime = t;
   overview.setPlayhead(t);
@@ -41,13 +86,13 @@ function seek(t) {
 }
 $("play").onclick = () => (player.paused ? player.play() : player.pause());
 // playback speed: the player's rate, and when media plays along, how fast it is fed to the model
-let rate = [0.75, 1, 1.25, 1.5, 2, 3].includes(+localStorage.getItem("speed")) ? +localStorage.getItem("speed") : 1;
-$("speed").value = String(rate);
+let rate = [0.75, 1, 1.25, 1.5, 2, 3].includes(Number(localStorage.getItem("speed"))) ? Number(localStorage.getItem("speed")) : 1;
+$<HTMLSelectElement>("speed").value = String(rate);
 player.preservesPitch = true;
 player.playbackRate = rate;
 $("speed").onchange = () => {
-  rate = +$("speed").value;
-  localStorage.setItem("speed", rate);
+  rate = +$<HTMLSelectElement>("speed").value;
+  localStorage.setItem("speed", String(rate));
   player.playbackRate = rate;
   if (live?.media) live.setRate(rate);
 };
@@ -55,53 +100,55 @@ player.addEventListener("loadedmetadata", () => (player.playbackRate = rate)); /
 player.addEventListener("play", () => { $("play").textContent = "Pause"; requestAnimationFrame(follow); });
 player.addEventListener("pause", () => ($("play").textContent = "Play"));
 player.addEventListener("ended", () => ($("play").textContent = "Play"));
-const playFrom = (t) => { seek(t); player.play(); };
+const playFrom = (t: number) => { seek(t); player.play(); };
 const tview = new TranscriptView($("tview"), { onSeek: playFrom, loudness });
 // Two presets of one view: Script (words flow like text) and Timeline (words placed by time). The waveform is an
 // option for Script (Timeline always has it); squeezing words onto one line is an option for Timeline.
-let preset = localStorage.getItem("view") === "timeline" ? "timeline" : "script", shown = { done: [] };
-$("wave").checked = localStorage.getItem("wave") != null ? localStorage.getItem("wave") === "1" : localStorage.getItem("view") === "score";
-$("tlFit").checked = localStorage.getItem("tlFit") === "1";
+let preset: Preset = localStorage.getItem("view") === "timeline" ? "timeline" : "script", shown: Shown = { done: [] };
+$<HTMLInputElement>("wave").checked = localStorage.getItem("wave") != null ? localStorage.getItem("wave") === "1" : localStorage.getItem("view") === "score";
+$<HTMLInputElement>("tlFit").checked = localStorage.getItem("tlFit") === "1";
 function applyView() {
-  for (const r of document.querySelectorAll("input[name=view]")) r.checked = r.value === preset;
+  for (const r of document.querySelectorAll<HTMLInputElement>("input[name=view]")) r.checked = r.value === preset;
   $("waveOpt").hidden = preset === "timeline";
   $("tlOpt").hidden = preset !== "timeline";
-  tview.set({ pace: preset === "timeline" ? "time" : "text", wave: $("wave").checked, fit: $("tlFit").checked });
+  tview.set({ pace: preset === "timeline" ? "time" : "text", wave: $<HTMLInputElement>("wave").checked, fit: $<HTMLInputElement>("tlFit").checked });
 }
-for (const r of document.querySelectorAll("input[name=view]")) r.onchange = () => { preset = r.value; localStorage.setItem("view", preset); applyView(); };
-$("wave").onchange = () => { localStorage.setItem("wave", $("wave").checked ? "1" : "0"); applyView(); };
-$("tlFit").onchange = () => { localStorage.setItem("tlFit", $("tlFit").checked ? "1" : "0"); applyView(); };
+// the radios' values are the presets
+for (const r of document.querySelectorAll<HTMLInputElement>("input[name=view]")) r.onchange = () => { preset = r.value as Preset; localStorage.setItem("view", preset); applyView(); };
+$("wave").onchange = () => { localStorage.setItem("wave", $<HTMLInputElement>("wave").checked ? "1" : "0"); applyView(); };
+$("tlFit").onchange = () => { localStorage.setItem("tlFit", $<HTMLInputElement>("tlFit").checked ? "1" : "0"); applyView(); };
 applyView();
 function rerender() {
   shown.live ? renderLive(shown.finals, shown.tentative, shown.session, shown.pending) : shown.done.length || shown.partial ? render(shown.done, shown.partial) : null;
 }
 // ---- speakers ---------------------------------------------------------------------------------------------
-let speakers = null, voiceModel = null, labelling = Promise.resolve();
+let speakers: Speakers | null = null, voiceModel: VoiceModel | null = null, labelling: Promise<void> = Promise.resolve();
+// the views ask for names and chips only while speakers are on
 const spkUI = { // what the views need to show speakers
   active: () => !!speakers,
-  name: (id) => speakers.nameOf(id),
-  color: (el, id) => getComputedStyle(el).getPropertyValue(`--spk${id % 6}`).trim(),
-  chip: (id) => chip(id),
+  name: (id: number) => speakers!.nameOf(id),
+  color: (el: Element, id: number) => getComputedStyle(el).getPropertyValue(`--spk${id % 6}`).trim(),
+  chip: (id: number) => chip(id),
   version: () => speakers?.version || 0,
 };
 tview.spk = spkUI;
-function chip(id) {
+function chip(id: number) {
   const b = document.createElement("button");
   b.type = "button";
   b.className = "spk";
   b.style.setProperty("--c", `var(--spk${id % 6})`);
-  b.textContent = speakers.nameOf(id);
-  b.title = speakers.named(id) ? "Rename" : "Name this speaker";
+  b.textContent = speakers!.nameOf(id);
+  b.title = speakers!.named(id) ? "Rename" : "Name this speaker";
   b.onclick = (e) => { e.stopPropagation(); nameChip(b, id); };
   return b;
 }
-function nameChip(b, id) {
+function nameChip(b: HTMLButtonElement, id: number) {
   const inp = document.createElement("input");
-  inp.value = speakers.named(id) ? speakers.nameOf(id) : "";
-  inp.placeholder = speakers.nameOf(id);
-  inp.setAttribute("aria-label", `Name for ${speakers.nameOf(id)}`);
+  inp.value = speakers!.named(id) ? speakers!.nameOf(id) : "";
+  inp.placeholder = speakers!.nameOf(id);
+  inp.setAttribute("aria-label", `Name for ${speakers!.nameOf(id)}`);
   // suggest the names already known: picking one says this is that person (merged, if they're in this recording)
-  const known = new Set([...Speakers.saved().map((v) => v.name), ...speakers.clusters.map((c, i) => (i !== id && c.merged == null ? c.name : null))].filter(Boolean));
+  const known = new Set([...Speakers.saved().map((v) => v.name), ...speakers!.clusters.map((c, i) => (i !== id && c.merged == null ? c.name : null))].filter((n): n is string => !!n));
   $("voiceNames").replaceChildren(...[...known].map((n) => new Option(n)));
   inp.setAttribute("list", "voiceNames");
   b.onclick = null;
@@ -109,11 +156,11 @@ function nameChip(b, id) {
   b.append(inp);
   inp.focus();
   let done = false;
-  const finish = (save) => {
+  const finish = (save: boolean) => {
     if (done) return;
     done = true;
     if (save && inp.value.trim()) {
-      const to = speakers.rename(id, inp.value);
+      const to = speakers!.rename(id, inp.value);
       if (to !== id) relabel(id, to);
     }
     tview.refresh();
@@ -123,7 +170,7 @@ function nameChip(b, id) {
   inp.onblur = () => finish(true);
 }
 /** Words said by speaker `from` are now `to` (two speakers named as one person). */
-function relabel(from, to) {
+function relabel(from: number, to: number) {
   const arrays = [segments, shown.done, shown.finals, shown.partial ? [shown.partial] : null, shown.pending, live?.finals];
   for (const arr of arrays) for (const s of arr || []) for (const w of s?.words || []) if (w.speaker === from) w.speaker = to;
 }
@@ -150,34 +197,34 @@ function voicesReadout() {
 // the models are nearly saturated. One voice print per update, so a loaded GPU simply gets fewer guesses.
 const GUESS_SHARE = 0.1, GUESS_MAX_BUSY = 0.9;
 let guessing = false;
-const guessRuns = [];
-function guessSpeakers(session, pending) {
+const guessRuns: [at: number, ms: number][] = [];
+function guessSpeakers(session: LiveSession, pending: Segment[] | undefined) {
   if (!speakers || guessing || !pending?.length || session.queue.length) return;
   const now = performance.now();
   while (guessRuns.length && guessRuns[0][0] < now - 10000) guessRuns.shift();
-  const spent = guessRuns.reduce((a, [t, ms]) => a + ms, 0);
+  const spent = guessRuns.reduce((a, [, ms]) => a + ms, 0);
   if (spent > GUESS_SHARE * 10000 || snapshot().modelBusy > GUESS_MAX_BUSY) return;
   guessing = true;
   const s = speakers;
   s.guess(pending, (a, b) => session.audioRange(a, b), session.total / SAMPLE_RATE)
     .then((changed) => {
       if (!changed) return;
-      guessRuns.push([performance.now(), voiceModel.lastRunMs || 0]);
+      guessRuns.push([performance.now(), voiceModel!.lastRunMs || 0]); // speakers on: the voice model is loaded
       if (s === speakers && live === session) { s.annotate(shown.pending || []); rerender(); }
     })
     .catch((e) => console.error(e))
     .finally(() => { guessing = false; });
 }
 /** Label segments' words with speakers (queued, one batch at a time), then redraw. */
-function labelSpeakers(segs, audioOf) {
+function labelSpeakers(segs: SpeakerSegment[], audioOf: AudioOf) {
   if (!speakers) return labelling;
   labelling = labelling.then(() => speakers?.label(segs, audioOf)).then(() => tview.refresh()).catch((e) => console.error(e));
   return labelling;
 }
-const audioOfClip = (a) => (t0, t1) => a.subarray(Math.floor(t0 * SAMPLE_RATE), Math.floor(t1 * SAMPLE_RATE));
-$("spk").checked = localStorage.getItem("speakers") === "1";
-$("spk").onchange = () => { optsSummary(); setSpeakers($("spk").checked); };
-async function setSpeakers(on) {
+const audioOfClip = (a: Float32Array): AudioOf => (t0, t1) => a.subarray(Math.floor(t0 * SAMPLE_RATE), Math.floor(t1 * SAMPLE_RATE));
+$<HTMLInputElement>("spk").checked = localStorage.getItem("speakers") === "1";
+$("spk").onchange = () => { optsSummary(); setSpeakers($<HTMLInputElement>("spk").checked); };
+async function setSpeakers(on: boolean) {
   localStorage.setItem("speakers", on ? "1" : "0");
   if (!on) { speakers = null; tview.refresh(); voicesReadout(); return; }
   if (!voiceModel) {
@@ -190,9 +237,9 @@ async function setSpeakers(on) {
       $("status").innerHTML = "";
       const err = document.createElement("span");
       err.className = "err";
-      err.textContent = `The voice model could not be loaded (${e.message}).`;
+      err.textContent = `The voice model could not be loaded (${asError(e).message}).`;
       $("status").append(err);
-      $("spk").checked = false;
+      $<HTMLInputElement>("spk").checked = false;
       return;
     }
     $("status").textContent = was;
@@ -214,8 +261,8 @@ function follow() {
   if (y < tbody.scrollTop || y > tbody.scrollTop + tbody.clientHeight - 60) tbody.scrollTo({ top: tview.scrollTarget(player.currentTime, tbody.clientHeight), behavior: "smooth" });
   if (!player.paused) requestAnimationFrame(follow);
 }
-function scrollToTime(t, instant) {
-  pinned = live && t > loudness.duration - 2;
+function scrollToTime(t: number, instant?: boolean) {
+  pinned = !!live && t > loudness.duration - 2;
   tbody.scrollTo({ top: tview.scrollTarget(t, tbody.clientHeight), behavior: instant ? "instant" : "smooth" });
 }
 function syncOverview() {
@@ -223,26 +270,27 @@ function syncOverview() {
   overview.setView($("tview").hidden ? null : tview.timeRange(tbody.scrollTop, tbody.scrollTop + tbody.clientHeight));
 }
 tview.onLayout = syncOverview;
-const showTape = (on) => ($("tapeHint").hidden = on);
+const showTape = (on: boolean) => ($("tapeHint").hidden = on);
 
 // ---- model loading ----------------------------------------------------------------------------------------
-const choice = {
+const oneOf = <T extends string>(v: string | null, options: readonly T[]): T | null => (options.includes(v as T) ? (v as T) : null);
+const choice: { model: string; device: Device; decoder: DecoderDevice | null; encoder: "fp16" | "fp32" | null } = {
   model: params.get("model") || "q4",
   device: params.get("device") === "wasm" ? "wasm" : "webgpu",
-  decoder: params.get("decoder") || null,
-  encoder: params.get("encoder") || null,
+  decoder: oneOf(params.get("decoder"), ["custom", "webgpu", "wasm"] as const),
+  encoder: oneOf(params.get("encoder"), ["fp16", "fp32"] as const),
 };
 // Model files come from Hugging Face; on this machine or the LAN (development) from app/models, a link to onnx/.
 // ?models=hub or ?models=local overrides.
-const HUB = {
+const HUB: Record<string, string> = {
   q4: "https://huggingface.co/rjwittams/cohere-transcribe-2-nano-onnx-q4/resolve/main/",
   "large-q4": "https://huggingface.co/rjwittams/cohere-transcribe-2-onnx-q4/resolve/main/",
 };
 const VOICE_HUB = "https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM/resolve/main/voxceleb_resnet34_LM.onnx";
 const devHost = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\]|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|.+\.local)$/.test(location.hostname);
 const localModels = params.get("models") ? params.get("models") === "local" : devHost;
-const modelDir = (id) => (localModels || !HUB[id] ? `models/${id}/` : HUB[id]);
-const modelName = (id) => MODELS.find((m) => m.id === id)?.name || id;
+const modelDir = (id: string) => (localModels || !HUB[id] ? `models/${id}/` : HUB[id]);
+const modelName = (id: string) => MODELS.find((m) => m.id === id)?.name || id;
 $("engineName").textContent = modelName(choice.model);
 
 const t0 = performance.now();
@@ -263,7 +311,8 @@ Transcriber.load({
   $("modelBarWrap").classList.add("done");
   const secs = ((performance.now() - t0) / 1000).toFixed(1);
   const where = t.device === "webgpu" ? "the GPU" : "the CPU";
-  const from = { opfs: "from this device", cache: "from the browser cache", network: "from the network" }[t.source] || t.source;
+  const sources: Record<string, string> = { opfs: "from this device", cache: "from the browser cache", network: "from the network" };
+  const from = sources[t.source] || t.source;
   const notes = [];
   if (t.decoderError) notes.push(`the hand-written decoder failed (${t.decoderError}), so ONNX Runtime's is used`);
   if (t.encoderError) notes.push(`the fp16 encoder failed (${t.encoderError}), so fp32 is used`);
@@ -280,25 +329,25 @@ Transcriber.load({
   $("modelStatus").innerHTML = "";
   const err = document.createElement("span");
   err.className = "err";
-  err.textContent = `The model could not load: ${e.message}. Try Change to pick the CPU or a smaller model.`;
+  err.textContent = `The model could not load: ${asError(e).message}. Try Change to pick the CPU or a smaller model.`;
   $("modelStatus").append(err);
 });
 
 function updateButtons() {
   const idle = asr && !busy && !live;
-  for (const r of document.querySelectorAll("input[name=source], input[name=pace]")) r.disabled = !!live || busy;
+  for (const r of document.querySelectorAll<HTMLInputElement>("input[name=source], input[name=pace]")) r.disabled = !!live || busy;
   mediaPicker.disabled = !!live || busy;
   micPicker.disabled = !!live || busy;
-  const st = $("start");
+  const st = $<HTMLButtonElement>("start");
   st.disabled = !asr || (busy && !live) || (source === "tab" && !canShareTab);
   st.classList.toggle("on", !!live);
   st.textContent = live ? "Stop" : source === "mic" ? "Start listening" : source === "tab" ? "Choose a tab…"
     : pace === "live" ? "Play and transcribe" : busy ? "Transcribing…" : "Transcribe";
   $("play").hidden = !player.src || !!live;
   $("speedOpt").hidden = live ? !live.media : !(player.src || (source === "media" && pace === "live"));
-  for (const id of ["copy", "srt", "json"]) $(id).disabled = !segments.length || busy;
-  $("benchRun").disabled = !idle;
-  $("lang").disabled = $("mode").disabled = !!live;
+  for (const id of ["copy", "srt", "json"]) $<HTMLButtonElement>(id).disabled = !segments.length || busy;
+  $<HTMLButtonElement>("benchRun").disabled = !idle;
+  $<HTMLSelectElement>("lang").disabled = $<HTMLSelectElement>("mode").disabled = !!live;
   if (!live && !busy) $("latest").hidden = true;
 }
 
@@ -306,41 +355,41 @@ function updateButtons() {
 // Where the audio comes from: the microphone, another tab (or the screen), or media: an example, a file opened
 // here, or an earlier recording. Media can be transcribed as it plays (the same path as live audio) or ahead of
 // playback, as fast as the device allows.
-let source = ["mic", "tab", "media"].includes(localStorage.getItem("source")) ? localStorage.getItem("source") : "media";
-let pace = localStorage.getItem("pace") === "ahead" ? "ahead" : "live";
+let source: Source = oneOf(localStorage.getItem("source"), ["mic", "tab", "media"] as const) ?? "media";
+let pace: Pace = localStorage.getItem("pace") === "ahead" ? "ahead" : "live";
 // tab audio needs getDisplayMedia with audio: desktop Chrome and Edge (not Safari, not phones)
 const canShareTab = !!navigator.mediaDevices?.getDisplayMedia && !/iPhone|iPad|Android|Mobile/.test(navigator.userAgent) &&
   !(navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent)) && !/^((?!chrome|android).)*safari/i.test(navigator.userAgent);
 
 // The examples: the hearing clips are U.S. government works (Senate Banking Committee video) and come with voice
 // prints of the people in them, so their speakers are named from the first sentence.
-const MEDIA = [
+const MEDIA: MediaItem[] = [
   { id: "reading", label: "Reading, 25 s", url: "assets/bench.wav" },
   { id: "kennedy", label: "Senate hearing: Kennedy, 7.7 min", url: "assets/hearing/kennedy.m4a", meta: "assets/hearing/kennedy.json" },
   { id: "britt", label: "Senate hearing: Britt, 6.8 min", url: "assets/hearing/britt.m4a", meta: "assets/hearing/britt.json" },
 ];
 let mediaCount = 0;
-const mediaPicker = new Picker($("mediaBtn"), {
+const mediaPicker = new Picker($<HTMLButtonElement>("mediaBtn"), {
   label: "Media to transcribe",
   onPick: (id) => { if (!MEDIA.find((m) => m.id === id)?.kind) localStorage.setItem("media", id); },
   onAction: () => $("file").click(), // inside the click, so the browser allows the file dialog
 });
-function mediaOptions(select) {
-  const groups = [["Examples", "example"], ["Opened here", "file"], ["Recorded here", "recording"]]
-    .map(([label, kind]) => ({ label, items: MEDIA.filter((m) => (m.kind || "example") === kind) }));
+function mediaOptions(select: string | null) {
+  const kinds: [string, MediaKind][] = [["Examples", "example"], ["Opened here", "file"], ["Recorded here", "recording"]];
+  const groups: PickerGroup[] = kinds.map(([label, kind]) => ({ label, items: MEDIA.filter((m) => (m.kind || "example") === kind) }));
   mediaPicker.set([...groups, { items: [{ id: "open", label: "Open a file…", action: true }] }], select);
 }
 mediaOptions(localStorage.getItem("media"));
-async function loadMedia(m) {
+async function loadMedia(m: MediaItem): Promise<LoadedMedia> {
   if (!m.loaded) {
-    const blob = m.blob || await fetch(m.url).then((r) => r.blob());
-    const [a, meta] = await Promise.all([decode(blob), m.meta ? fetch(m.meta).then((r) => r.json()) : null]);
+    const blob: Blob = m.blob || (await fetch(m.url!).then((r) => r.blob())); // an item without a blob has a url
+    const [a, meta] = await Promise.all([decode(blob), m.meta ? fetch(m.meta).then((r): Promise<MediaMeta> => r.json()) : null]);
     m.loaded = { blob, audio: a, meta };
   }
   return m.loaded;
 }
-const minutes = (s) => (s < 90 ? `${Math.round(s)} s` : `${(s / 60).toFixed(1)} min`);
-function addMedia(item) {
+const minutes = (s: number) => (s < 90 ? `${Math.round(s)} s` : `${(s / 60).toFixed(1)} min`);
+function addMedia(item: MediaItem) {
   MEDIA.push(item);
   const recs = MEDIA.filter((m) => m.kind === "recording"); // keep the last three recordings
   if (recs.length > 3) MEDIA.splice(MEDIA.indexOf(recs[0]), 1);
@@ -348,8 +397,8 @@ function addMedia(item) {
 }
 
 // Which microphone. Browsers hide their names until the page may use one, so until then they're numbered.
-let mics = [];
-const micPicker = new Picker($("micBtn"), {
+let mics: MediaDeviceInfo[] = [];
+const micPicker = new Picker($<HTMLButtonElement>("micBtn"), {
   label: "Microphone",
   onPick: (id) => {
     localStorage.setItem("mic", id);
@@ -361,7 +410,7 @@ const micPicker = new Picker($("micBtn"), {
   },
 });
 async function listMics() {
-  let all = [];
+  let all: MediaDeviceInfo[] = [];
   try { all = (await navigator.mediaDevices?.enumerateDevices?.()) || []; } catch { /* not allowed */ }
   mics = all.filter((d) => d.kind === "audioinput" && d.deviceId !== "communications");
   const named = mics.some((m) => m.label);
@@ -369,7 +418,7 @@ async function listMics() {
     label: m.deviceId === "default" || !m.deviceId ? `Default${m.label ? `: ${m.label.replace(/^Default - /, "")}` : " microphone"}` : m.label || `Microphone ${i + 1}` }));
   // the saved choice: by id, or by name if the browser has since given the device a new id
   const saved = localStorage.getItem("mic"), savedLabel = localStorage.getItem("micLabel");
-  const pick = mics.find((m) => m.deviceId === saved) || (savedLabel && mics.find((m) => m.label === savedLabel));
+  const pick = mics.find((m) => m.deviceId === saved) || (savedLabel ? mics.find((m) => m.label === savedLabel) : undefined);
   micPicker.set([{ items }, ...(named ? [] : [{ items: [{ id: "names", label: "Show their names…", note: "asks to use the microphone", action: true }] }])],
     pick?.deviceId || items[0]?.id);
   // before the microphone is allowed, browsers list one nameless input however many there are
@@ -378,7 +427,7 @@ async function listMics() {
 const micId = () => (micPicker.value && micPicker.value !== "default" ? micPicker.value : null);
 navigator.mediaDevices?.addEventListener?.("devicechange", listMics);
 
-const SOURCE_NOTES = {
+const SOURCE_NOTES: Record<Exclude<Source, "media"> | Pace, string> = {
   mic: "Transcribes what this device's microphone hears, as you speak.",
   tab: canShareTab
     ? "Choose a tab that's playing something, such as a video, and turn on sharing its audio. Some systems can share a whole screen's sound; a single window's can't be shared."
@@ -386,19 +435,20 @@ const SOURCE_NOTES = {
   live: "Plays it and transcribes as it plays, the same way as live audio.",
   ahead: "Transcribes it as fast as this device can. Play it back afterwards.",
 };
-function setSource(v) {
+function setSource(v: Source) {
   source = v;
   localStorage.setItem("source", v);
-  for (const r of document.querySelectorAll("input[name=source]")) r.checked = r.value === v;
-  for (const r of document.querySelectorAll("input[name=pace]")) r.checked = r.value === pace;
+  for (const r of document.querySelectorAll<HTMLInputElement>("input[name=source]")) r.checked = r.value === v;
+  for (const r of document.querySelectorAll<HTMLInputElement>("input[name=pace]")) r.checked = r.value === pace;
   $("mediaOpts").hidden = v !== "media";
   if (v === "mic") listMics();
   else $("micOpts").hidden = true;
   $("sourceNote").textContent = SOURCE_NOTES[v === "media" ? pace : v];
   updateButtons();
 }
-for (const r of document.querySelectorAll("input[name=source]")) r.onchange = () => setSource(r.value);
-for (const r of document.querySelectorAll("input[name=pace]")) r.onchange = () => { pace = r.value; localStorage.setItem("pace", pace); setSource("media"); };
+// the radios' values are the sources and paces
+for (const r of document.querySelectorAll<HTMLInputElement>("input[name=source]")) r.onchange = () => setSource(r.value as Source);
+for (const r of document.querySelectorAll<HTMLInputElement>("input[name=pace]")) r.onchange = () => { pace = r.value as Pace; localStorage.setItem("pace", pace); setSource("media"); };
 
 $("start").onclick = () => {
   if (live) return toggleLive();
@@ -411,12 +461,12 @@ async function startMedia() {
   if (!m || busy) return;
   busy = true; updateButtons();
   $("status").textContent = `Loading ${m.label}…`;
-  let got;
+  let got: LoadedMedia;
   try {
     got = await loadMedia(m);
   } catch (e) {
     busy = false; updateButtons();
-    return fail(`That could not be read as audio (${e.message}). Try a WAV, MP3, M4A or video file.`);
+    return fail(`That could not be read as audio (${asError(e).message}). Try a WAV, MP3, M4A or video file.`);
   }
   busy = false;
   audioName = (m.name || m.label).replace(/\.[^.]+$/, "") || "audio";
@@ -431,7 +481,7 @@ async function startMedia() {
   showTape(true);
   run();
 }
-function fail(message, where = $("status")) {
+function fail(message: string, where = $("status")) {
   where.innerHTML = "";
   const err = document.createElement("span");
   err.className = "err";
@@ -439,7 +489,7 @@ function fail(message, where = $("status")) {
   where.append(err);
 }
 
-async function decode(blob) {
+async function decode(blob: Blob) {
   const ctx = new AudioContext({ sampleRate: SAMPLE_RATE });
   try {
     const buf = await ctx.decodeAudioData(await blob.arrayBuffer());
@@ -455,13 +505,17 @@ async function decode(blob) {
 }
 
 /** A file opened or dropped here joins the media list and starts at the chosen pace. */
-function openFile(f) {
+function openFile(f: File) {
   if (live || busy) return;
   addMedia({ id: `file${++mediaCount}`, kind: "file", label: f.name, name: f.name, blob: f });
   setSource("media");
   if (asr) startMedia();
 }
-$("file").onchange = (e) => { if (e.target.files[0]) openFile(e.target.files[0]); e.target.value = ""; };
+$("file").onchange = (e) => {
+  const inp = e.target as HTMLInputElement; // the file input
+  if (inp.files![0]) openFile(inp.files![0]);
+  inp.value = "";
+};
 let dragDepth = 0;
 addEventListener("dragenter", (e) => { if (e.dataTransfer?.types.includes("Files") && !live) { dragDepth++; $("drop").hidden = false; } });
 addEventListener("dragleave", () => { if (--dragDepth <= 0) { dragDepth = 0; $("drop").hidden = true; } });
@@ -469,7 +523,7 @@ addEventListener("dragover", (e) => e.preventDefault());
 addEventListener("drop", (e) => {
   e.preventDefault();
   dragDepth = 0; $("drop").hidden = true;
-  const f = e.dataTransfer.files[0];
+  const f = e.dataTransfer!.files[0]; // a drop event carries its data
   if (f) openFile(f);
 });
 
@@ -477,32 +531,34 @@ $("lang").onchange = $("mode").onchange = () => { optsSummary(); if (audio && as
 
 // ---- options and measurements -----------------------------------------------------------------------------
 function optsSummary() {
-  const l = $("lang").value ? names.of($("lang").value) : "any language";
-  $("optsSum").textContent = `${l}${$("mode").value === "clean" ? ", clean" : ""}${$("spk").checked ? ", speakers" : ""}`;
+  const l = $<HTMLSelectElement>("lang").value ? names.of($<HTMLSelectElement>("lang").value) : "any language";
+  $("optsSum").textContent = `${l}${$<HTMLSelectElement>("mode").value === "clean" ? ", clean" : ""}${$<HTMLInputElement>("spk").checked ? ", speakers" : ""}`;
 }
-addEventListener("pointerdown", (e) => { if ($("opts").open && !$("opts").contains(e.target)) $("opts").open = false; });
-addEventListener("keydown", (e) => { if (e.key === "Escape" && $("opts").open) { $("opts").open = false; $("opts").querySelector("summary").focus(); } });
-function setMeasuring(on) {
+const opts = () => $<HTMLDetailsElement>("opts");
+addEventListener("pointerdown", (e) => { if (opts().open && !opts().contains(e.target as Node | null)) opts().open = false; }); // a pointer event's target is a node
+addEventListener("keydown", (e) => { if (e.key === "Escape" && opts().open) { opts().open = false; opts().querySelector("summary")!.focus(); } });
+function setMeasuring(on: boolean) {
   document.body.classList.toggle("measuring", on);
-  $("measureBtn").setAttribute("aria-pressed", on);
+  $("measureBtn").setAttribute("aria-pressed", String(on));
   localStorage.setItem("measuring", on ? "1" : "0");
 }
 $("measureBtn").onclick = () => setMeasuring(!document.body.classList.contains("measuring"));
 setMeasuring(localStorage.getItem("measuring") === "1");
 
 // ---- full screen: the transcript alone, in the browser's full screen where there is one --------------------
-function setFull(on) {
-  $("full").closest(".transcript").classList.toggle("full", on);
-  $("full").setAttribute("aria-pressed", on);
+const transcriptBox = () => $("full").closest(".transcript")!; // the button is inside the transcript box
+function setFull(on: boolean) {
+  transcriptBox().classList.toggle("full", on);
+  $("full").setAttribute("aria-pressed", String(on));
   $("full").title = $("full").ariaLabel = on ? "Leave full screen" : "Full screen";
 }
 $("full").onclick = async () => {
-  const t = $("full").closest(".transcript"), on = !t.classList.contains("full");
+  const t = transcriptBox(), on = !t.classList.contains("full");
   if (on) { setFull(true); await t.requestFullscreen?.().catch(() => {}); }
   else { setFull(false); if (document.fullscreenElement) document.exitFullscreen(); }
 };
 document.addEventListener("fullscreenchange", () => { if (!document.fullscreenElement) setFull(false); });
-addEventListener("keydown", (e) => { if (e.key === "Escape" && $("full").closest(".transcript").classList.contains("full") && !document.fullscreenElement) setFull(false); });
+addEventListener("keydown", (e) => { if (e.key === "Escape" && transcriptBox().classList.contains("full") && !document.fullscreenElement) setFull(false); });
 
 // ---- the transcript box: follows the newest words while they arrive, unless you scroll up -----------------
 let pinned = true;
@@ -518,20 +574,22 @@ const grow = new ResizeObserver(keepLatest);
 grow.observe($("tview"));
 
 async function run() {
+  // only called with a clip and a loaded model
+  const clip = audio!, model = asr!;
   busy = true; segments = []; updateButtons();
-  const dur = audio.length / SAMPLE_RATE;
+  const dur = clip.length / SAMPLE_RATE;
   const start = performance.now();
   credit(demoMeta);
   doneTo = 0;
   try {
-    const result = await asr.transcribe(audio, {
-      language: $("lang").value || null,
-      mode: $("mode").value,
+    const result = await model.transcribe(clip, {
+      language: $<HTMLSelectElement>("lang").value || null,
+      mode: $<HTMLSelectElement>("mode").value,
       onToken: (done, partial) => render(done, partial),
       onSegment: (_, done) => {
         render(done);
-        doneTo = done.at(-1).end;
-        $("status").textContent = `Transcribing… ${Math.min(100, (100 * done.at(-1).end) / dur).toFixed(0)}%`;
+        doneTo = done.at(-1)!.end;
+        $("status").textContent = `Transcribing… ${Math.min(100, (100 * done.at(-1)!.end) / dur).toFixed(0)}%`;
       },
     });
     segments = result;
@@ -540,12 +598,12 @@ async function run() {
       speakers.reset();
       if (demoMeta?.voices) speakers.seed(demoMeta.voices);
       $("status").textContent = "Telling the voices apart…";
-      await labelSpeakers(segments, audioOfClip(audio));
+      await labelSpeakers(segments, audioOfClip(audio!));
     }
     doneTo = Infinity;
     syncOverview();
     const secs = (performance.now() - start) / 1000;
-    const sum = (k) => segments.reduce((a, s) => a + (s.timing[k] || 0), 0);
+    const sum = (k: keyof ChunkTiming) => result.reduce((a, s) => a + (s.timing[k] || 0), 0);
     lastRun = { audioS: dur, totalS: secs, features: sum("features"), encoder: sum("encoder"), decoder: sum("decoder"), align: sum("align"), tokens: sum("tokens") };
     $("status").textContent = `Done. ${dur.toFixed(1)} s of audio`;
     readout();
@@ -554,31 +612,31 @@ async function run() {
     $("status").innerHTML = "";
     const err = document.createElement("span");
     err.className = "err";
-    err.textContent = `Transcription failed: ${e.message}`;
+    err.textContent = `Transcription failed: ${asError(e).message}`;
     $("status").append(err);
   }
   busy = false; updateButtons();
 }
 
 // ---- transcript -------------------------------------------------------------------------------------------
-const ts = (s, sep = ".") => {
+const ts = (s: number, sep = ".") => {
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
   const msec = Math.round((sec % 1) * 1000);
   return `${h ? String(h).padStart(2, "0") + ":" : ""}${String(m).padStart(2, "0")}:${String(Math.floor(sec)).padStart(2, "0")}${sep}${String(msec).padStart(3, "0")}`;
 };
 
-function render(done, partial) {
+function render(done: Segment[], partial?: Segment) {
   shown = { done, partial };
   setEmpty(!done.length && !partial);
   tview.update(done, partial ? [partial] : []);
 }
-function renderLive(finals, tentative, session, pending) {
+function renderLive(finals: Segment[], tentative: string, session: LiveSession, pending: Segment[] | undefined) {
   shown = { live: true, finals, tentative, session, pending };
-  const p = pending?.length ? pending : tentative ? [{ text: tentative, ...pendingSpan(session, finals) }] : [];
+  const p: Segment[] = pending?.length ? pending : tentative ? [{ text: tentative, ...pendingSpan(session, finals) }] : [];
   setEmpty(!finals.length && !p.length);
   tview.update(finals, p);
 }
-function setEmpty(on, message) {
+function setEmpty(on: boolean, message?: string) {
   if (message) $("empty").textContent = message;
   $("empty").hidden = !on;
   $("tview").hidden = on;
@@ -586,16 +644,16 @@ function setEmpty(on, message) {
 function highlight() { tview.setPlayhead(player.src ? player.currentTime : null); }
 
 /** The audio the tentative text covers: from the first utterance not yet committed up to now. */
-function pendingSpan(s, finals) {
+function pendingSpan(s: LiveSession, finals: Segment[]) {
   const starts = [...s.queue.map((q) => q.start), ...(s.seg ? [s.seg.start] : [])].map((x) => x / SAMPLE_RATE);
   const end = s.total / SAMPLE_RATE;
   return { start: starts.length ? Math.min(...starts) : finals.at(-1)?.end ?? 0, end };
 }
 
 // ---- live -------------------------------------------------------------------------------------------------
-let demoMeta = null; // the playing demo clip's title, source and voices
+let demoMeta: MediaMeta | null = null; // the playing demo clip's title, source and voices
 /** The source line under the transcript for a demo clip that needs one. */
-function credit(meta) {
+function credit(meta: MediaMeta | null) {
   $("stats").textContent = "";
   if (!meta?.source) return;
   const p = document.createElement("p"), a = document.createElement("a");
@@ -604,10 +662,10 @@ function credit(meta) {
   p.append(`Source: ${meta.source} `, a, ".");
   $("stats").append(p);
 }
-async function toggleLive(demoClip, { tab = false, meta = null } = {}) {
+async function toggleLive(demoClip?: Float32Array | null, { tab = false, meta = null }: { tab?: boolean; meta?: MediaMeta | null } = {}) {
   if (live) {
     const session = live;
-    $("start").disabled = true;
+    $<HTMLButtonElement>("start").disabled = true;
     $("status").textContent = "Finishing the last sentence…";
     const { finals, audio: rec } = await live.stop();
     live = null;
@@ -638,9 +696,9 @@ async function toggleLive(demoClip, { tab = false, meta = null } = {}) {
   segments = [];
   audio = null;
   player.removeAttribute("src");
-  const session = new LiveSession(asr, {
-    language: $("lang").value || null,
-    mode: $("mode").value,
+  const session = new LiveSession(asr!, { // Start is enabled once the model has loaded
+    language: $<HTMLSelectElement>("lang").value || null,
+    mode: $<HTMLSelectElement>("mode").value,
     onFrame: (t, rms) => loudness.frame(t, rms),
     onUpdate: ({ finals, tentative, pending, latencyMs, error }) => {
       speakers?.annotate(pending || []);
@@ -648,7 +706,7 @@ async function toggleLive(demoClip, { tab = false, meta = null } = {}) {
       if (speakers && finals.some((f) => !f.speakersDone)) labelSpeakers(finals, (a, b) => session.audioRange(a, b));
       else guessSpeakers(session, pending);
       if (live === session && latencyMs) lastLive = { latencyMs };
-      if (error) $("status").innerHTML = `<span class="err">${error.message}</span>`;
+      if (error) $("status").innerHTML = `<span class="err">${asError(error).message}</span>`;
     },
   });
   live = session;
@@ -687,14 +745,14 @@ async function toggleLive(demoClip, { tab = false, meta = null } = {}) {
     live = null; busy = false;
     overview.clear(); showTape(false); tview.live(false);
     fail(tab
-      ? (e.name === "NotAllowedError" ? "Sharing was cancelled." : `The sound could not be shared (${e.message}).`)
-      : `The microphone is unavailable (${e.message}). Allow microphone access for this page, or choose Media to try an example.`);
+      ? (asError(e).name === "NotAllowedError" ? "Sharing was cancelled." : `The sound could not be shared (${asError(e).message}).`)
+      : `The microphone is unavailable (${asError(e).message}). Allow microphone access for this page, or choose Media to try an example.`);
     updateButtons();
   }
 }
 
 // ---- export -----------------------------------------------------------------------------------------------
-const save = (name, text, type) => {
+const save = (name: string, text: string, type: string) => {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([text], { type }));
   a.download = name;
@@ -702,13 +760,15 @@ const save = (name, text, type) => {
 };
 /** The transcript as text; with speakers, one paragraph per turn, each starting with the speaker's name. */
 function plain() {
-  if (!speakers || !segments.some((s) => s.words?.some((w) => w.speaker != null))) return segments.map((s) => s.text).join(" ");
-  const turns = [];
+  const sp = speakers;
+  if (!sp || !segments.some((s) => s.words?.some((w) => w.speaker != null))) return segments.map((s) => s.text).join(" ");
+  const turns: { id: number | null | undefined; words: string[] }[] = [];
   for (const s of segments) for (const w of labelled(s)) {
-    if (!turns.length || turns.at(-1).id !== w.speaker) turns.push({ id: w.speaker, words: [] });
-    turns.at(-1).words.push(w.label);
+    if (!turns.length || turns.at(-1)!.id !== w.speaker) turns.push({ id: w.speaker, words: [] });
+    turns.at(-1)!.words.push(w.label);
   }
-  return turns.map((t) => `${speakers.nameOf(t.id)}: ${t.words.join(" ")}`).join("\n\n");
+  // (a word not yet labelled is named as before: nameOf(undefined))
+  return turns.map((t) => `${sp.nameOf(t.id!)}: ${t.words.join(" ")}`).join("\n\n");
 }
 $("copy").onclick = async () => {
   await navigator.clipboard.writeText(plain());
@@ -717,18 +777,19 @@ $("copy").onclick = async () => {
 };
 /** Subtitle cues: words grouped up to ~6 s / 84 characters, breaking after sentence ends and long pauses. */
 function cues() {
-  const out = [];
+  const out: { start: number; end: number; text: string }[] = [];
   for (const s of segments) {
-    if (!s.words?.length) { out.push({ start: s.start, end: s.end, text: s.text }); continue; }
+    const sw = s.words;
+    if (!sw?.length) { out.push({ start: s.start, end: s.end, text: s.text }); continue; }
     const noSpace = /[぀-ヿ㐀-鿿]/.test(s.text) && !/ /.test(s.text.trim());
-    const join = (ws) => ws.map((w) => w.text).join(noSpace ? "" : " ");
-    let cur = [];
-    const flush = () => { if (cur.length) out.push({ start: cur[0].start, end: cur.at(-1).end, text: join(cur) }); cur = []; };
+    const join = (ws: Word[]) => ws.map((w) => w.text).join(noSpace ? "" : " ");
+    let cur: Word[] = [];
+    const flush = () => { if (cur.length) out.push({ start: cur[0].start, end: cur.at(-1)!.end, text: join(cur) }); cur = []; };
     const text = s.text.normalize("NFKC");
     let at = 0;
-    const words = s.words.map((w, i) => {
+    const words = sw.map((w, i) => {
       const k = text.indexOf(w.text, at);
-      const next = i + 1 < s.words.length ? text.indexOf(s.words[i + 1].text, k + w.text.length) : text.length;
+      const next = i + 1 < sw.length ? text.indexOf(sw[i + 1].text, k + w.text.length) : text.length;
       at = k + w.text.length;
       return { ...w, text: k < 0 ? w.text : text.slice(k, next < 0 ? at : next).trim() };
     });
@@ -742,17 +803,21 @@ function cues() {
   }
   return out;
 }
-const srtTime = (t) => ts(t, ",").padStart(12, "00:");
+const srtTime = (t: number) => ts(t, ",").padStart(12, "00:");
 $("srt").onclick = () => save(`${audioName}.srt`,
   cues().map((c, i) => `${i + 1}\n${srtTime(c.start)} --> ${srtTime(c.end)}\n${c.text}\n`).join("\n"), "application/x-subrip");
-$("json").onclick = () => save(`${audioName}.json`,
-  JSON.stringify({ text: plain(), segments: segments.map(({ start, end, text, words }) => ({ start, end, text, words })),
-    ...(speakers ? { speakers: Object.fromEntries(speakers.clusters.flatMap((c, i) => (c.merged == null ? [[i, speakers.nameOf(i)]] : []))) } : {}) }, null, 2), "application/json");
+$("json").onclick = () => {
+  const sp = speakers;
+  save(`${audioName}.json`,
+    JSON.stringify({ text: plain(), segments: segments.map(({ start, end, text, words }) => ({ start, end, text, words })),
+      ...(sp ? { speakers: Object.fromEntries(sp.clusters.flatMap((c, i): [number, string][] => (c.merged == null ? [[i, sp.nameOf(i)]] : []))) } : {}) }, null, 2), "application/json");
+};
 
 // ---- readout ----------------------------------------------------------------------------------------------
-const STAGES = [["features", "Sound features", "var(--graphite)"], ["encoder", "Encoder", "var(--tape)"],
+const STAGES: [StageKey, string, string][] = [["features", "Sound features", "var(--graphite)"], ["encoder", "Encoder", "var(--tape)"],
   ["decoder", "Decoder", "color-mix(in srgb, var(--tape) 55%, var(--paper))"], ["align", "Word timings", "color-mix(in srgb, var(--graphite) 45%, var(--paper))"]];
-function dl(el, rows) {
+type Row = [label: string, value: string, key?: string];
+function dl(el: HTMLElement, rows: Row[]) {
   el.replaceChildren(...rows.flatMap(([k, v, key]) => {
     const dt = document.createElement("dt"), dd = document.createElement("dd");
     if (key) { const i = document.createElement("i"); i.className = "key"; i.style.background = key; dt.append(i); }
@@ -760,7 +825,7 @@ function dl(el, rows) {
     return [dt, dd];
   }));
 }
-let gpuInfo = null;
+let gpuInfo: { name: string; f16: boolean } | null = null;
 navigator.gpu?.requestAdapter?.().then((a) => (gpuInfo = a && { name: [a.info?.vendor, a.info?.architecture].filter(Boolean).join(" ") || "unknown", f16: a.features.has("shader-f16") })).catch(() => {});
 
 function readout() {
@@ -770,26 +835,28 @@ function readout() {
     const gap = live.debug().partialGapS;
     $("speedNote").textContent = `Live mode re-reads the sentence in progress every 0.3 s of new audio, or less often when that would take over 60% of the model's time${gap ? ` (now every ${gap.toFixed(2)} s)` : ""}. The model was busy ${Math.round(m.modelBusy * 100)}% of the last 10 s.`;
   } else if (lastRun) {
-    const x = lastRun.audioS / lastRun.totalS;
+    const lr = lastRun;
+    const x = lr.audioS / lr.totalS;
     $("speedBig").innerHTML = `${x >= 10 ? Math.round(x) : x.toFixed(1)}×<small>real time</small>`;
-    $("speedNote").textContent = `${lastRun.audioS.toFixed(1)} s of audio in ${lastRun.totalS.toFixed(2)} s, ${lastRun.tokens} tokens at ${(lastRun.decoder / Math.max(1, lastRun.tokens)).toFixed(1)} ms each.`;
-    const total = STAGES.reduce((a, [k]) => a + lastRun[k], 0) || 1;
+    $("speedNote").textContent = `${lr.audioS.toFixed(1)} s of audio in ${lr.totalS.toFixed(2)} s, ${lr.tokens} tokens at ${(lr.decoder / Math.max(1, lr.tokens)).toFixed(1)} ms each.`;
+    const total = STAGES.reduce((a, [k]) => a + lr[k], 0) || 1;
     $("stageBar").hidden = false;
-    $("stageBar").replaceChildren(...STAGES.map(([k, , c]) => { const i = document.createElement("i"); i.style.width = `${(100 * lastRun[k]) / total}%`; i.style.background = c; return i; }));
-    dl($("stages"), STAGES.map(([k, label, c]) => [label, ms(lastRun[k]), c]));
+    $("stageBar").replaceChildren(...STAGES.map(([k, , c]) => { const i = document.createElement("i"); i.style.width = `${(100 * lr[k]) / total}%`; i.style.background = c; return i; }));
+    dl($("stages"), STAGES.map(([k, label, c]): Row => [label, ms(lr[k]), c]));
   }
   const page = m.pageBytes != null ? mb(m.pageBytes) : m.jsHeapBytes != null ? `${mb(m.jsHeapBytes + (m.wasmBytes || 0))}` : null;
+  // the peak and the quota are reported along with the bytes and the usage
   dl($("memory"), [
-    ["Model on the GPU", m.gpuBytes != null ? `${mb(m.gpuBytes)} (peak ${mb(m.gpuPeakBytes)})` : "no WebGPU"],
+    ["Model on the GPU", m.gpuBytes != null ? `${mb(m.gpuBytes)} (peak ${mb(m.gpuPeakBytes!)})` : "no WebGPU"],
     ["Page memory", page ?? (m.wasmBytes != null ? `WebAssembly ${mb(m.wasmBytes)}, JS not reported` : "not reported")],
-    ["Stored models", m.storageUsed != null ? `${mb(m.storageUsed)} of ${mb(m.storageQuota)}` : "not reported"],
-    ...(m.deviceMemoryGB ? [["Device memory", `${m.deviceMemoryGB} GB or more`]] : []),
+    ["Stored models", m.storageUsed != null ? `${mb(m.storageUsed)} of ${mb(m.storageQuota!)}` : "not reported"],
+    ...(m.deviceMemoryGB ? [["Device memory", `${m.deviceMemoryGB} GB or more`] satisfies Row] : []),
   ]);
   dl($("proc"), [
     ["Main thread (5 s)", `${Math.round(m.mainThreadBusy * 100)}%`],
     ["Model busy (10 s)", `${Math.round(m.modelBusy * 100)}%`],
-    ...(m.cpuPressure ? [["CPU pressure", m.cpuPressure]] : []),
-    ...(m.cores ? [["CPU threads", String(m.cores)]] : []),
+    ...(m.cpuPressure ? [["CPU pressure", m.cpuPressure] satisfies Row] : []),
+    ...(m.cores ? [["CPU threads", String(m.cores)] satisfies Row] : []),
     ["GPU", gpuInfo ? `${gpuInfo.name}${gpuInfo.f16 ? ", 16-bit shaders" : ""}` : "no WebGPU"],
   ]);
 }
@@ -798,11 +865,11 @@ readout();
 
 // ---- engine dialog ----------------------------------------------------------------------------------------
 $("engineBtn").onclick = async () => {
-  const dlg = $("engine"), fs = $("fsModel");
+  const dlg = $<HTMLDialogElement>("engine"), fs = $("fsModel");
   fs.querySelectorAll(".opt").forEach((o) => o.remove());
   const [stored, manifests] = await Promise.all([
     storedModels(Object.fromEntries(MODELS.map((m) => [m.id, modelDir(m.id)]))),
-    Promise.all(MODELS.map((m) => fetch(`${modelDir(m.id)}manifest.json`, { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).catch(() => null))),
+    Promise.all(MODELS.map((m) => fetch(`${modelDir(m.id)}manifest.json`, { cache: "no-store" }).then((r): Promise<Manifest> | null => (r.ok ? r.json() : null)).catch(() => null))),
   ]);
   MODELS.forEach((m, i) => {
     const man = manifests[i];
@@ -812,9 +879,10 @@ $("engineBtn").onclick = async () => {
     const opt = document.createElement("label");
     opt.className = "opt";
     opt.innerHTML = `<input type="radio" name="model" value="${m.id}"><b>${m.name}</b><span class="stored"></span><span class="why"></span>`;
-    opt.querySelector(".why").textContent = `${mb(size)} download. ${m.why}`;
+    // (both spans are in the markup just set)
+    opt.querySelector(".why")!.textContent = `${mb(size)} download. ${m.why}`;
     if (stored[m.id]) {
-      const s = opt.querySelector(".stored");
+      const s = opt.querySelector(".stored")!;
       s.textContent = `${mb(stored[m.id])} stored `;
       if (m.id !== choice.model) {
         const rm = document.createElement("button");
@@ -825,27 +893,28 @@ $("engineBtn").onclick = async () => {
     }
     fs.append(opt);
   });
-  const set = (name, v) => { const r = dlg.querySelector(`input[name=${name}][value="${v}"]`); if (r) r.checked = true; };
+  const set = (name: string, v: string) => { const r = dlg.querySelector<HTMLInputElement>(`input[name=${name}][value="${v}"]`); if (r) r.checked = true; };
   set("model", choice.model);
   set("device", asr?.device === "wasm" || choice.device === "wasm" ? "wasm" : "webgpu");
   set("decoder", asr ? (asr.gpuDecoder ? "custom" : "webgpu") : choice.decoder || "custom");
   set("encoder", asr ? (asr.encoderFile === "encoder-fp16.onnx" ? "fp16" : "fp32") : choice.encoder || "fp16");
   const sync = () => {
-    const gpu = dlg.querySelector("input[name=device]:checked")?.value !== "wasm";
-    $("fsDecoder").disabled = !gpu;
-    $("fsEncoder").disabled = !gpu || !gpuInfo?.f16;
+    const gpu = dlg.querySelector<HTMLInputElement>("input[name=device]:checked")?.value !== "wasm";
+    $<HTMLFieldSetElement>("fsDecoder").disabled = !gpu;
+    $<HTMLFieldSetElement>("fsEncoder").disabled = !gpu || !gpuInfo?.f16;
   };
-  dlg.querySelectorAll("input[name=device]").forEach((r) => (r.onchange = sync));
+  dlg.querySelectorAll<HTMLInputElement>("input[name=device]").forEach((r) => (r.onchange = sync));
   sync();
-  if (!navigator.gpu) dlg.querySelector("input[name=device][value=webgpu]").disabled = true;
+  if (!navigator.gpu) dlg.querySelector<HTMLInputElement>("input[name=device][value=webgpu]")!.disabled = true; // the dialog has a WebGPU option
   dlg.showModal();
 };
 $("engine").addEventListener("close", () => {
-  const dlg = $("engine");
+  const dlg = $<HTMLDialogElement>("engine");
   if (dlg.returnValue !== "apply") return;
-  const v = (n) => dlg.querySelector(`input[name=${n}]:checked`)?.value;
+  const v = (n: string) => dlg.querySelector<HTMLInputElement>(`input[name=${n}]:checked`)?.value;
   const p = new URLSearchParams();
-  if (v("model") && v("model") !== "q4") p.set("model", v("model"));
+  const model = v("model");
+  if (model && model !== "q4") p.set("model", model);
   if (v("device") === "wasm") p.set("device", "wasm");
   else {
     if (v("decoder") === "webgpu") p.set("decoder", "webgpu");
@@ -857,16 +926,17 @@ $("engine").addEventListener("close", () => {
 // ---- benchmark --------------------------------------------------------------------------------------------
 let benchText = "";
 $("benchRun").onclick = async () => {
+  const model = asr!; // the button is enabled once the model has loaded
   busy = true;
   updateButtons();
   $("benchCopy").hidden = true;
   $("benchTable").hidden = true;
-  const status = (t) => ($("benchStatus").textContent = t);
+  const status = (t: string) => ($("benchStatus").textContent = t);
   try {
     status("Decoding the benchmark clip…");
     const clip = await decode(await (await fetch("assets/bench.wav")).blob());
-    const results = await runBenchmark(asr, clip, { compareOrt: $("benchOrt").checked, onStatus: status });
-    const info = await deviceInfo(asr);
+    const results = await runBenchmark(model, clip, { compareOrt: $<HTMLInputElement>("benchOrt").checked, onStatus: status });
+    const info = await deviceInfo(model);
     $("benchTable").innerHTML = "<tr><th>Decoder</th><th>× real time</th><th>Total</th><th>ms per token</th></tr>" +
       results.map((r) => `<tr><td>${r.name.replace(/ decoder.*$/, "").replace("hand-written WebGPU", "Hand-written")}</td><td>${r.realtime.toFixed(1)}</td><td>${ms(r.total)}</td><td>${r.msPerToken.toFixed(1)}</td></tr>`).join("");
     $("benchTable").hidden = false;
@@ -879,7 +949,7 @@ $("benchRun").onclick = async () => {
     readout();
   } catch (e) {
     console.error(e);
-    status(`The benchmark failed: ${e.message}`);
+    status(`The benchmark failed: ${asError(e).message}`);
   } finally {
     busy = false;
     updateButtons();
@@ -894,4 +964,4 @@ $("benchCopy").onclick = async () => {
 voicesReadout();
 setSource(source);
 optsSummary();
-if ($("spk").checked) setSpeakers(true);
+if ($<HTMLInputElement>("spk").checked) setSpeakers(true);
