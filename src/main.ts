@@ -370,12 +370,20 @@ async function setSpeakers(on: boolean) {
   }
 }
 
+let glide: { top: number; until: number } | null = null; // the smooth scroll follow() last started
 function follow() {
   overview.setPlayhead(player.currentTime);
   highlight();
-  // keep the words being played in sight
-  const y = tview.heightAt(player.currentTime);
-  if (y < tbody.scrollTop || y > tbody.scrollTop + tbody.clientHeight - 60) tbody.scrollTo({ top: tview.scrollTarget(player.currentTime, tbody.clientHeight), behavior: "smooth" });
+  // keep the words being played in sight: one smooth scroll per move, not a fresh one each frame until it arrives
+  // (restarting a smooth scroll every frame is left to each browser to blend, and they don't all do it smoothly)
+  const y = tview.heightAt(player.currentTime), now = performance.now();
+  if (y < tbody.scrollTop || y > tbody.scrollTop + tbody.clientHeight - 60) {
+    const top = tview.scrollTarget(player.currentTime, tbody.clientHeight);
+    if (!glide || now > glide.until || Math.abs(top - glide.top) > tbody.clientHeight / 2) {
+      tbody.scrollTo({ top, behavior: "smooth" });
+      glide = { top, until: now + 800 };
+    }
+  }
   if (!player.paused) requestAnimationFrame(follow);
 }
 function scrollToTime(t: number, instant?: boolean) {

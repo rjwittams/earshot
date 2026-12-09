@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Earshot downloads mockup</title>
+<meta name="claude:search" content="A mockup of how a browser transcription page asks before downloading models, shows download progress in one place, and lists everything stored on the device with sizes and Delete buttons. Interactive: the prompt's buttons and the Delete buttons work. Looks like the app itself: grey paper, white cards, blue accent.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Recursive:slnt,wght,CASL,MONO@-15..0,300..900,0..1,0..1&display=swap" rel="stylesheet">
+<style>
+/* VOICE: the app's own, plain and exact; this is a mockup of a shipped page, not a poster.
+   IDEA: a contact sheet of the app's real states, each crop captioned with what it shows and why.
+   PICTURE: the "On this device" panel, full size; the prompt, progress line and error beside it.
+   COLOUR and TYPE: Earshot's palette (paper, card, ink, graphite, tape blue, signal red) and Recursive.
+   LAYOUT: captions left, crops right; one column under 760px. */
+:root { color-scheme: light dark;
+  --paper: light-dark(#f1f2f4, #121417); --card: light-dark(#fff, #1a1d21); --ink: light-dark(#202326, #e8eaed);
+  --graphite: light-dark(#5f6670, #9aa1ab); --rule: light-dark(#d9dce1, #2c3036); --tape: light-dark(#2b59c3, #7fa2f0);
+  --tape-soft: light-dark(#e4ebf8, #1f2a40); --signal: light-dark(#d33a2c, #f0675a); --on-tape: light-dark(#fff, #0d1424);
+  --font: "Recursive", ui-sans-serif, system-ui, sans-serif; }
+:root[data-theme=light] { color-scheme: light } :root[data-theme=dark] { color-scheme: dark }
+* { box-sizing: border-box; min-width: 0 }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 400 15px/1.5 var(--font); overflow-x: clip }
+.wrap { max-width: 1120px; margin: 0 auto; padding: clamp(24px, 4vw, 48px) max(4vw, 16px) 64px }
+h1 { font-size: 34px; line-height: 1.1; margin: 0 0 8px; font-variation-settings: "CASL" .6; text-wrap: balance }
+.intro { color: var(--graphite); max-width: 64ch; margin: 0 0 32px }
+.row { display: grid; grid-template-columns: minmax(0, 300px) minmax(0, 1fr); gap: 32px; padding: 28px 0; border-top: 1px solid var(--rule) }
+.row h2 { font-size: 19px; margin: 0 0 6px; font-variation-settings: "CASL" .6 }
+.row p { margin: 0 0 8px; color: var(--graphite) }
+.row p b { color: var(--ink); font-weight: 600 }
+@media (max-width: 760px) { .row { grid-template-columns: minmax(0, 1fr); gap: 14px } }
+
+/* app parts */
+.btn { font: inherit; color: inherit; border: 1px solid var(--rule); background: var(--card); border-radius: 8px; padding: 8px 14px; cursor: pointer; min-height: 38px }
+.btn:hover { border-color: var(--graphite) }
+.btn:focus-visible, .link:focus-visible, select:focus-visible { outline: 2px solid var(--tape); outline-offset: 2px }
+.btn.primary { background: var(--tape); border-color: var(--tape); color: var(--on-tape); font-weight: 600 }
+.btn.quiet { border-color: transparent; background: none; color: var(--graphite) }
+.btn.small { padding: 4px 10px; min-height: 30px; font-size: 13px }
+.btn.danger:hover { border-color: var(--signal); color: var(--signal) }
+.link { font: inherit; background: none; border: 0; padding: 0; color: var(--tape); cursor: pointer }
+.pill { display: inline-flex; gap: 8px; align-items: center; border: 1px solid var(--rule); background: var(--card); border-radius: 999px; padding: 8px 16px; font: inherit; color: inherit; cursor: pointer }
+.pill b { font-weight: 600 }
+.pill span { color: var(--graphite) }
+.stage { background: var(--paper); border: 1px solid var(--rule); border-radius: 14px; padding: 18px; position: relative }
+.cap { font-size: 12.5px; color: var(--graphite); margin: 10px 2px 0 }
+
+/* header crop */
+.head { display: flex; flex-wrap: wrap; gap: 10px; align-items: center }
+.head .name { font-size: 24px; font-weight: 750; margin-right: auto; font-variation-settings: "CASL" .6 }
+
+/* the ask */
+.anchor { display: inline-flex; gap: 8px; align-items: center; font-size: 14px; color: var(--graphite) }
+select { font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--rule); border-radius: 8px; padding: 6px 10px }
+.ask { margin-top: 10px; width: min(400px, 100%); background: var(--card); border: 1px solid var(--rule); border-radius: 12px; padding: 16px 18px; box-shadow: 0 8px 24px rgb(0 0 0 / .12) }
+.ask h3 { margin: 0 0 4px; font-size: 16px }
+.ask p { margin: 0 0 6px; color: var(--graphite); font-size: 14px }
+.ask .what { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; font-size: 14px; margin: 10px 0 12px; padding: 8px 0; border-block: 1px solid var(--rule) }
+.ask .what span:nth-child(even), .size { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap }
+.ask .acts { display: flex; flex-wrap: wrap; gap: 8px }
+.ask .note { font-size: 12.5px; margin-top: 10px }
+
+/* progress: one line under the header, for whatever is downloading */
+.prog { display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; align-items: center; font-size: 14px }
+.bar { grid-column: 1 / -1; height: 4px; border-radius: 2px; background: var(--rule); overflow: hidden }
+.bar i { display: block; height: 100%; background: var(--tape); width: 0; transition: width .2s linear }
+.prog .more { grid-column: 1 / -1; color: var(--graphite); font-size: 13px }
+.err { border-left: 3px solid var(--signal); padding: 8px 12px; background: var(--card); border-radius: 0 8px 8px 0; font-size: 14px }
+.err b { color: var(--signal) }
+.err .acts { margin-top: 6px; display: flex; gap: 8px; flex-wrap: wrap }
+
+/* the panel */
+.panel { background: var(--card); border: 1px solid var(--rule); border-radius: 14px; padding: 20px 22px; max-width: 620px }
+.panel h3 { margin: 0 0 2px; font-size: 20px; font-variation-settings: "CASL" .6 }
+.panel .lede { margin: 0 0 14px; color: var(--graphite); font-size: 14px }
+.blocks { display: grid; grid-template-columns: repeat(auto-fill, 11px); gap: 2px; margin: 6px 0 8px }
+.blocks i { width: 11px; height: 11px; border-radius: 2px; background: var(--c); transition: opacity .15s }
+.blocks.hl i:not(.on) { opacity: .15 }
+@media (prefers-reduced-motion: reduce) { .blocks i { transition: none } }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12.5px; color: var(--graphite); margin-bottom: 4px }
+.legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; vertical-align: 0 }
+.keep { font-size: 13px; color: var(--graphite); margin: 6px 0 16px }
+.group { margin-top: 14px }
+.group h4 { margin: 0 0 4px; font-size: 13px; font-weight: 600; color: var(--graphite) }
+.item { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 10px; align-items: center; padding: 8px 0; border-top: 1px solid var(--rule); font-size: 14px }
+.item .sub { display: block; font-size: 12.5px; color: var(--graphite) }
+.item.off .nm { color: var(--graphite) }
+.item .act { min-width: 78px; text-align: right }
+.tag { font-size: 11.5px; padding: 1px 7px; border-radius: 999px; background: var(--tape-soft); color: var(--tape); margin-left: 6px; white-space: nowrap }
+details.others summary { cursor: pointer; color: var(--tape); font-size: 13.5px; padding: 8px 0; border-top: 1px solid var(--rule) }
+.setting { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--rule); display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; font-size: 14px }
+.seg { display: inline-flex; border: 1px solid var(--rule); border-radius: 8px; overflow: hidden }
+.seg button { font: inherit; font-size: 13.5px; border: 0; background: var(--card); color: var(--graphite); padding: 6px 12px; cursor: pointer; min-height: 34px }
+.seg button[aria-pressed=true] { background: var(--tape-soft); color: var(--ink); font-weight: 600 }
+.panel .foot { display: flex; justify-content: flex-end; margin-top: 16px }
+@media (max-width: 520px) { .item { grid-template-columns: minmax(0, 1fr) auto } .item .size { grid-column: 2; grid-row: 1 } .item .act { grid-column: 1 / -1; text-align: left } }
+@media (prefers-reduced-motion: reduce) { .bar i { transition: none } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Downloads in Earshot: a mockup</h1>
+  <p class="intro">Every download works the same way: the page says what it needs and how big it is before fetching anything, shows progress in one place, and lists everything it has stored, with Delete. The sizes are the real ones. The buttons here work.</p>
+
+  <section class="row">
+    <div>
+      <h2>The header says what's stored</h2>
+      <p>A new button beside Measurements shows how much the page keeps on this device and opens the panel below.</p>
+    </div>
+    <div>
+      <div class="stage head">
+        <span class="name">Earshot</span>
+        <button class="pill" type="button">Measurements</button>
+        <button class="pill" type="button" data-open-panel><b>On this device</b> <span id="hdrTotal">384 MB</span></button>
+        <button class="pill" type="button"><b>Nano</b> <span style="color:var(--tape)">Change</span></button>
+      </div>
+    </div>
+  </section>
+
+  <section class="row">
+    <div>
+      <h2>The first download asks</h2>
+      <p>Picking Spanish under Translate opens this card under the menu, inside the page. Nothing is fetched yet.</p>
+      <p><b>Download</b> fetches this one. The next new thing asks again.</p>
+      <p><b>Always download</b> fetches this, and later downloads start without asking. They still show their progress, and the panel can switch asking back on.</p>
+      <p><b>Cancel</b> puts the menu back to Off.</p>
+      <p>The speech models and the voice model use the same card: pressing Transcribe before Nano is stored, or ticking Tell speakers apart.</p>
+    </div>
+    <div>
+      <div class="stage" id="askStage">
+        <span class="anchor">Translate <select aria-label="Translate to"><option>Spanish</option></select></span>
+        <div class="ask" id="ask" role="dialog" aria-labelledby="askT">
+          <h3 id="askT">Download Spanish translation?</h3>
+          <p>Translating between Spanish and English needs two models from Hugging Face, plus the translation runtime the first time.</p>
+          <div class="what">
+            <span>Spanish → English, English → Spanish</span><span>63 MB</span>
+            <span>Translation runtime (once, for all languages)</span><span>5 MB</span>
+          </div>
+          <div class="acts">
+            <button class="btn primary" type="button" data-go="once">Download 68 MB</button>
+            <button class="btn" type="button" data-go="always">Always download</button>
+            <button class="btn quiet" type="button" data-go="cancel">Cancel</button>
+          </div>
+          <p class="note">It stays on this device until you delete it under On this device.</p>
+        </div>
+        <div id="askDone" hidden></div>
+      </div>
+      <p class="cap">Try the buttons; the progress line below plays along.</p>
+    </div>
+  </section>
+
+  <section class="row">
+    <div>
+      <h2>Progress in one place</h2>
+      <p>One line under the header, whatever is downloading. It replaces the three status lines the speech model, voice model and translation each have now.</p>
+      <p>Loading from the device says so, instead of today's "Downloading Nano: 286 of 286 MB".</p>
+    </div>
+    <div>
+      <div class="stage">
+        <div class="prog" id="prog" aria-live="polite">
+          <span id="progText">Downloading Spanish translation: 0 of 68 MB</span>
+          <button class="btn small" type="button" id="progStop">Stop</button>
+          <div class="bar"><i id="progBar"></i></div>
+          <span class="more">Also waiting: nothing</span>
+        </div>
+      </div>
+      <div class="stage" style="margin-top:10px">
+        <div class="prog"><span>Loading Nano from this device…</span><span></span><div class="bar"><i style="width:60%"></i></div></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="row">
+    <div>
+      <h2>When a download fails</h2>
+      <p>It names what failed and where from, in words, and offers the way forward. "Load failed" never reaches the page.</p>
+    </div>
+    <div>
+      <div class="stage">
+        <div class="err" role="alert"><b>Couldn't download the Spanish translation.</b> huggingface.co didn't answer; this device may be offline.
+          <div class="acts"><button class="btn small" type="button">Try again</button><button class="btn small quiet" type="button">Turn translation off</button></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="row">
+    <div>
+      <h2>On this device</h2>
+      <p>Everything the page has stored, grouped, with sizes and Delete. Items not downloaded show what they would cost.</p>
+      <p>The squares are what Earshot keeps, 4 MB each, coloured by kind, like a disk defragmenter's map. Point at a row to light up its squares; Delete takes them away. The line under them gives the browser's limit. <b>Keep them</b> asks the browser not to clear the files when space runs low (Safari and Chrome may otherwise).</p>
+      <p>Named voices are biometric, so they're here with Forget too.</p>
+    </div>
+    <div>
+      <div class="panel" id="panel" role="dialog" aria-labelledby="panelT">
+        <h3 id="panelT">On this device</h3>
+        <p class="lede">What Earshot keeps in this browser. Nothing here leaves the device.</p>
+        <div class="blocks" id="blocks" aria-label="What Earshot stores, as 4 MB squares"></div>
+        <div class="legend" id="legend"></div>
+        <p class="keep"><span id="usage"></span> The browser may clear these when space runs low. <button class="link" type="button" id="keepBtn">Keep them</button></p>
+        <div id="groups"></div>
+        <div class="setting">
+          <span>Before downloading</span>
+          <span class="seg" role="group" aria-label="Before downloading">
+            <button type="button" aria-pressed="true" data-ask="ask">Ask each time</button>
+            <button type="button" aria-pressed="false" data-ask="always">Download without asking</button>
+          </span>
+        </div>
+        <div class="foot"><button class="btn" type="button">Done</button></div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<script>
+{
+  const GB = 1e9, MB = 1e6;
+  const fmt = (b) => b >= GB ? `${(b / GB).toFixed(1)} GB` : b >= 1e5 ? `${Math.round(b / MB)} MB` : `${Math.max(1, Math.round(b / 1e3))} KB`;
+  const groups = [
+    { name: "Speech models", color: "var(--tape)", items: [
+      { id: "nano", nm: "Nano", sub: "The speech model in use", bytes: 286 * MB, on: true, tag: "In use" },
+      { id: "large", nm: "Large", sub: "Slower, more accurate; needs a bigger GPU", bytes: 1.3 * GB, on: false } ] },
+    { name: "Voices", color: "#8a63d2", items: [
+      { id: "voice", nm: "Voice model", sub: "Tells speakers apart", bytes: 27 * MB, on: true },
+      { id: "named", nm: "2 named voices", sub: "Voice prints of people you named: biometric data", bytes: 6e3, on: true, verb: "Forget" } ] },
+    { name: "Translation", color: "#2f9e72", items: [
+      { id: "rt", nm: "Translation runtime", sub: "Used by every language", bytes: 5.2 * MB, on: true },
+      { id: "es", nm: "Spanish ↔ English", bytes: 63 * MB, on: true },
+      { id: "de", nm: "German ↔ English", bytes: 63 * MB, on: false },
+      { id: "ja", nm: "Japanese ↔ English", bytes: 103 * MB, on: false } ],
+      others: "10 more languages, 48–103 MB each, download when you pick them under Translate." },
+    { name: "Transcripts", color: "#c98a1b", items: [
+      { id: "tx", nm: "12 saved transcripts", sub: "The latest 40 are kept", bytes: 3.1 * MB, on: true, verb: "Delete all" } ] },
+  ];
+  const QUOTA = 9.6 * GB, BLOCK = 4 * MB;
+  let kept = false;
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+
+  function render() {
+    const used = groups.flatMap((g) => g.items).filter((i) => i.on).reduce((a, i) => a + i.bytes, 0);
+    $("hdrTotal").textContent = fmt(used);
+    $("usage").textContent = `Earshot uses ${fmt(used)} of the ${fmt(QUOTA)} this browser allows it.`;
+    $("blocks").innerHTML = groups.flatMap((g) => g.items.filter((i) => i.on).map((i) =>
+      Array.from({ length: Math.max(1, Math.round(i.bytes / BLOCK)) }, () => `<i data-of="${i.id}" style="--c:${g.color}" title="${esc(i.nm)}, ${fmt(i.bytes)}"></i>`).join(""))).join("");
+    $("legend").innerHTML = groups.map((g) => {
+      const b = g.items.filter((i) => i.on).reduce((a, i) => a + i.bytes, 0);
+      return `<span><i style="background:${g.color}"></i>${esc(g.name)} ${fmt(b || 0)}</span>`;
+    }).join("") + `<span>Each square is ${fmt(BLOCK)}</span>`;
+    $("groups").innerHTML = groups.map((g) => `<div class="group"><h4>${esc(g.name)}</h4>${g.items.map((i) => `
+      <div class="item${i.on ? "" : " off"}">
+        <span><span class="nm">${esc(i.nm)}</span>${i.tag && i.on ? `<span class="tag">${esc(i.tag)}</span>` : ""}${i.sub ? `<span class="sub">${esc(i.sub)}</span>` : ""}</span>
+        <span class="size">${i.on ? fmt(i.bytes) : `${fmt(i.bytes)} to download`}</span>
+        <span class="act">${i.on
+          ? (i.tag ? `<button class="btn small danger" type="button" data-del="${i.id}" title="Deleting the model in use unloads it">Delete</button>` : `<button class="btn small danger" type="button" data-del="${i.id}">${esc(i.verb || "Delete")}</button>`)
+          : `<button class="btn small" type="button" data-get="${i.id}">Download</button>`}</span>
+      </div>`).join("")}${g.others ? `<details class="others"><summary>Other languages</summary><p class="sub" style="color:var(--graphite);font-size:13px;margin:0 0 8px">${esc(g.others)}</p></details>` : ""}</div>`).join("");
+    $("keepBtn").textContent = kept ? "Kept: the browser won't clear them" : "Keep them";
+  }
+
+  $("groups").addEventListener("click", (e) => {
+    const del = e.target.closest("[data-del]"), get = e.target.closest("[data-get]");
+    const item = groups.flatMap((g) => g.items).find((i) => i.id === (del || get)?.dataset[del ? "del" : "get"]);
+    if (!item) return;
+    item.on = !!get;
+    if (get) item.tag = undefined;
+    render();
+  });
+  // pointing at a row lights up its squares
+  const light = (id) => { $("blocks").classList.toggle("hl", !!id); for (const b of $("blocks").children) b.classList.toggle("on", b.dataset.of === id); };
+  $("groups").addEventListener("pointerover", (e) => light(e.target.closest(".item")?.querySelector("[data-del]")?.dataset.del));
+  $("groups").addEventListener("pointerleave", () => light(null));
+  $("blocks").addEventListener("pointerover", (e) => light(e.target.dataset?.of));
+  $("blocks").addEventListener("pointerleave", () => light(null));
+  $("keepBtn").onclick = () => { kept = true; render(); };
+  document.querySelectorAll("[data-ask]").forEach((b) => b.onclick = () => document.querySelectorAll("[data-ask]").forEach((x) => x.setAttribute("aria-pressed", String(x === b))));
+
+  // the ask and the progress line
+  let timer = 0;
+  function run(total) {
+    clearInterval(timer);
+    let got = 0;
+    timer = setInterval(() => {
+      got = Math.min(total, got + total / 25);
+      $("progBar").style.width = `${(got / total) * 100}%`;
+      $("progText").textContent = got < total ? `Downloading Spanish translation: ${Math.round(got / MB)} of ${Math.round(total / MB)} MB` : "Spanish translation is ready. Translating…";
+      if (got >= total) clearInterval(timer);
+    }, 120);
+  }
+  document.querySelectorAll("[data-go]").forEach((b) => b.onclick = () => {
+    const go = b.dataset.go;
+    $("ask").hidden = true;
+    const d = $("askDone"); d.hidden = false;
+    d.innerHTML = go === "cancel"
+      ? `<p class="cap">Cancelled: Translate is back to Off. <button class="link" type="button" id="again">Show the card again</button></p>`
+      : `<p class="cap">${go === "always" ? "Downloading, and later downloads won't ask (the panel's setting now reads “Download without asking”)." : "Downloading. The next new download asks again."} <button class="link" type="button" id="again">Show the card again</button></p>`;
+    if (go !== "cancel") run(68 * MB);
+    if (go === "always") document.querySelectorAll("[data-ask]").forEach((x) => x.setAttribute("aria-pressed", String(x.dataset.ask === "always")));
+    $("again").onclick = () => { $("ask").hidden = false; d.hidden = true; };
+  });
+  $("progStop").onclick = () => { clearInterval(timer); $("progText").textContent = "Stopped. Nothing partial is kept."; $("progBar").style.width = "0"; };
+  document.querySelector("[data-open-panel]").onclick = () => $("panel").scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "center" });
+  render();
+}
+</script>
+</body>
+</html>
