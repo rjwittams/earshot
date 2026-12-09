@@ -4,6 +4,9 @@
 // not on the GPU. Here the whole step is pre-planned: weights, KV caches and bind groups are created once,
 // each token is one compute pass, and the greedy argmax runs on the GPU so only 4 bytes come back. The next
 // step is submitted before the previous token is read back, so the GPU never waits for JavaScript.
+// Steps go to the GPU in batches: the position, the prompt and the fed-back token all live on the GPU, so a batch
+// of steps is one submission and one read back of its tokens. Once the end token comes out, the steps still queued
+// skip their work (see "done"), so running a few past the end costs little.
 //
 // Weights come from decoder.bin (scripts/export_webgpu.py): the same 4-bit values ONNX Runtime uses, stored as
 // q [N, K/2] bytes (low nibble first) with per-block (32 or 64) f32 scale and min (value = q * scale + min).
@@ -11,8 +14,12 @@
 
 const WG = 256;
 const MAXT = 2048; // max keys per attention (decoder positions, or encoder frames of a 35 s chunk)
+const MAXPROMPT = 16;
+/** The decode's state on the GPU: the step's position, the prompt's length, whether the end token has come out, and
+ * the end token. Only the argmax (the last dispatch of a step) writes it. */
+const STATE = `struct S { pos: u32, plen: u32, done: u32, eos: u32 }`;
 
-const GEMV = /* wgsl */ `
+const GEMV = /* wgsl */ `${STATE}
 struct P { K: u32, N: u32, wpb: u32 } // wpb: u32 words per quantization block
 @group(0) @binding(0) var<storage, read> x: array<vec4<f32>>;
 @group(0) @binding(1) var<storage, read> q: array<u32>;
@@ -20,6 +27,7 @@ struct P { K: u32, N: u32, wpb: u32 } // wpb: u32 words per quantization block
 @group(0) @binding(3) var<storage, read> mn: array<f32>;
 @group(0) @binding(4) var<storage, read_write> y: array<f32>;
 @group(0) @binding(5) var<uniform> p: P;
+@group(0) @binding(6) var<storage, read> st: S;
 var<workgroup> part: array<f32, 256>;
 // 8 rows per workgroup, 32 lanes per row; each lane walks the row's u32 words (8 weights each)
 @compute @workgroup_size(256)
@@ -29,7 +37,7 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) l
   let words = p.K / 8u;
   let nb = words / p.wpb;
   var acc = 0.0;
-  if (row < p.N) {
+  if (row < p.N && st.done == 0u) {
     for (var w = lane; w < words; w += 32u) {
       let v = q[row * words + w];
       let a = x[w * 2u];
@@ -49,19 +57,21 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) l
   if (lane == 0u && row < p.N) { y[row] = part[li]; }
 }`;
 
-const EMBED = /* wgsl */ `
+const EMBED = /* wgsl */ `${STATE}
 @group(0) @binding(0) var<storage, read> tok: array<u32>;
 @group(0) @binding(1) var<storage, read> q: array<u32>;
 @group(0) @binding(2) var<storage, read> sc: array<f32>;
 @group(0) @binding(3) var<storage, read> mn: array<f32>;
 @group(0) @binding(4) var<storage, read_write> x: array<f32>;
+@group(0) @binding(5) var<storage, read> st: S;
+@group(0) @binding(6) var<storage, read> prompt: array<u32>;
 override E: u32;
 override BS: u32;
 @compute @workgroup_size(256)
 fn main(@builtin(global_invocation_id) g: vec3<u32>) {
   let e = g.x;
   if (e >= E) { return; }
-  let t = tok[0];
+  let t = select(tok[0], prompt[st.pos], st.pos < st.plen); // the prompt, then the last step's pick
   let v = q[t * (E / 8u) + e / 8u];
   let blk = t * (E / BS) + e / BS;
   x[e] = f32((v >> (4u * (e % 8u))) & 15u) * sc[blk] + mn[blk];
@@ -97,9 +107,8 @@ fn main(@builtin(local_invocation_index) li: u32) {
 
 // per-head RMSNorm, then (optionally) RoPE; q heads go to qo, k/v heads are written into the KV cache at pos.
 // One workgroup per head, D = 128 threads.
-const HEADS = /* wgsl */ `
+const HEADS = /* wgsl */ `${STATE}
 struct P { nq: u32, nk: u32, rope: u32, maxp: u32, eps: f32 }
-struct S { pos: u32 }
 @group(0) @binding(0) var<storage, read> qkv: array<f32>;
 @group(0) @binding(1) var<storage, read> qn: array<f32>;
 @group(0) @binding(2) var<storage, read> kn: array<f32>;
@@ -142,9 +151,8 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) d
 }`;
 
 // one query position, one workgroup per query head, D = 128 threads
-const ATTN = /* wgsl */ `
+const ATTN = /* wgsl */ `${STATE}
 struct P { T: u32, usePos: u32, rep: u32, headStride: u32, base: u32, scale: f32 }
-struct S { pos: u32 }
 @group(0) @binding(0) var<storage, read> q: array<f32>;
 @group(0) @binding(1) var<storage, read> K: array<f32>;
 @group(0) @binding(2) var<storage, read> V: array<f32>;
@@ -157,7 +165,7 @@ var<workgroup> part: array<f32, 128>;
 @compute @workgroup_size(128)
 fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) d: u32) {
   let h = wg.x;
-  let T = select(p.T, st.pos + 1u, p.usePos == 1u);
+  let T = select(select(p.T, st.pos + 1u, p.usePos == 1u), 0u, st.done != 0u); // nothing to do after the end
   let kb = p.base + (h / p.rep) * p.headStride;
   if (d < 32u) {
     let b = h * 128u + d * 4u;
@@ -213,10 +221,13 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
   m[i] = a / (1.0 + exp(-a)) * gu[I + i];
 }`;
 
-// greedy pick over the logits; ties go to the lowest index (as argmax does)
-const ARGMAX = /* wgsl */ `
+// greedy pick over the logits; ties go to the lowest index (as argmax does). It ends the step: the pick is fed to
+// the next step and kept in hist, the end token sets done, and the position moves on.
+const ARGMAX = /* wgsl */ `${STATE}
 @group(0) @binding(0) var<storage, read> l: array<f32>;
 @group(0) @binding(1) var<storage, read_write> tok: array<u32>;
+@group(0) @binding(2) var<storage, read_write> st: S;
+@group(0) @binding(3) var<storage, read_write> hist: array<u32>;
 override V: u32;
 var<workgroup> bv: array<f32, 256>;
 var<workgroup> bi: array<u32, 256>;
@@ -234,7 +245,15 @@ fn main(@builtin(local_invocation_index) li: u32) {
     }
     workgroupBarrier();
   }
-  if (li == 0u) { tok[0] = bi[0]; }
+  if (li == 0u) {
+    let t = bi[0];
+    tok[0] = t;
+    if (st.pos + 1u >= st.plen) { // past the prompt: a generated token
+      hist[st.pos] = select(t, st.eos, st.done != 0u);
+      if (t == st.eos) { st.done = 1u; }
+    }
+    st.pos += 1u;
+  }
 }`;
 
 /** decoder.json's model sizes. */
@@ -250,7 +269,7 @@ export interface DecoderMeta { config: DecoderConfig; tensors: Record<string, De
 interface QuantWeight { q: GPUBuffer; s: GPUBuffer; m: GPUBuffer; K: number; N: number; block: number }
 interface Buffers {
   x: GPUBuffer; h: GPUBuffer; d: GPUBuffer; qkv: GPUBuffer; q: GPUBuffer; att: GPUBuffer; gu: GPUBuffer; m: GPUBuffer;
-  logits: GPUBuffer; tok: GPUBuffer; state: GPUBuffer; k: GPUBuffer[]; v: GPUBuffer[]; cs: GPUBuffer;
+  logits: GPUBuffer; tok: GPUBuffer; state: GPUBuffer; prompt: GPUBuffer; hist: GPUBuffer; k: GPUBuffer[]; v: GPUBuffer[]; cs: GPUBuffer;
 }
 type Pipelines = Record<"gemv" | "embed" | "norm" | "heads" | "attn" | "silu" | "argmax", GPUComputePipeline>;
 /** One dispatch of the step: [pipeline, bind group, workgroups]. */
@@ -327,12 +346,12 @@ export class GpuDecoder {
       }
     const B: Buffers = g.B = {
       x: buf(E), h: buf(E), d: buf(E), qkv: buf((H + 2 * KVH) * D), q: buf(H * D), att: buf(H * D),
-      gu: buf(2 * c.inter), m: buf(c.inter), logits: buf(c.vocab), tok: buf(4), state: buf(4),
+      gu: buf(2 * c.inter), m: buf(c.inter), logits: buf(c.vocab), tok: buf(4), state: buf(4), prompt: buf(MAXPROMPT), hist: buf(maxPositions),
       k: [...Array(c.layers)].map(() => buf(KVH * maxPositions * D)),
       v: [...Array(c.layers)].map(() => buf(KVH * maxPositions * D)),
       cs: upload(cs),
     };
-    g.staging = [0, 1].map(() => device.createBuffer({ size: 16, usage: U.MAP_READ | U.COPY_DST }));
+    g.staging = [0, 1].map(() => device.createBuffer({ size: maxPositions * 4, usage: U.MAP_READ | U.COPY_DST }));
 
     const pipe = (code: string, constants: Record<string, number> = {}) => device.createComputePipeline({
       layout: "auto", compute: { module: device.createShaderModule({ code }), entryPoint: "main", constants },
@@ -347,9 +366,9 @@ export class GpuDecoder {
     });
     // the step as a list of [pipeline, bindGroup, workgroups]
     const ops: (Op | null)[] = [];
-    const gemv = (x: GPUBuffer, w: QuantWeight, y: GPUBuffer) => ops.push([P.gemv, bind(P.gemv, [x, w.q, w.s, w.m, y, uni(u32f32(w.K, w.N, w.block / 8))]), Math.ceil(w.N / 8)]);
+    const gemv = (x: GPUBuffer, w: QuantWeight, y: GPUBuffer) => ops.push([P.gemv, bind(P.gemv, [x, w.q, w.s, w.m, y, uni(u32f32(w.K, w.N, w.block / 8)), B.state]), Math.ceil(w.N / 8)]);
     const norm = (add: number, w: GPUBuffer) => ops.push([P.norm, bind(P.norm, [B.x, B.d, w, B.h, uni(u32f32(add, { f: c.eps }))]), 1]);
-    ops.push([P.embed, bind(P.embed, [B.tok, wq("emb").q, wq("emb").s, wq("emb").m, B.x]), Math.ceil(E / WG)]);
+    ops.push([P.embed, bind(P.embed, [B.tok, wq("emb").q, wq("emb").s, wq("emb").m, B.x, B.state, B.prompt]), Math.ceil(E / WG)]);
     g.crossOps = [];
     for (let i = 0; i < c.layers; i++) {
       const l = `l${i}`;
@@ -374,7 +393,7 @@ export class GpuDecoder {
     }
     norm(1, wb("norm"));
     gemv(B.h, wq("lm"), B.logits);
-    ops.push([P.argmax, bind(P.argmax, [B.logits, B.tok]), 1]);
+    ops.push([P.argmax, bind(P.argmax, [B.logits, B.tok, B.state, B.hist]), 1]);
     g.ops = ops;
     g.bind = bind;
     g.uni = uni;
@@ -393,52 +412,65 @@ export class GpuDecoder {
     });
   }
 
-  step(pos: number, forcedToken: number | null, stagingIdx: number | null): void {
-    const dev = this.device;
-    if (forcedToken != null) dev.queue.writeBuffer(this.B.tok, 0, Uint32Array.of(forcedToken));
-    dev.queue.writeBuffer(this.B.state, 0, Uint32Array.of(pos));
-    const enc = dev.createCommandEncoder();
+  /** Tokens per read back: a batch of steps is one submission, and its tokens come back together. */
+  batch = 8;
+
+  /** Queue steps [from, to) as one submission, then copy the tokens they make (from `first` on) to staging[idx]. */
+  steps(from: number, to: number, first: number, idx: number): void {
+    const enc = this.device.createCommandEncoder();
     const pass = enc.beginComputePass();
-    for (const [p, bg, n] of this.ops as Op[]) { // setCross() has filled the cross-attention slots
-      pass.setPipeline(p);
-      pass.setBindGroup(0, bg);
-      pass.dispatchWorkgroups(n);
-    }
+    for (let p = from; p < to; p++)
+      for (const [pl, bg, n] of this.ops as Op[]) { // setCross() has filled the cross-attention slots
+        pass.setPipeline(pl);
+        pass.setBindGroup(0, bg);
+        pass.dispatchWorkgroups(n);
+      }
     pass.end();
-    if (stagingIdx != null) enc.copyBufferToBuffer(this.B.tok, 0, this.staging[stagingIdx], 0, 4);
-    dev.queue.submit([enc.finish()]);
+    if (to > first) enc.copyBufferToBuffer(this.B.hist, first * 4, this.staging[idx], first * 4, (to - first) * 4);
+    this.device.queue.submit([enc.finish()]);
   }
 
-  async read(i: number): Promise<number> {
-    const s = this.staging[i];
-    await s.mapAsync(GPUMapMode.READ);
-    const t = new Uint32Array(s.getMappedRange())[0];
+  /** Tokens [from, to) of staging[idx]. */
+  async read(idx: number, from: number, to: number): Promise<Uint32Array> {
+    const s = this.staging[idx];
+    await s.mapAsync(GPUMapMode.READ); // the whole 2 KB: mapped ranges must start on 8 bytes
+    const t = new Uint32Array(s.getMappedRange()).slice(from, to);
     s.unmap();
     return t;
   }
 
   /** Greedy decode after the prompt; returns the generated token ids (without EOS). */
   async decode(prompt: number[], { eos = 3, maxLength = this.maxp, onToken }: { eos?: number; maxLength?: number; onToken?: (out: number[]) => void } = {}): Promise<number[]> {
+    if (prompt.length > MAXPROMPT) throw new Error(`prompt of ${prompt.length} tokens > ${MAXPROMPT}`);
+    const q = this.device.queue, end = Math.min(maxLength, this.maxp), P = prompt.length;
+    q.writeBuffer(this.B.prompt, 0, Uint32Array.from(prompt));
+    q.writeBuffer(this.B.state, 0, Uint32Array.of(0, P, 0, eos));
+    // two batches in flight: the next one is queued while this one's tokens are read back. The first token comes
+    // from the prompt's last step; steps after the end token skip their work.
     const out: number[] = [];
-    for (let p = 0; p < prompt.length - 1; p++) this.step(p, prompt[p], null);
-    // two steps in flight: step p+1 is queued (reading the argmax of step p on the GPU) while p is read back
-    let pos = prompt.length - 1;
-    this.step(pos, prompt[pos], 0);
-    let pending = this.read(0), idx = 0;
-    for (;;) {
-      const next = pos + 1 < Math.min(maxLength, this.maxp);
-      if (next) this.step(pos + 1, null, 1 - idx);
-      const t = await pending;
-      if (t === eos || !next) {
-        if (next) await this.read(1 - idx); // drain the speculative step
-        if (t !== eos) out.push(t);
+    const K = Math.max(1, this.batch);
+    const batches: [number, number][] = []; // [first token position, end] of each batch queued
+    let next = 0, idx = 0;
+    const queue = () => {
+      if (next >= end) return;
+      const from = next, to = Math.min(end, from === 0 ? P - 1 + K : from + K);
+      this.steps(from, to, Math.max(from, P - 1), (idx + batches.length) % 2);
+      batches.push([Math.max(from, P - 1), to]);
+      next = to;
+    };
+    queue(); queue();
+    while (batches.length) {
+      const [a, b] = batches.shift()!;
+      const toks = await this.read(idx, a, b);
+      idx = 1 - idx;
+      const stop = toks.indexOf(eos);
+      for (const t of stop < 0 ? toks : toks.subarray(0, stop)) out.push(t);
+      if (stop >= 0 || next >= end && !batches.length) {
+        for (const [c, d] of batches) await this.read(idx, c, d); // let the queued batch finish
         break;
       }
-      out.push(t);
       onToken?.(out);
-      pending = this.read(1 - idx);
-      idx = 1 - idx;
-      pos++;
+      queue();
     }
     return out;
   }
