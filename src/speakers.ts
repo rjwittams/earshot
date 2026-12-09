@@ -11,6 +11,11 @@
 // print if it sounds the same (cosine >= SAME) and otherwise adds one, so a voice heard through different
 // microphones, rooms or moods is matched by whichever print is closest, rather than by an average that matches
 // none of them well. Naming a speaker with the name of another speaker in the same recording merges the two.
+// A speaker can also be put under another (under(), from the walkthrough): the same person, whose voice split in two
+// (their words shown as that person's, the print saved as one more of theirs), or that person doing a voice (an
+// impression, a character): their words shown as that person's, marked as a voice, and the print saved apart, as
+// that person doing that voice (localStorage "voice-acts"), never mixed into their own. A voice heard again is
+// recognised as that person doing it.
 //
 // Thresholds are cosine similarities measured on VoxConverse (73 recordings, 305 speakers): different speakers
 // in the same recording score above 0.42 about 0.6% of the time; for names across recordings, 0.5 (0.25%).
@@ -23,6 +28,8 @@ export interface SavedPrint { print: number[]; n: number; key?: string }
 export interface SavedVoice { name: string; prints: SavedPrint[] }
 /** A voice saved before names could have several prints. */
 interface OldSavedVoice { name: string; print: number[]; n?: number; prints?: undefined }
+/** A voice someone does, saved apart from their own: `of` doing it, as `character` ("" if not said). */
+export interface SavedAct { of: string; character: string; prints: SavedPrint[] }
 /** A known voice to start from (e.g. bundled with a demo clip). */
 export interface SeedVoice { name: string; print: ArrayLike<number> }
 
@@ -41,6 +48,11 @@ export interface Cluster {
   merged?: number | null;
   /** the saved print this speaker added (see SavedPrint.key) */
   key?: string;
+  /** under another speaker of this recording: as "same", the same person (their voice split in two); as "voice",
+   * that person doing a voice, as `character` ("" if not said) */
+  under?: number | null;
+  as?: "same" | "voice" | null;
+  character?: string | null;
 }
 
 /** Who was who in one recording, kept with its transcript (store.ts) so it reopens as it was left. */
@@ -62,7 +74,8 @@ export type AudioOf = (t0: number, t1: number) => Float32Array;
 export const cosine = (a: ArrayLike<number>, b: ArrayLike<number>) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; };
 
 const JOIN = 0.42, NAMED = 0.5, SAME = 0.7, MAX_PRINTS = 5, MIN_PHRASE_S = 1.0, SHORT_PHRASE_S = 0.6, PAUSE_S = 0.4;
-const STORE = "voices";
+const STORE = "voices", ACTS = "voice-acts";
+const newKey = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 
 export class Speakers {
   /** null until the voice model is loaded: labels restored with a transcript show meanwhile, nothing new is labelled */
@@ -122,11 +135,102 @@ export class Speakers {
       voices.splice(voices.indexOf(v), 1);
     } else v.name = to;
     localStorage.setItem(STORE, JSON.stringify(voices));
+    const acts = Speakers.acts();
+    for (const a of acts) if (a.of === from) {
+      const t = acts.find((b) => b !== a && b.of === to && b.character === a.character);
+      if (t) { t.prints = [...t.prints, ...a.prints].sort((x, y) => y.n - x.n).slice(0, MAX_PRINTS); a.prints = []; } else a.of = to;
+    }
+    Speakers.saveActs(acts);
   }
-  static forget(name: string) { localStorage.setItem(STORE, JSON.stringify(Speakers.saved().filter((v) => v.name !== name))); }
+  /** Forgets a voice, and the voices they were heard doing. */
+  static forget(name: string) {
+    localStorage.setItem(STORE, JSON.stringify(Speakers.saved().filter((v) => v.name !== name)));
+    Speakers.saveActs(Speakers.acts().filter((a) => a.of !== name));
+  }
+  /** Voices people were heard doing, each kept apart from their own. */
+  static acts(): SavedAct[] {
+    try { return JSON.parse(localStorage.getItem(ACTS) as string) || []; } catch { return []; }
+  }
+  static saveActs(acts: SavedAct[]) {
+    const keep = acts.filter((a) => a.prints.length);
+    if (keep.length) localStorage.setItem(ACTS, JSON.stringify(keep)); else localStorage.removeItem(ACTS);
+  }
+  static forgetAct(of: string, character: string) { Speakers.saveActs(Speakers.acts().filter((a) => a.of !== of || a.character !== character)); }
+  static forgetAll() { localStorage.removeItem(STORE); localStorage.removeItem(ACTS); }
+  /** Drops the print saved from one speaker of a recording (by its key), wherever it is. */
+  static dropPrint(key: string | undefined) {
+    if (!key) return;
+    const voices = Speakers.saved();
+    for (const v of voices) v.prints = v.prints.filter((p) => p.key !== key);
+    localStorage.setItem(STORE, JSON.stringify(voices.filter((v) => v.prints.length)));
+    const acts = Speakers.acts();
+    for (const a of acts) a.prints = a.prints.filter((p) => p.key !== key);
+    Speakers.saveActs(acts);
+  }
 
-  nameOf(id: number) { const c = this.clusters[id]; return c?.name || `Speaker ${id + 1}`; }
-  named(id: number) { return !!this.clusters[id]?.name; }
+  /** A speaker's name; under someone, theirs ("Tom", or "Tom as a commentator" for a voice Tom does). */
+  nameOf(id: number): string {
+    const c = this.clusters[id];
+    if (c?.under != null) return c.as === "voice" ? `${this.nameOf(c.under)} as ${c.character || "a voice"}` : this.nameOf(c.under);
+    return c?.name || `Speaker ${id + 1}`;
+  }
+  /** Whether a speaker has a name of their own (not "Speaker N", nor someone else's they're under). */
+  named(id: number) { const c = this.clusters[id]; return !!c?.name && c.under == null; }
+  /** Whose turn a speaker's words are: the speaker they're the same person as, else their own. */
+  who(id: number) { let c; while ((c = this.clusters[id])?.under != null && c.as === "same") id = c.under; return id; }
+  /** The person behind a speaker, through voices they do too (whose colour they're shown in). */
+  personOf(id: number) { let c, n = 0; while ((c = this.clusters[id])?.under != null && n++ < 50) id = c.under; return id; }
+  /** Speakers put directly under this one. */
+  kids(id: number) { return this.clusters.flatMap((c, i) => (c.under === id && c.merged == null ? [i] : [])); }
+
+  /** Put speaker `id` under `to`: the same person, or `to` doing a voice (as `character`). Speakers under `id` move
+   * with it. Its print is saved as `to`'s (same) or as `to` doing that voice, once `to` has a name. */
+  putUnder(id: number, to: number, as: "same" | "voice", character = "") {
+    const c = this.clusters[id];
+    to = this.who(to); // under the person, not under one of their split-off parts
+    if (!c || !this.clusters[to] || c.merged != null || this.personOf(to) === id || to === id) return;
+    if (this.clusters[to].as === "voice" && this.clusters[to].under != null) to = this.clusters[to].under!; // a voice of a voice: the person doing it
+    if (c.name && !c.auto && !c.seeded) Speakers.dropPrint(c.key); // named as someone of their own before
+    for (const k of this.kids(id)) this.clusters[k].under = to;
+    Object.assign(c, { under: to, as, character: as === "voice" ? character.trim() : null, name: null, auto: false });
+    this.saveUnder(to);
+    this.version++;
+  }
+  /** A speaker back on their own, unnamed, with what was saved from them under someone else forgotten. */
+  ownSpeaker(id: number) {
+    const c = this.clusters[id];
+    if (!c || c.under == null) return;
+    Speakers.dropPrint(c.key);
+    Object.assign(c, { under: null, as: null, character: null, name: null, auto: false, key: undefined });
+    this.version++;
+  }
+  /** Save the prints of the speakers under `id` with `id`'s name: one more of theirs, or apart as a voice they do.
+   * (Nothing while `id` has no name, or a seeded one.) */
+  saveUnder(id: number) {
+    const p = this.clusters[id], name = p?.name;
+    for (const k of this.kids(id)) {
+      const c = this.clusters[k];
+      Speakers.dropPrint(c.key);
+      c.key = undefined;
+      if (!name || p.seeded || c.n === 0 || (c.auto && c.as === "voice")) continue; // recognised: already saved as it is
+      const print = Array.from(unit(c.sum)), key = (c.key = newKey());
+      if (c.as === "same") {
+        const voices = Speakers.saved();
+        let v = voices.find((x) => x.name === name);
+        if (!v) voices.push((v = { name, prints: [] }));
+        v.prints.push({ print, n: c.n, key });
+        capPrints(v.prints);
+        localStorage.setItem(STORE, JSON.stringify(voices));
+      } else {
+        const acts = Speakers.acts(), character = c.character || "";
+        let a = acts.find((x) => x.of === name && x.character === character);
+        if (!a) acts.push((a = { of: name, character, prints: [] }));
+        a.prints.push({ print, n: c.n, key });
+        capPrints(a.prints);
+        Speakers.saveActs(acts);
+      }
+    }
+  }
 
   /** Give a speaker a name and remember their voice. If another speaker in this recording already has that
    * name, the two are one person: this one is merged into that one, whose id is returned (relabel the words
@@ -137,6 +241,7 @@ export class Speakers {
     let c = this.clusters[id];
     name = name.trim();
     if (!c || !name) return id;
+    if (c.under != null) this.ownSpeaker(id); // named as someone of their own
     const mine = c.name && !c.auto && !c.seeded ? c.name : null; // named here, earlier
     const other = this.clusters.findIndex((o, i) => i !== id && o.merged == null && o.name === name);
     if (mine && mine !== name) Speakers.movePrint(mine, other >= 0 ? null : name, c.key); // merging: o's print takes it in
@@ -145,6 +250,7 @@ export class Speakers {
       for (let i = 0; i < o.sum.length; i++) o.sum[i] += c.sum[i];
       o.n += c.n;
       Object.assign(c, { merged: other, n: 0, name: null });
+      for (const k of this.kids(id)) this.clusters[k].under = other;
       if (this.lastSpeaker === id) this.lastSpeaker = other;
       for (const g of this.guesses) if (g.speaker === id) g.speaker = other;
       c = o; id = other;
@@ -152,6 +258,7 @@ export class Speakers {
     c.name = name;
     c.auto = false;
     if (c.n > 0 && !c.seeded) this.remember(c, name);
+    this.saveUnder(id);
     this.version++;
     return id;
   }
@@ -169,9 +276,9 @@ export class Speakers {
         best.print = Array.from(unit(best.print.map((x, i) => x * best.n + print[i] * c.n)));
         best.n = Math.min(50, best.n + c.n);
       } else {
-        c.key = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+        c.key = newKey();
         v.prints.push({ print, n: c.n, key: c.key });
-        if (v.prints.length > MAX_PRINTS) v.prints.splice(v.prints.indexOf(v.prints.reduce((a, b) => (b.n < a.n ? b : a))), 1);
+        capPrints(v.prints);
       }
     }
     localStorage.setItem(STORE, JSON.stringify(voices));
@@ -261,7 +368,7 @@ export class Speakers {
   assign(print: Float32Array) {
     let best = -1, bestSim = -1;
     this.clusters.forEach((c, i) => { if (c.merged != null) return; const sim = cosine(print, unit(c.sum)); if (sim > bestSim) { bestSim = sim; best = i; } });
-    const empty = this.clusters.findIndex((c) => c.n === 0 && c.merged == null); // a placeholder from a sentence too short to judge
+    const empty = this.clusters.findIndex((c) => c.n === 0 && c.merged == null && !c.name && c.under == null); // a placeholder from a sentence too short to judge
     if (empty >= 0) {
       Object.assign(this.clusters[empty], { sum: Float32Array.from(print), n: 1 });
       best = empty;
@@ -277,16 +384,40 @@ export class Speakers {
     return best;
   }
 
-  /** Name a speaker after the closest saved voice, if close enough and not already taken in this recording. */
+  /** Name a speaker after the closest saved voice, if close enough and not already taken in this recording; or,
+   * if a voice someone was heard doing is closer, put them under that person (one already here, else a speaker
+   * with no phrases of their own, so the voice has a name to go with). */
   recognise(c: Cluster) {
-    if (c.seeded || (c.name && !c.auto)) return;
+    if (c.seeded || (c.name && !c.auto) || (c.under != null && !c.auto)) return;
     const p = unit(c.sum);
-    let best: string | null = null, bestSim = NAMED;
+    let best: string | null = null, act: SavedAct | null = null, bestSim = NAMED;
     for (const v of Speakers.saved()) {
       const sim = Math.max(...v.prints.map((x) => cosine(p, x.print)));
-      if (sim >= bestSim && !this.clusters.some((o) => o !== c && o.name === v.name)) { best = v.name; bestSim = sim; }
+      if (sim >= bestSim && !this.clusters.some((o) => o !== c && o.n > 0 && o.merged == null && o.under == null && o.name === v.name)) { best = v.name; bestSim = sim; }
     }
+    for (const a of Speakers.acts()) {
+      const sim = Math.max(...a.prints.map((x) => cosine(p, x.print)));
+      if (sim >= bestSim && !this.clusters.some((o) => o !== c && o.as === "voice" && o.under != null && this.nameOf(o.under) === a.of && (o.character || "") === a.character)) {
+        act = a; best = null; bestSim = sim;
+      }
+    }
+    if (act) {
+      let to = this.clusters.findIndex((o) => o !== c && o.merged == null && o.under == null && o.name === act.of);
+      if (to < 0) { this.clusters.push({ sum: new Float32Array(p.length), n: 0, name: act.of, auto: true }); to = this.clusters.length - 1; }
+      if (c.under !== to || c.character !== act.character) {
+        Object.assign(c, { under: to, as: "voice", character: act.character, name: null, auto: true });
+        this.version++;
+      }
+      return;
+    }
+    if (c.under != null) Object.assign(c, { under: null, as: null, character: null, name: null }); // was taken for a voice, wrongly
     if (best !== (c.auto ? c.name : null)) { c.name = best; c.auto = !!best; this.version++; }
+    // standing in for them until they spoke: the voices they do are under them now
+    const stub = best ? this.clusters.findIndex((o) => o !== c && o.n === 0 && o.auto && o.name === best) : -1;
+    if (stub >= 0) {
+      for (const k of this.kids(stub)) this.clusters[k].under = this.clusters.indexOf(c);
+      Object.assign(this.clusters[stub], { name: null, auto: false });
+    }
   }
 }
 
@@ -304,6 +435,11 @@ export function phrases(words: Word[]): Phrase[] {
     cur.end = w.end;
   });
   return out;
+}
+
+/** At most MAX_PRINTS, the least supported dropped. */
+function capPrints(prints: SavedPrint[]) {
+  if (prints.length > MAX_PRINTS) prints.splice(prints.indexOf(prints.reduce((a, b) => (b.n < a.n ? b : a))), 1);
 }
 
 function unit(v: Float32Array | number[]) {

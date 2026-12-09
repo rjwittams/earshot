@@ -5,7 +5,7 @@ import type { Word } from "../src/types.ts";
 
 const store = new Map<string, string>();
 // only what speakers.ts uses
-globalThis.localStorage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => { store.set(k, String(v)); } } as Storage;
+globalThis.localStorage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => { store.set(k, String(v)); }, removeItem: (k: string) => { store.delete(k); } } as Storage;
 const { Speakers, cosine } = await import("../src/speakers.ts");
 
 // prints are 256-d unit vectors; a voice is a direction, a recording condition nudges it
@@ -145,4 +145,67 @@ test("labelling the same recording again gives a named voice its name back", asy
   await again.label(segs(4), audioOf);
   assert.equal(again.nameOf(0), "Alice");
   assert.equal(again.nameOf(1), "Speaker 2");
+});
+
+// Tom, and Tom doing a commentator: far enough apart to be two speakers
+const TOM = axis(10), TOM_COMMENTATOR = axis(20);
+
+test("someone doing a voice is shown as them, saved apart, and recognised as them doing it later", async () => {
+  const a = session([TOM, TOM_COMMENTATOR]);
+  await a.label(segs(2), audioOf);
+  assert.equal(a.clusters.length, 2);
+  a.rename(0, "Tom");
+  a.putUnder(1, 0, "voice", "a commentator");
+  assert.equal(a.nameOf(1), "Tom as a commentator");
+  assert.equal(a.personOf(1), 0);
+  assert.equal(a.who(1), 1); // its own turns, shown in Tom's colour
+  // Tom's own voice has only his own print; the commentator is kept apart
+  assert.deepEqual(Speakers.saved().map((v) => [v.name, v.prints.length]), [["Tom", 1]]);
+  assert.deepEqual(Speakers.acts().map((x) => [x.of, x.character, x.prints.length]), [["Tom", "a commentator", 1]]);
+  // another episode: both recognised, the commentator as Tom doing it, never as Tom himself
+  const b = session([TOM_COMMENTATOR, TOM]), bs = segs(2);
+  await b.label(bs, audioOf);
+  const [said, own] = bs.map((s) => s.words[0].speaker!);
+  assert.equal(b.nameOf(said), "Tom as a commentator");
+  assert.equal(b.nameOf(own), "Tom");
+  assert.equal(b.personOf(said), own); // the stand-in for Tom gave way to Tom when he spoke
+});
+
+test("a voice under someone not yet named is saved once they are, and forgetting them forgets it", async () => {
+  const a = session([TOM, TOM_COMMENTATOR]);
+  await a.label(segs(2), audioOf);
+  a.putUnder(1, 0, "voice", "");
+  assert.equal(a.nameOf(1), "Speaker 1 as a voice");
+  assert.equal(Speakers.acts().length, 0);
+  a.rename(0, "Tom");
+  assert.deepEqual(Speakers.acts().map((x) => [x.of, x.character]), [["Tom", ""]]);
+  a.rename(0, "Thomas"); // a corrected name: the voice he does moves with him
+  assert.deepEqual(Speakers.acts().map((x) => x.of), ["Thomas"]);
+  Speakers.forget("Thomas");
+  assert.equal(Speakers.acts().length, 0);
+});
+
+test("the same person split in two: shown as one, their print one more of theirs, and undone", async () => {
+  const a = session([ALICE_MIC, BOB, axis(0, 1, 0.85)]);
+  await a.label(segs(3), audioOf);
+  assert.equal(a.clusters.length, 3);
+  a.rename(0, "Alice");
+  a.putUnder(2, 0, "same");
+  assert.equal(a.nameOf(2), "Alice");
+  assert.equal(a.who(2), 0); // her turns
+  assert.equal(Speakers.saved()[0].prints.length, 2);
+  a.ownSpeaker(2);
+  assert.equal(a.nameOf(2), "Speaker 3");
+  assert.equal(Speakers.saved()[0].prints.length, 1);
+});
+
+test("a speaker put under another brings the speakers under it along", async () => {
+  const a = session([TOM, TOM_COMMENTATOR, BOB]);
+  await a.label(segs(3), audioOf);
+  a.putUnder(1, 0, "voice", "a commentator");
+  a.putUnder(0, 2, "same");
+  assert.equal(a.clusters[1].under, 2);
+  assert.equal(a.personOf(1), 2);
+  a.putUnder(2, 1, "same"); // under a voice of its own: refused
+  assert.equal(a.clusters[2].under, undefined);
 });
