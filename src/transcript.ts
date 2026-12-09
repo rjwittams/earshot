@@ -172,7 +172,10 @@ export class TranscriptView {
   lane: Turn[] = [];
   cols: Cols | null = null;
   pages = 0;
-  decorSig?: string | null;
+  /** Decoration elements near the view, by what they show and where. */
+  decos = new Map<string, HTMLElement>();
+  /** The band place() last used, so decorate() needn't measure the page again. */
+  near: [number, number] | null = null;
   fontNow?: string;
   fullW?: number;
   laidBoxH?: number;
@@ -209,7 +212,7 @@ export class TranscriptView {
     addEventListener("scroll", () => {
       if (queued) return;
       queued = true;
-      requestAnimationFrame(() => { queued = false; if (this.list?.length) { this.place(this.list); this.markNow(); this.paintAll(); } });
+      requestAnimationFrame(() => { queued = false; if (this.list?.length) { this.place(this.list); this.decorate(); this.markNow(); this.paintAll(); } });
     }, { capture: true, passive: true });
     matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => this.paintAll(true));
   }
@@ -222,20 +225,22 @@ export class TranscriptView {
     this.el.classList.toggle("fit", this.opts.pace === "time" && this.opts.fit);
     this.el.classList.toggle("wave", this.waveOn());
     this.widths.clear();
-    this.decorSig = null;
+    this.dropDecos();
     this.layout();
   }
   waveOn() { return this.opts.pace === "time" || this.opts.wave; }
 
   clear() {
     for (const el of this.el.querySelectorAll(".tv-w, .tv-strip, .tv-deco")) el.remove();
-    Object.assign(this, { segments: [], pending: [], rows: [], canvases: new Map(), hover: null, playhead: null, list: [], decorSig: null });
+    Object.assign(this, { segments: [], pending: [], rows: [], canvases: new Map(), hover: null, playhead: null, list: [] });
+    this.decos.clear();
     this.words.clear();
     this.sr.textContent = "";
     this.el.style.height = "";
   }
   /** Something about speakers changed (a name, the labels): redraw the marks. */
-  refresh() { this.decorSig = null; this.layout(); }
+  refresh() { this.dropDecos(); this.layout(); }
+  dropDecos() { for (const e of this.decos.values()) e.remove(); this.decos.clear(); }
 
   live(on: boolean) {
     this.liveMode = on;
@@ -561,7 +566,7 @@ export class TranscriptView {
    * out of sight); scrolling calls this again for the words coming into view. */
   place(list: PlacedWord[], shift = 0) {
     const old = this.words, next = new Map<string, WordEl>(), spare: WordEl[] = [];
-    const [lo, hi] = this.band();
+    const [lo, hi] = (this.near = this.band());
     // near: a place in view or within a screen of it, before the caller scrolls by shift; nearNew: after
     const near = (y: number) => y > lo && y < hi, nearNew = (y: number) => near(y - shift);
     const tf = (w: PlacedWord, y = w.y) => `translate(${w.x}px, ${y}px)${w.scale !== 1 ? ` scaleX(${w.scale})` : ""}`;
@@ -654,11 +659,14 @@ export class TranscriptView {
       }
     } else if (this.canSplit) items.push({ kind: "edge", x: (this.fullW ?? 0) + 1, y: 0, h: parseFloat(this.el.style.height) || 0 });
     if (this.opts.pace === "time") {
+      let first = 0; // turns are in time order, and so are rows
       for (const row of this.rows) {
         const xOf = (t: number) => xIn(row, t);
         let chipEnd = -Infinity;
-        for (const tn of this.lane) {
-          if (tn.end <= row.t0 || tn.start >= row.t1) continue;
+        while (first < this.lane.length && this.lane[first].end <= row.t0) first++;
+        for (let j = first; j < this.lane.length && this.lane[j].start < row.t1; j++) {
+          const tn = this.lane[j];
+          if (tn.end <= row.t0) continue;
           const x0 = xOf(Math.max(tn.start, row.t0)), x1 = Math.min(W, xOf(Math.min(tn.end, row.t1)));
           items.push({ kind: "bar", x: row.dx + x0, w: Math.max(2, x1 - x0), y: row.top + 9, speaker: tn.speaker, guess: tn.guess });
           const cont = tn.start < row.t0;
@@ -670,70 +678,80 @@ export class TranscriptView {
         }
       }
     }
-    const sig = `${this.spk?.version?.() ?? 0}|${W}|${this.opts.pace}|` + items.map((i: DecoFields) => `${i.kind}${i.speaker ?? ""}${i.guess ? "?" : ""}${i.tent ? "~" : ""}${i.cont ? "c" : ""}@${(i.x ?? 0) | 0},${i.y | 0},${(i.w ?? 0) | 0},${(i.h ?? 0) | 0},${i.start ?? i.from ?? ""}`).join(";");
-    if (sig === this.decorSig) return;
-    this.decorSig = sig;
-    this.el.querySelectorAll(".tv-deco").forEach((e) => e.remove());
-    for (const i of items) {
-      let e: HTMLElement;
-      if (i.kind === "head") {
-        e = document.createElement("div");
-        e.className = "tv-deco tv-head" + (i.tent ? " tent" : "");
-        if (i.speaker != null) e.append(this.chipFor(i.speaker, i.guess));
-        const t = document.createElement("button");
-        t.type = "button";
-        t.className = "tv-time";
-        t.textContent = clock(i.start);
-        t.title = "Play from here";
-        t.onclick = () => this.onSeek?.(i.start);
-        e.append(t);
-        e.style.transform = `translate(${i.x || 0}px, ${i.y}px)`;
-      } else if (i.kind === "gap") {
-        e = document.createElement("div");
-        e.className = "tv-deco tv-gap";
-        e.textContent = `${clock(i.from)}–${clock(i.to)}, no words`;
-        e.style.width = `${W}px`;
-        e.style.transform = `translate(${i.x || 0}px, ${i.y}px)`;
-      } else if (i.kind === "page") {
-        e = document.createElement("div");
-        e.className = "tv-deco tv-page";
-        e.setAttribute("aria-hidden", "true");
-        e.style.height = `${i.h}px`;
-        e.style.transform = `translateY(${i.y}px)`;
-      } else if (i.kind === "rule" || i.kind === "edge") {
-        // a divider to drag; the first on each page (and the edge of one column) also has a button
-        const c = i.kind === "rule" ? i.c : 1;
-        e = document.createElement("div");
-        e.className = `tv-deco tv-rule${i.kind === "edge" ? " edge" : ""}`;
-        e.title = "Drag to make the columns wider or narrower";
-        e.style.height = `${i.h}px`;
-        e.style.transform = `translate(${i.x}px, ${i.y}px)`;
-        e.onpointerdown = (ev) => this.dragColumns(ev, c);
-        if (c === 1) {
-          const b = document.createElement("button");
-          b.type = "button";
-          b.className = "tv-cols";
-          const one = i.kind === "rule";
-          b.textContent = one ? "↔" : "⫼";
-          b.title = b.ariaLabel = one ? "One column, the full width" : "Columns";
-          b.onpointerdown = (ev) => ev.stopPropagation();
-          b.onclick = () => this.setColumns1(one ? 0 : null);
-          e.append(b);
-        }
-      } else if (i.kind === "bar") {
-        e = document.createElement("div");
-        e.className = "tv-deco tv-turn" + (i.guess ? " guess" : "");
-        e.style.width = `${i.w}px`;
-        e.style.setProperty("--c", `var(--spk${i.speaker % 6})`);
-        e.style.transform = `translate(${i.x}px, ${i.y}px)`;
-      } else {
-        e = this.chipFor(i.speaker, i.guess);
-        e.classList.add("tv-deco", "tv-lane-chip");
-        if (i.cont) { e.classList.add("cont"); e.title = `${this.spk!.name(i.speaker)}, continued. ${e.title}`; }
-        e.style.transform = `translate(${i.x}px, ${i.y}px)`;
-      }
-      this.el.append(e);
+    // only decorations within a screen of the view get elements (a long transcript has thousands), kept by
+    // what they show and where, so an update touches only the ones that changed
+    const [lo, hi] = this.near ?? this.band(), ver = this.spk?.version?.() ?? 0, next = new Map<string, HTMLElement>();
+    for (const i of items as (Deco & DecoFields)[]) {
+      if (i.y + (i.h ?? 60) < lo || i.y > hi) continue;
+      let key = `${i.kind}${i.speaker ?? ""}${i.guess ? "?" : ""}${i.tent ? "~" : ""}${i.cont ? "c" : ""}@${(i.x ?? 0) | 0},${i.y | 0},${(i.w ?? 0) | 0},${(i.h ?? 0) | 0},${i.start ?? i.from ?? ""}|${W}|${this.opts.pace}`;
+      if (i.kind === "head" || i.kind === "chip") key += `|${ver}`; // they show speakers' names
+      while (next.has(key)) key += "'";
+      let e = this.decos.get(key);
+      if (!e) { e = this.decoEl(i, W); this.el.append(e); }
+      next.set(key, e);
     }
+    for (const [k, e] of this.decos) if (!next.has(k)) e.remove();
+    this.decos = next;
+  }
+  decoEl(i: Deco, W: number): HTMLElement {
+    let e: HTMLElement;
+    if (i.kind === "head") {
+      e = document.createElement("div");
+      e.className = "tv-deco tv-head" + (i.tent ? " tent" : "");
+      if (i.speaker != null) e.append(this.chipFor(i.speaker, i.guess));
+      const t = document.createElement("button");
+      t.type = "button";
+      t.className = "tv-time";
+      t.textContent = clock(i.start);
+      t.title = "Play from here";
+      t.onclick = () => this.onSeek?.(i.start);
+      e.append(t);
+      e.style.transform = `translate(${i.x || 0}px, ${i.y}px)`;
+    } else if (i.kind === "gap") {
+      e = document.createElement("div");
+      e.className = "tv-deco tv-gap";
+      e.textContent = `${clock(i.from)}–${clock(i.to)}, no words`;
+      e.style.width = `${W}px`;
+      e.style.transform = `translate(${i.x || 0}px, ${i.y}px)`;
+    } else if (i.kind === "page") {
+      e = document.createElement("div");
+      e.className = "tv-deco tv-page";
+      e.setAttribute("aria-hidden", "true");
+      e.style.height = `${i.h}px`;
+      e.style.transform = `translateY(${i.y}px)`;
+    } else if (i.kind === "rule" || i.kind === "edge") {
+      // a divider to drag; the first on each page (and the edge of one column) also has a button
+      const c = i.kind === "rule" ? i.c : 1;
+      e = document.createElement("div");
+      e.className = `tv-deco tv-rule${i.kind === "edge" ? " edge" : ""}`;
+      e.title = "Drag to make the columns wider or narrower";
+      e.style.height = `${i.h}px`;
+      e.style.transform = `translate(${i.x}px, ${i.y}px)`;
+      e.onpointerdown = (ev) => this.dragColumns(ev, c);
+      if (c === 1) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "tv-cols";
+        const one = i.kind === "rule";
+        b.textContent = one ? "↔" : "⫼";
+        b.title = b.ariaLabel = one ? "One column, the full width" : "Columns";
+        b.onpointerdown = (ev) => ev.stopPropagation();
+        b.onclick = () => this.setColumns1(one ? 0 : null);
+        e.append(b);
+      }
+    } else if (i.kind === "bar") {
+      e = document.createElement("div");
+      e.className = "tv-deco tv-turn" + (i.guess ? " guess" : "");
+      e.style.width = `${i.w}px`;
+      e.style.setProperty("--c", `var(--spk${i.speaker % 6})`);
+      e.style.transform = `translate(${i.x}px, ${i.y}px)`;
+    } else {
+      e = this.chipFor(i.speaker, i.guess);
+      e.classList.add("tv-deco", "tv-lane-chip");
+      if (i.cont) { e.classList.add("cont"); e.title = `${this.spk!.name(i.speaker)}, continued. ${e.title}`; }
+      e.style.transform = `translate(${i.x}px, ${i.y}px)`;
+    }
+    return e;
   }
   chipFor(id: number, guess?: boolean) {
     const c = this.spk!.chip(id); // only called while speakers are active
