@@ -24,6 +24,7 @@ import type { ColumnWidths } from "./transcript.ts";
 import { Loudness } from "./loudness.ts";
 import { findPauses, PauseSkipper, timeSaved } from "./silence.ts";
 import { Speakers } from "./speakers.ts";
+import { Walk } from "./walk.ts";
 import type { AudioOf, SeedVoice, SpeakerSegment } from "./speakers.ts";
 import { labelled } from "./words.ts";
 import type { Segment, Word } from "./types.ts";
@@ -241,19 +242,21 @@ let speakers: Speakers | null = null, voiceModel: Voice | null = null, labelling
 const spkUI = { // what the views need to show speakers
   active: () => !!speakers,
   name: (id: number) => speakers!.nameOf(id),
-  color: (el: Element, id: number) => getComputedStyle(el).getPropertyValue(`--spk${id % 6}`).trim(),
   chip: (id: number) => chip(id),
   version: () => speakers?.version || 0,
+  who: (id: number) => speakers?.who(id) ?? id,
+  hue: (id: number) => speakers?.personOf(id) ?? id,
+  voice: (id: number) => (speakers?.clusters[id]?.as === "voice" ? speakers.nameOf(id) : null),
 };
 tview.spk = spkUI;
 function chip(id: number) {
   const b = document.createElement("button");
   b.type = "button";
-  b.className = "spk";
-  b.style.setProperty("--c", `var(--spk${id % 6})`);
+  b.className = speakers!.clusters[id]?.as === "voice" ? "spk voice" : "spk";
+  b.style.setProperty("--c", `var(--spk${speakers!.personOf(id) % 6})`);
   b.textContent = speakers!.nameOf(id);
-  b.title = speakers!.named(id) ? "Rename" : "Name this speaker";
-  b.onclick = (e) => { e.stopPropagation(); nameChip(b, id); };
+  b.title = speakers!.named(id) ? "Who's this? (rename)" : "Who's this?";
+  b.onclick = (e) => { e.stopPropagation(); if (live || !player.src) nameChip(b, id); else walk.open(id); };
   return b;
 }
 /** Names a speaker in a field laid over their chip. The view rebuilds its chips whenever it lays out (new words,
@@ -265,7 +268,7 @@ function nameChip(b: HTMLButtonElement, id: number) {
   const inp = document.createElement("input");
   naming = inp;
   inp.className = "spk spk-edit";
-  inp.style.setProperty("--c", `var(--spk${id % 6})`);
+  inp.style.setProperty("--c", `var(--spk${speakers!.personOf(id) % 6})`);
   inp.style.left = `${r.left - h.left}px`;
   inp.style.top = `${r.top - h.top}px`;
   inp.style.minWidth = `${Math.max(r.width, 120)}px`;
@@ -295,17 +298,61 @@ function nameChip(b: HTMLButtonElement, id: number) {
   inp.onkeydown = (e) => { if (e.key === "Enter") finish(true); else if (e.key === "Escape") finish(false); };
   inp.onblur = () => finish(true);
 }
+// Who's who: the card that steps through the speakers (walk.ts), playing clips of each on the player
+let clipEnd = Infinity;
+const walk = new Walk({
+  speakers: () => speakers,
+  segments: () => segments,
+  duration: () => (audio ? audio.length / 16000 : player.duration || 0),
+  canPlay: () => !!player.src && !live,
+  play: (t0, t1) => {
+    if (!player.src || live) return false;
+    seek(t0);
+    clipEnd = t1;
+    player.play();
+    return true;
+  },
+  stop: () => { clipEnd = Infinity; player.pause(); },
+  playing: () => {
+    if (player.paused || clipEnd === Infinity) return null;
+    if (player.currentTime >= clipEnd) { clipEnd = Infinity; player.pause(); return null; }
+    return player.currentTime;
+  },
+  changed: () => { tview.refresh(); keepSpeakers(); voicesReadout(); },
+  relabel: (from, to) => relabel(from, to),
+});
+player.addEventListener("pause", () => (clipEnd = Infinity));
+$("whoBtn").onclick = () => walk.open();
+/** The Who's who button: there once a transcript has speakers, saying how many are named. */
+function whoReadout() {
+  const b = $("whoBtn"), sp = speakers;
+  const ids = sp && !live ? new Set(segments.flatMap((s) => (s.words || []).flatMap((w) => (w.speaker != null && !w.tent ? [w.speaker] : [])))) : new Set<number>();
+  b.hidden = ids.size === 0;
+  if (!sp || b.hidden) return;
+  const people = new Set([...ids].map((i) => sp.who(i))), named = [...people].filter((i) => sp.named(i) && !sp.clusters[i].auto).length;
+  b.title = `${people.size} ${people.size === 1 ? "speaker" : "speakers"}, ${named} named: go through them, hearing a few clips of each`;
+}
 /** Words said by speaker `from` are now `to` (two speakers named as one person). */
 function relabel(from: number, to: number) {
   const arrays = [segments, shown.done, shown.finals, shown.partial ? [shown.partial] : null, shown.pending, live?.finals];
   for (const arr of arrays) for (const s of arr || []) for (const w of s?.words || []) if (w.speaker === from) w.speaker = to;
 }
 function voicesReadout() {
-  const saved = Speakers.saved();
-  $("voicesBox").hidden = !speakers && !saved.length;
+  const saved = Speakers.saved(), acts = Speakers.acts();
+  $("voicesBox").hidden = !speakers && !saved.length && !acts.length;
   const dlEl = $("voices");
   dlEl.textContent = "";
-  if (!saved.length) { dlEl.innerHTML = '<dt>None named yet</dt><dd></dd>'; return; }
+  const actRow = (a: (typeof acts)[number]) => { // a voice someone does, kept apart from their own
+    const dt = document.createElement("dt"), dd = document.createElement("dd"), b = document.createElement("button");
+    dt.textContent = `${a.of} as ${a.character || "a voice"}`;
+    dt.title = `A voice ${a.of} does, kept apart from their own`;
+    dt.className = "act";
+    b.className = "btn"; b.textContent = "Forget";
+    b.onclick = () => { Speakers.forgetAct(a.of, a.character); voicesReadout(); };
+    dd.append(b);
+    dlEl.append(dt, dd);
+  };
+  if (!saved.length && !acts.length) { dlEl.innerHTML = '<dt>None named yet</dt><dd></dd>'; return; }
   for (const v of saved) {
     const dt = document.createElement("dt"), dd = document.createElement("dd"), b = document.createElement("button");
     dt.textContent = v.name;
@@ -338,7 +385,9 @@ function voicesReadout() {
     };
     dd.append(rn, " ", b);
     dlEl.append(dt, dd);
+    for (const x of acts) if (x.of === v.name) actRow(x);
   }
+  for (const x of acts) if (!saved.some((v) => v.name === x.of)) actRow(x);
 }
 // Early guesses for the sentence still being spoken, on a budget. A voice print costs ~15-45 ms on a laptop GPU,
 // against hundreds for re-reading a long sentence, so the budget is the guesses' own share: at most GUESS_SHARE of
@@ -367,7 +416,7 @@ function guessSpeakers(session: LiveSession, pending: Segment[] | undefined) {
 /** Label segments' words with speakers (queued, one batch at a time), then redraw. */
 function labelSpeakers(segs: SpeakerSegment[], audioOf: AudioOf) {
   if (!speakers) return labelling;
-  labelling = labelling.then(() => speakers?.label(segs, audioOf)).then(() => { tview.refresh(); keepSpeakers(); }).catch((e) => console.error(e));
+  labelling = labelling.then(() => speakers?.label(segs, audioOf)).then(() => { tview.refresh(); keepSpeakers(); whoReadout(); }).catch((e) => console.error(e));
   return labelling;
 }
 /** The kept transcript on screen (its key in store.ts), whose speakers are kept with it as they change. */
@@ -406,7 +455,7 @@ $("spk").onchange = () => { optsSummary(); setSpeakers($<HTMLInputElement>("spk"
 async function setSpeakers(on: boolean, how: "user" | "startup" | "asked" = "user") {
   if (how !== "startup") localStorage.setItem("speakers", on ? "1" : "0");
   voicePending = false;
-  if (!on) { speakers = null; tview.refresh(); voicesReadout(); return; }
+  if (!on) { speakers = null; tview.refresh(); voicesReadout(); whoReadout(); return; }
   if (!speakers) { // at once, so a kept transcript shows its speakers while the voice model loads (or waits to be asked for)
     speakers = new Speakers(voiceModel);
     if (demoMeta?.voices) speakers.seed(demoMeta.voices);
@@ -1132,6 +1181,7 @@ function render(done: Segment[], partial?: Segment) {
   }
   tview.update(done, partial ? [partial] : [], readAt && !tview.pageH ? readAt[0] : undefined);
   syncTranslations(done);
+  whoReadout();
   if (readAt) {
     const [t, off] = readAt;
     tbody.scrollTop = setTop = tview.pageH ? tview.scrollTarget(t, tbody.clientHeight) : tview.heightAt(t) - off;
@@ -1139,6 +1189,7 @@ function render(done: Segment[], partial?: Segment) {
 }
 function renderLive(finals: Segment[], tentative: string, session: LiveSession, pending: Segment[] | undefined) {
   shown = { live: true, finals, tentative, session, pending };
+  $("whoBtn").hidden = true;
   const p: Segment[] = pending?.length ? pending : tentative ? [{ text: tentative, ...pendingSpan(session, finals) }] : [];
   setEmpty(!finals.length && !p.length);
   tview.update(finals, p);
@@ -1274,7 +1325,7 @@ function plain() {
   if (!sp || !segments.some((s) => s.words?.some((w) => w.speaker != null))) return segments.map((s) => s.text).join(" ");
   const turns: { id: number | null | undefined; words: string[] }[] = [];
   for (const s of segments) for (const w of labelled(s)) {
-    if (!turns.length || turns.at(-1)!.id !== w.speaker) turns.push({ id: w.speaker, words: [] });
+    if (!turns.length || turns.at(-1)!.id !== (w.speaker == null ? w.speaker : sp.who(w.speaker))) turns.push({ id: w.speaker == null ? w.speaker : sp.who(w.speaker), words: [] });
     turns.at(-1)!.words.push(w.label);
   }
   // (a word not yet labelled is named as before: nameOf(undefined))
@@ -1413,10 +1464,11 @@ async function storeGroups(): Promise<Group[]> {
     remove: () => deleteStoredModel(voiceAbs),
     get: () => fetching("the voice model", (p) => fetchCached(voiceAbs, VOICE_KEY, p)),
   }];
-  if (named.length) voices.push({
-    id: "named", name: `${named.length} named ${named.length === 1 ? "voice" : "voices"}`, sub: "Voice prints of people you named: biometric data",
-    bytes: (localStorage.getItem("voices") || "").length || 1e3, stored: true, verb: "Forget all",
-    remove: async () => { for (const v of named) Speakers.forget(v.name); voicesReadout(); },
+  const acts = Speakers.acts();
+  if (named.length || acts.length) voices.push({
+    id: "named", name: `${named.length} named ${named.length === 1 ? "voice" : "voices"}${acts.length ? `, ${acts.length} done by them` : ""}`, sub: "Voice prints of people you named: biometric data",
+    bytes: (localStorage.getItem("voices") || "").length + (localStorage.getItem("voice-acts") || "").length || 1e3, stored: true, verb: "Forget all",
+    remove: async () => { Speakers.forgetAll(); voicesReadout(); },
   });
   const translation: Item[] = [{
     id: "rt", name: "Translation runtime", sub: "Used by every language", bytes: have.rt || RUNTIME_BYTES, stored: !!have.rt,

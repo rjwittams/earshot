@@ -39,6 +39,12 @@ export interface SpeakerUI {
   chip(id: number): HTMLElement;
   /** changes whenever a name or a label does */
   version?(): number;
+  /** whose turn a speaker's words are (one person split in two is one turn); default: their own */
+  who?(id: number): number;
+  /** which of the speaker colours a speaker is shown in (a voice someone does: theirs); default: id */
+  hue?(id: number): number;
+  /** a voice someone does, not their own: "Tom as a commentator" */
+  voice?(id: number): string | null;
 }
 export interface TranscriptViewOptions {
   loudness: Loudness;
@@ -412,7 +418,7 @@ export class TranscriptView {
     const list = (this.list = this.wordList());
     const spkOn = !!this.spk?.active();
     // speaker of each word as drawn: committed labels, and live guesses for words still being revised
-    for (const w of list) w.who = spkOn && w.speaker != null && (!w.tent || w.guess) ? w.speaker : null;
+    for (const w of list) w.who = spkOn && w.speaker != null && (!w.tent || w.guess) ? (this.spk!.who?.(w.speaker) ?? w.speaker) : null;
     this.wave = this.waveOn();
     this.stripH = this.opts.pace === "time" ? 36 : 22;
     this.lineH = Math.round(parseFloat(font) * (this.opts.pace === "time" ? 1.4 : 1.5));
@@ -662,7 +668,7 @@ export class TranscriptView {
         if (el._w && !near(el._w.y)) { el.classList.add("jump"); jumped.push(el); } // from out of sight: no glide
         el.style.transform = el._tf = t;
       }
-      const look = `${w.tent}|${w.lane}|${w.who}|${w.sound / w.scale}|${w.to?.toFixed(0)}|${w.start}|${w.end}`;
+      const look = `${w.tent}|${w.lane}|${w.who}|${w.who != null ? this.spk?.version?.() ?? 0 : ""}|${w.sound / w.scale}|${w.to?.toFixed(0)}|${w.start}|${w.end}`;
       if (el._look !== look) { // only what changed: a long transcript has tens of thousands of words to visit
         el._look = look;
         if (el.classList.contains("tent") && !w.tent) { // committed: its colour settles (the only colour that fades)
@@ -672,11 +678,13 @@ export class TranscriptView {
         }
         el.classList.toggle("tent", w.tent);
         el.style.setProperty("--lane", String(w.lane));
-        el.style.setProperty("--c", w.who != null ? `var(--spk${w.who % 6})` : "");
+        el.style.setProperty("--c", w.who != null ? `var(--spk${this.hue(w.who)})` : "");
+        const as = w.who != null ? this.spk!.voice?.(w.who) ?? null : null;
+        el.classList.toggle("voice", !!as);
         el.style.setProperty("--sound", `${w.sound / w.scale}px`);
         el.classList.toggle("turn", w.to != null);
         if (w.to != null) el.style.setProperty("--to", `${w.to.toFixed(0)}deg`);
-        el.title = w.tent ? "" : `${w.start.toFixed(2)}–${w.end.toFixed(2)} s`;
+        el.title = w.tent ? "" : `${as ? `${as}. ` : ""}${w.start.toFixed(2)}–${w.end.toFixed(2)} s`;
       }
       el._w = w;
       next.set(w.key, el);
@@ -802,7 +810,7 @@ export class TranscriptView {
       e = document.createElement("div");
       e.className = "tv-deco tv-turn" + (i.guess ? " guess" : "");
       e.style.width = `${i.w}px`;
-      e.style.setProperty("--c", `var(--spk${i.speaker % 6})`);
+      e.style.setProperty("--c", `var(--spk${this.hue(i.speaker)})`);
       e.style.transform = `translate(${i.x}px, ${i.y}px)`;
     } else {
       e = this.chipFor(i.speaker, i.guess);
@@ -812,6 +820,8 @@ export class TranscriptView {
     }
     return e;
   }
+  /** a speaker's colour: 0-5 */
+  hue(id: number) { return (this.spk?.hue?.(id) ?? id) % 6; }
   chipFor(id: number, guess?: boolean) {
     const c = this.spk!.chip(id); // only called while speakers are active
     if (guess) { c.classList.add("guess"); c.title = `A first guess; checked when the sentence is done. ${c.title}`; }
@@ -906,7 +916,7 @@ export class TranscriptView {
         if (t < 0 || t > this.L.duration) continue;
         const w = wordAt(t);
         const amp = Math.max(0.5, this.L.amp(t) * half);
-        g.fillStyle = !w ? C.muted : w.who != null ? C.spk[w.who % 6] : w.tent ? C.muted : C.tape;
+        g.fillStyle = !w ? C.muted : w.who != null ? C.spk[this.hue(w.who)] : w.tent ? C.muted : C.tape;
         g.globalAlpha = (!w ? 0.35 : w.tent ? (w.who != null ? 0.45 : 0.55) : 0.9) * (core(t) ? (ph != null && t > ph ? 0.4 : 1) : 0.3);
         g.fillRect(x, mid - amp, 1, amp * 2);
       }
@@ -953,7 +963,7 @@ export class TranscriptView {
   /** What the words cover, in time order: [start, until, speaker colour or null, tentative]. */
   spans(): CoverSpan[] {
     const C = this.colors();
-    return (this.list || []).map((w) => [w.start, w.until, w.who != null ? C.spk[w.who % 6] : null, w.tent]);
+    return (this.list || []).map((w) => [w.start, w.until, w.who != null ? C.spk[this.hue(w.who)] : null, w.tent]);
   }
   /** The time range of the words between two heights of the view (e.g. the part scrolled into sight). */
   timeRange(top: number, bottom: number): [number, number] | null {

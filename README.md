@@ -327,6 +327,22 @@ A name keeps up to five prints: naming someone again merges into their closest p
 whichever print is closest instead of by an average that matches none of them well. The name box suggests known
 names; giving a speaker the name of another speaker in the same recording merges the two.
 
+**Who's who** (in the transcript's header, or click a speaker's label) steps through the speakers one at a time,
+most talk first (`src/walk.ts`; the design is `docs/mockups/voices.html`). Each step shows where they talk across
+the recording and three clips to play (their longest turn, their first, one at random; Another clip plays more),
+then: confirm a name recognised from a saved voice, type one, or pick a suggestion (the closest saved voices, and
+speakers here who sound close). A clip that's someone else's moves to them with Not them. Dragging a speaker onto
+another asks which it is:
+
+- **Same person**: one voice split in two. Their words are shown as that person's, and the print is saved as one
+  more of theirs.
+- **Doing a voice** (an impression, a character, a quote read in an accent), optionally naming the character. Their
+  words are shown as that person's, in their colour, dotted-underlined, labelled "Tom as a commentator". The print
+  is saved apart, as Tom doing that voice (localStorage `voice-acts`), never mixed into Tom's own, so a later
+  recording recognises it as Tom doing it, not as Tom, nor as whoever is imitated.
+
+Both can be undone (× in the card's list of speakers), and the voices people do are listed under Voices, with Forget.
+
 In live mode a sentence is labelled once it is committed (after a 1 s pause, or 20 s), which can leave the labels
 well behind the words. So the transcript also guesses early: each finished phrase of the sentence still being spoken
 goes to the closest voice heard so far (dotted label; nobody's voice print changes), and the committed sentence's

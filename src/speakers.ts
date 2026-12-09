@@ -58,6 +58,9 @@ export interface Cluster {
 /** Who was who in one recording, kept with its transcript (store.ts) so it reopens as it was left. */
 export interface SpeakerState { clusters: (Omit<Cluster, "sum"> & { sum: number[] })[]; lastSpeaker: number | null }
 
+/** Someone a speaker sounds like: a saved voice (name) or another speaker of this recording (id). */
+export type Suggestion = { name: string; id?: undefined; sim: number } | { id: number; name?: undefined; sim: number };
+
 /** A guessed speaker for a span of the sentence still being spoken (null: not close to anyone heard). */
 export interface Guess { start: number; end: number; speaker: number | null }
 
@@ -180,6 +183,29 @@ export class Speakers {
   who(id: number) { let c; while ((c = this.clusters[id])?.under != null && c.as === "same") id = c.under; return id; }
   /** The person behind a speaker, through voices they do too (whose colour they're shown in). */
   personOf(id: number) { let c, n = 0; while ((c = this.clusters[id])?.under != null && n++ < 50) id = c.under; return id; }
+  /** Who a speaker sounds closest to: saved voices (not one named here already) and other speakers of this
+   * recording, most similar first, at least `min` similar. */
+  suggest(id: number, min = 0.3): Suggestion[] {
+    const c = this.clusters[id];
+    if (!c || c.n === 0) return [];
+    const p = unit(c.sum), out: Suggestion[] = [];
+    for (const v of Speakers.saved()) {
+      if (this.clusters.some((o, i) => i !== id && o.merged == null && o.name === v.name && o.n > 0)) continue; // they're here: suggested as themselves
+      const sim = Math.max(...v.prints.map((x) => cosine(p, x.print)));
+      if (sim >= min) out.push({ name: v.name, sim });
+    }
+    this.clusters.forEach((o, i) => {
+      if (i === id || o.n === 0 || o.merged != null || o.under != null || this.personOf(i) === id) return;
+      const sim = cosine(p, unit(o.sum));
+      if (sim >= min) out.push({ id: i, sim });
+    });
+    return out.sort((a, b) => b.sim - a.sim);
+  }
+  /** How close a speaker is to their name (the saved voice they were recognised from), or null. */
+  likeness(id: number) {
+    const c = this.clusters[id], v = c?.name ? Speakers.saved().find((x) => x.name === c.name) : null;
+    return v && c.n > 0 ? Math.max(...v.prints.map((x) => cosine(unit(c.sum), x.print))) : null;
+  }
   /** Speakers put directly under this one. */
   kids(id: number) { return this.clusters.flatMap((c, i) => (c.under === id && c.merged == null ? [i] : [])); }
 
