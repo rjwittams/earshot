@@ -1,6 +1,7 @@
 // A dropdown list that can hold actions as well as choices (the media menu's "Open a file…"), which a native
 // <select> can't do reliably: opening a file dialog has to happen inside the click that asked for it.
 // Keyboard: Enter, Space or the arrow keys open it; arrows move; Enter or Space picks; Escape or Tab closes.
+import { keepInView } from "./popup.ts";
 
 /** A choice, or an action (opening a file) when `action` is set. */
 export interface PickerItem {
@@ -100,6 +101,7 @@ export class Picker {
   open() {
     if (this.button.disabled) return;
     this.list.hidden = false;
+    keepInView(this.list);
     this.button.setAttribute("aria-expanded", "true");
     this.highlight(Math.max(0, this.items.findIndex((x) => x.id === this.value && !x.action)));
     this.list.focus();

@@ -2,6 +2,7 @@
 import { snapshot, countModelsWith } from "./meters.ts";
 import { openModels, Speech, Voice } from "./engine.ts";
 import type { Models, Where } from "./engine.ts";
+import { keepInView } from "./popup.ts";
 import { LANGUAGES, storedModels, deleteStoredModel, modelDownload } from "./modelstore.ts";
 import type { ChunkTiming, DecoderDevice, Device, Manifest } from "./asr.ts";
 import { SAMPLE_RATE } from "./features.ts";
@@ -701,6 +702,7 @@ function optsSummary() {
   $("optsSum").textContent = `${l}${$<HTMLSelectElement>("mode").value === "clean" ? ", clean" : ""}${$<HTMLInputElement>("spk").checked ? ", speakers" : ""}`;
 }
 const opts = () => $<HTMLDetailsElement>("opts");
+opts().addEventListener("toggle", () => { if (opts().open) keepInView(opts().querySelector<HTMLElement>(".pop")!); });
 addEventListener("pointerdown", (e) => { if (opts().open && !opts().contains(e.target as Node | null)) opts().open = false; }); // a pointer event's target is a node
 addEventListener("keydown", (e) => { if (e.key === "Escape" && opts().open) { opts().open = false; opts().querySelector("summary")!.focus(); } });
 function setMeasuring(on: boolean) {
