@@ -1332,6 +1332,22 @@ function readout() {
 setInterval(readout, 1000);
 readout();
 
+// ---- inside another site's page (the Hugging Face Space page embeds this one) -----------------------------------
+// The browser keeps a framed page's storage apart from the page's own, and Safari deletes it when it quits: named
+// voices, saved transcripts and downloaded models would all go. Say so, and offer the page in its own tab.
+{
+  let framed = false;
+  try { framed = window.top !== window.self && !window.top!.location.host; } catch { framed = true; } // another site's frame
+  if (framed) {
+    const safari = /^((?!chrome|chromium|android|crios|fxios|edg).)*safari/i.test(navigator.userAgent);
+    $("framedText").textContent = safari
+      ? "Inside this page, Safari forgets what Earshot keeps (named voices, saved transcripts, downloaded models) when it quits."
+      : "Inside this page, what Earshot keeps (named voices, saved transcripts, downloaded models) is kept apart from Earshot opened on its own.";
+    $<HTMLAnchorElement>("framedLink").href = location.href;
+    $("framed").hidden = false;
+  }
+}
+
 // ---- downloads: one progress line, the header's total, and On this device -----------------------------------
 progressLine($("dl"), $("dlText"), $("dlBar"));
 const TR_BASE = REGISTRY.replace(/models\.json$/, ""); // every translation file is under it

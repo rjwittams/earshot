@@ -25,6 +25,10 @@ and `npm run build && npm run site` assembles the static site in `site/`. Pushin
 GitHub Actions and publishes `site/` to the [Hugging Face Space](https://huggingface.co/spaces/rjwittams/earshot)
 (it needs an `HF_TOKEN` repository secret with write access to the Space).
 
+Use the page at its own address, https://rjwittams-earshot.static.hf.space/. The Space's page shows it inside a frame
+from another site, and browsers keep a framed page's storage apart from its own; Safari deletes it when it quits, so
+named voices, saved transcripts and downloaded models would go. The page says so, with a link, when it's framed.
+
 Open http://127.0.0.1:8790/. The engine button at the top right picks the model (Nano, or Transcribe 2.0
 if its files are built), the device (WebGPU or WebAssembly), the decoder (hand-written WebGPU or ONNX
 Runtime's) and the encoder precision. It shows which models are stored on the device and can remove them.
