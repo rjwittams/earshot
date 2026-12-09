@@ -279,6 +279,19 @@ Every row keeps a map from x to time, so the waveform, hover, the playhead and s
 Words are positioned elements that glide when a revision moves them: in live mode tentative words are faint and
 settle where they land once committed.
 
+## Translation
+
+Translate (beside the views) puts a translation under each paragraph of the Script view, sentence by sentence as the
+words come. It uses Mozilla's Firefox Translations models: one small model (17–60 MB) for each direction to or from
+English, so other pairs go through English. They run on the CPU in WebAssembly (Bergamot, Marian compiled to wasm), in
+a worker of their own, so they don't compete with transcription for the GPU: the 7.7-minute Senate clip translates in
+about 2.5 s, and transcribing it isn't slowed. The models come from Mozilla's public model registry
+(`storage.googleapis.com/moz-fx-translations-data--303e-prod-translations-data/db/models.json`) and the runtime from
+the `@browsermt/bergamot-translator` npm package (its wasm from jsDelivr, its JavaScript half in `app/vendor/bergamot`);
+both are kept on the device after the first time. With the language set to Detect, the source language is guessed
+from the transcript. `src/mt.ts` is the engine, `src/translation.ts` the page's side; `docs/research/translation-models.md`
+compares the alternatives.
+
 ## Speakers
 
 The Speakers checkbox labels who said what. Each sentence is cut into phrases at pauses; every phrase of 1 s or
@@ -327,4 +340,5 @@ window's can't be shared.
 ## Licence
 
 Apache 2.0 (`LICENSE`). The models keep their own licences: Cohere Transcribe 2 is Apache 2.0, WeSpeaker's
-ResNet34 is CC BY 4.0. The bundled Senate hearing clips are US government work.
+ResNet34 is CC BY 4.0, and Mozilla's translation models and the Bergamot runtime are MPL 2.0. The bundled Senate
+hearing clips are US government work.

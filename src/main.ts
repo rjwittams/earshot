@@ -7,6 +7,7 @@ import type { ChunkTiming, DecoderDevice, Device, Manifest } from "./asr.ts";
 import { SAMPLE_RATE } from "./features.ts";
 import { decodeAudio } from "./decode.ts";
 import { fingerprint, transcriptKey, loadTranscript, transcriptSaver } from "./store.ts";
+import { Translations } from "./translation.ts";
 import { searchPodcasts, episodesOf, readFeed, fetchAudio, isAudioUrl, Blocked } from "./podcasts.ts";
 import type { Podcast, Episode } from "./podcasts.ts";
 import { LiveSession, wavBlob } from "./live.ts";
@@ -163,9 +164,28 @@ function applyView() {
   tview.set({ pace: preset === "timeline" ? "time" : "text", wave: $<HTMLInputElement>("wave").checked, fit: $<HTMLInputElement>("tlFit").checked });
 }
 // the radios' values are the presets
-for (const r of document.querySelectorAll<HTMLInputElement>("input[name=view]")) r.onchange = () => { preset = r.value as Preset; localStorage.setItem("view", preset); applyView(); };
+for (const r of document.querySelectorAll<HTMLInputElement>("input[name=view]")) r.onchange = () => { preset = r.value as Preset; localStorage.setItem("view", preset); applyView(); trStatus(); };
 $("wave").onchange = () => { localStorage.setItem("wave", $<HTMLInputElement>("wave").checked ? "1" : "0"); applyView(); };
 $("tlFit").onchange = () => { localStorage.setItem("tlFit", $<HTMLInputElement>("tlFit").checked ? "1" : "0"); applyView(); };
+// ---- translation: each sentence, as it comes, set under its paragraph -----------------------------------
+const trSel = $<HTMLSelectElement>("trTo");
+for (const l of LANGUAGES) trSel.append(new Option(names.of(l), l));
+let trSaid = "";
+function trStatus(text = trSaid) {
+  trSaid = text;
+  $("trStatus").textContent = text || (trSel.value && preset === "timeline" ? "Translations show in Script" : "");
+}
+const translations = new Translations({ onLines: (lines, lang) => tview.setTranslations(lines, lang), onStatus: trStatus });
+const sourceLang = () => $<HTMLSelectElement>("lang").value || null;
+const syncTranslations = (segs: Segment[]) => { if (trSel.value) translations.sync(segs, sourceLang()); };
+trSel.value = localStorage.getItem("translateTo") || "";
+translations.setTarget(trSel.value || null);
+trSel.onchange = () => {
+  localStorage.setItem("translateTo", trSel.value);
+  translations.setTarget(trSel.value || null);
+  syncTranslations(shown.live ? shown.finals : shown.done);
+  trStatus();
+};
 // column widths chosen by dragging a divider, per preset
 try { const c = JSON.parse(localStorage.getItem("colEm") || "null") as ColumnWidths | null; if (c) tview.opts.colEm = { text: c.text ?? null, time: c.time ?? null }; } catch { /* a bad value: the defaults */ }
 tview.onColumns = (c) => localStorage.setItem("colEm", JSON.stringify(c));
@@ -988,6 +1008,7 @@ function render(done: Segment[], partial?: Segment) {
     if (t != null) readAt = [t, tview.heightAt(t) - tbody.scrollTop];
   }
   tview.update(done, partial ? [partial] : [], readAt && !tview.pageH ? readAt[0] : undefined);
+  syncTranslations(done);
   if (readAt) {
     const [t, off] = readAt;
     tbody.scrollTop = setTop = tview.pageH ? tview.scrollTarget(t, tbody.clientHeight) : tview.heightAt(t) - off;
@@ -998,6 +1019,7 @@ function renderLive(finals: Segment[], tentative: string, session: LiveSession, 
   const p: Segment[] = pending?.length ? pending : tentative ? [{ text: tentative, ...pendingSpan(session, finals) }] : [];
   setEmpty(!finals.length && !p.length);
   tview.update(finals, p);
+  syncTranslations(finals);
 }
 function setEmpty(on: boolean, message?: string) {
   if (message) $("empty").textContent = message;

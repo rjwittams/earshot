@@ -177,6 +177,9 @@
   .tv-time { font: 12px/1 var(--font); font-variation-settings: "MONO" 1; color: var(--graphite); background: none; border: 0; padding: 2px 0; cursor: pointer; }
   .tv-time:hover { color: var(--ink); text-decoration: underline; }
   .tv-head.tent .tv-time { opacity: .7; }
+  /* a paragraph's translation: quieter than the words, set off by a rule so it reads as a gloss of the lines above */
+  .tv-tr { position: absolute; left: 0; top: 0; box-sizing: border-box; padding-left: 10px; border-left: 2px solid var(--rule);
+    font-style: italic; font-size: calc(var(--tv-fs) * .84); line-height: 1.45; color: var(--graphite); }
   .tv-gap { position: absolute; left: 0; top: 0; font-size: 12px; color: var(--graphite); border-top: 1px dashed var(--rule); width: 100%; padding-top: 2px; }
   /* column dividers: a 13 px strip to drag, the line in its middle; the first on a page has a one-column button */
   .tv-rule { position: absolute; left: -6px; top: 0; width: 13px; cursor: col-resize; touch-action: none; z-index: 4; }
@@ -398,6 +401,8 @@
         </div>
         <label class="view-opt" id="waveOpt"><input type="checkbox" id="wave"> Waveform</label>
         <label class="view-opt" id="tlOpt" hidden title="Words stay on one line at their times; where they crowd, time stretches so none is squeezed below 75%"><input type="checkbox" id="tlFit"> One line</label>
+        <label class="view-opt" title="Translate the transcript on this device, with Mozilla's Firefox Translations models (17–60 MB for each language, downloaded the first time)">Translate <select id="trTo"><option value="">Off</option></select></label>
+        <span class="view-opt tr-status" id="trStatus" role="status"></span>
         <button class="btn" id="copy" disabled>Copy text</button>
         <button class="btn" id="srt" disabled>Subtitles (SRT)</button>
         <button class="btn" id="json" disabled>JSON</button>
@@ -446,7 +451,9 @@
   <footer>
     Speech recognition by <a href="https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano">Cohere Transcribe 2</a> (Apache 2.0),
     run with ONNX Runtime Web and a hand-written WebGPU decoder; voice prints by
-    <a href="https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM">WeSpeaker</a> (CC BY 4.0).
+    <a href="https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM">WeSpeaker</a> (CC BY 4.0); translation by
+    Mozilla's <a href="https://github.com/mozilla/translations">Firefox Translations</a> models and
+    <a href="https://github.com/browsermt/bergamot-translator">Bergamot</a> (MPL 2.0).
     <a href="https://github.com/rjwittams/earshot">Source</a>.
   </footer>
 </div>

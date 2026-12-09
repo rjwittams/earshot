@@ -28,6 +28,7 @@ import { labelled, spread, unspaced, rtl } from "./words.ts";
 import type { Loudness } from "./loudness.ts";
 import type { CoverSpan } from "./overview.ts";
 import type { Segment, Word } from "./types.ts";
+import type { Line } from "./translation.ts";
 
 /** What the page knows about speakers, for the marks. */
 export interface SpeakerUI {
@@ -101,13 +102,15 @@ interface Row {
 }
 /** A paragraph's head: who and when. */
 interface Head { x: number; y: number; start: number; speaker: number | null; guess: boolean; tent: boolean }
+/** A paragraph's translation, set under it. */
+interface Tr { x: number; y: number; w: number; h: number; start: number; text: string }
 /** Time pace: rows with no words, folded into one line. */
 interface Gap { x: number; y: number; from: number; to: number }
 /** A turn on the speaker lane. */
 interface Turn { speaker: number; start: number; end: number; guess?: boolean }
 interface Cols { n: number; colW: number; H: number }
 /** Column dividers: c is the divider's index (1 = after the first column); edge: the handle at the right of one column. */
-type Deco = ({ kind: "head" } & Head) | ({ kind: "gap" } & Gap)
+type Deco = ({ kind: "head" } & Head) | ({ kind: "gap" } & Gap) | ({ kind: "tr" } & Tr)
   | { kind: "page"; x?: number; y: number; h: number } | { kind: "rule"; x: number; y: number; h: number; c: number }
   | { kind: "edge"; x: number; y: number; h: number }
   | { kind: "bar"; x: number; w: number; y: number; speaker: number; guess?: boolean }
@@ -124,6 +127,8 @@ const REST_S = 0.6; // text pace: pauses longer than this are squeezed
 const TEXT_PPS = 90; // text pace with the waveform: the fewest pixels a second of a word's audio gets
 const ELASTIC_REST_S = 2; // elastic time: pauses longer than this are squeezed
 const MIN_SCALE = 0.75; // elastic time: the narrowest a word is squeezed before time stretches instead
+// a translation: its type size (of the transcript's), leading, gap above, and indent (its rule and padding, and a little slack)
+const TR_SCALE = 0.84, TR_LINE = 1.45, TR_PAD = 6, TR_INDENT = 14;
 const RULER_H = 11, LANE_GAP = 1, ROW_GAP = 12, GAP_H = 22, MAX_LANES = 3, SPK_H = 24, HEAD_H = 28, PARA_GAP = 14;
 const COL_GAP = 48; // between columns
 const COL_EM = { text: 28, time: 32 }; // the narrowest column by default, in ems of the transcript's type (~480 px in time)
@@ -169,6 +174,10 @@ export class TranscriptView {
   list?: PlacedWord[];
   heads: Head[] = [];
   gaps: Gap[] = [];
+  /** translations of the transcript's sentences (set by the page), and where they're set */
+  translations: Line[] = [];
+  trLang: string | null = null;
+  trs: Tr[] = [];
   lane: Turn[] = [];
   cols: Cols | null = null;
   pages = 0;
@@ -232,7 +241,7 @@ export class TranscriptView {
 
   clear() {
     for (const el of this.el.querySelectorAll(".tv-w, .tv-strip, .tv-deco")) el.remove();
-    Object.assign(this, { segments: [], pending: [], rows: [], canvases: new Map(), hover: null, playhead: null, list: [] });
+    Object.assign(this, { segments: [], pending: [], rows: [], canvases: new Map(), hover: null, playhead: null, list: [], translations: [], trs: [] });
     this.decos.clear();
     this.words.clear();
     this.sr.textContent = "";
@@ -272,6 +281,35 @@ export class TranscriptView {
     this.keep = null;
   }
   keep: number | null = null;
+
+  /** Translations to set under their paragraphs (Script only, for now); lang: theirs. */
+  setTranslations(lines: Line[], lang: string | null) {
+    this.translations = [...lines].sort((a, b) => mid(a) - mid(b));
+    this.trLang = lang;
+    this.layout();
+  }
+
+  /** Lays out the translations of the paragraph from..to as a block at y, W wide; returns the y below it. A sentence
+   * goes with the paragraph its middle is in (a speaker's turn can start or end part way through a sentence). */
+  trBlock(y: number, from: number, to: number, W: number, k: { i: number }): number {
+    const t = this.translations, parts: string[] = [];
+    for (; k.i < t.length && mid(t[k.i]) < to; k.i++) parts.push(t[k.i].text);
+    if (!parts.length) return y;
+    const noSpace = unspaced(parts.join(""));
+    const text = parts.join(noSpace ? "" : " ");
+    const size = parseFloat(this.fontNow!) * TR_SCALE, lineH = Math.round(size * TR_LINE);
+    this.measure.font = `italic ${size}px ${this.fontNow!.replace(/^[\d.]+px\s*/, "")}`;
+    const space = this.measure.measureText(" ").width;
+    let lines = 1, x = 0;
+    for (const word of noSpace ? [...text] : text.split(/\s+/)) { // wrap as the browser will, near enough
+      const w = this.measure.measureText(word).width;
+      if (x > 0 && x + w > W - TR_INDENT) { lines++; x = 0; }
+      x += w + (noSpace ? 0 : space);
+    }
+    const h = lines * lineH + TR_PAD;
+    this.trs.push({ x: 0, y: y + TR_PAD, w: W, h, start: from, text });
+    return y + TR_PAD + h;
+  }
 
   // ---- layout -----------------------------------------------------------------------------------------------
   font() {
@@ -401,6 +439,9 @@ export class TranscriptView {
     const rows: FlowRow[] = [], heads: Head[] = [], wave = this.wave, lane = !paragraphs && spkOn;
     const lineH = this.lineH, stripH = wave ? this.stripH + 2 : 0, ruler = !paragraphs;
     let y = 0, row: FlowRow | null = null, paraSpk: number | null | undefined, prevSeg: number | string | null = null;
+    const trOn = paragraphs && this.translations.length > 0, tk = { i: 0 };
+    let paraStart = 0;
+    this.trs = [];
     const newRow = (): FlowRow => {
       if (row) y += row.h + (wave ? (ruler ? ROW_GAP : 8) : 0);
       const top = y, sy = y + (lane ? SPK_H : 0);
@@ -416,7 +457,8 @@ export class TranscriptView {
         const sentence = w.first && w.seg !== prevSeg;
         const turn = w.who != null ? w.who !== paraSpk : sentence && (!spkOn || !w.tent);
         if (!row || turn) {
-          if (row) y += row.h + PARA_GAP;
+          if (row) { const bottom = y + row.h; y = (trOn ? this.trBlock(bottom, paraStart, w.start, W, tk) : bottom) + PARA_GAP; }
+          paraStart = w.start;
           row = null;
           heads.push({ x: 0, y, start: w.start, speaker: w.who, guess: !!w.guess, tent: w.tent && !w.guess });
           y += HEAD_H;
@@ -455,11 +497,14 @@ export class TranscriptView {
     this.heads = heads;
     this.gaps = [];
     this.lane = lane ? turns(list) : [];
-    this.el.style.height = `${row ? y + row.h : 0}px`;
+    let end = row ? y + row.h : 0;
+    if (row && trOn) end = this.trBlock(end, paraStart, Infinity, W, tk);
+    this.el.style.height = `${end}px`;
   }
 
   /** Time pace: rows of equal duration; words at their start times, in lanes where they collide or squeezed. */
   layoutTime(list: PlacedWord[], W: number, spkOn: boolean) {
+    this.trs = [];
     // ~7 s a row on a laptop, ~5 s on a phone
     this.pps = Math.min(120, Math.max(55, W / 7));
     const pps = this.pps, lineH = this.lineH;
@@ -518,6 +563,7 @@ export class TranscriptView {
     for (const r of this.rows) r.dx = 0;
     for (const h of this.heads) h.x = 0;
     for (const g of this.gaps) g.x = 0;
+    for (const t of this.trs) t.x = 0;
     if (!cols) return;
     const { n, colW, H } = cols, total = parseFloat(this.el.style.height) || 0;
     const kept = new Set(this.heads.map((h) => h.y + HEAD_H)); // first lines of paragraphs
@@ -543,6 +589,7 @@ export class TranscriptView {
     }
     for (const h of this.heads) { const [, dx, dy] = at(h.y); h.x = dx; h.y += dy; }
     for (const g of this.gaps) { const [, dx, dy] = at(g.y); g.x = dx; g.y += dy; }
+    for (const t of this.trs) { const [, dx, dy] = at(t.y); t.x = dx; t.y += dy; }
     this.pages = Math.floor(col / n) + 1;
     this.el.style.height = `${this.pages * H}px`;
   }
@@ -651,6 +698,7 @@ export class TranscriptView {
     const items: Deco[] = [], W = this.W;
     for (const h of this.heads) items.push({ kind: "head", ...h });
     for (const g of this.gaps || []) if (this.opts.pace === "time") items.push({ kind: "gap", ...g });
+    for (const t of this.trs) items.push({ kind: "tr", ...t });
     if (this.cols) { // a rule between columns and a scroll stop at each page
       const { n, colW, H } = this.cols;
       for (let p = 0; p < this.pages; p++) {
@@ -685,6 +733,7 @@ export class TranscriptView {
       if (i.y + (i.h ?? 60) < lo || i.y > hi) continue;
       let key = `${i.kind}${i.speaker ?? ""}${i.guess ? "?" : ""}${i.tent ? "~" : ""}${i.cont ? "c" : ""}@${(i.x ?? 0) | 0},${i.y | 0},${(i.w ?? 0) | 0},${(i.h ?? 0) | 0},${i.start ?? i.from ?? ""}|${W}|${this.opts.pace}`;
       if (i.kind === "head" || i.kind === "chip") key += `|${ver}`; // they show speakers' names
+      if (i.kind === "tr") key += `|${(i as Tr).text}`;
       while (next.has(key)) key += "'";
       let e = this.decos.get(key);
       if (!e) { e = this.decoEl(i, W); this.el.append(e); }
@@ -706,6 +755,13 @@ export class TranscriptView {
       t.title = "Play from here";
       t.onclick = () => this.onSeek?.(i.start);
       e.append(t);
+      e.style.transform = `translate(${i.x || 0}px, ${i.y}px)`;
+    } else if (i.kind === "tr") {
+      e = document.createElement("div");
+      e.className = "tv-deco tv-tr";
+      if (this.trLang) e.lang = this.trLang;
+      e.textContent = i.text;
+      e.style.width = `${i.w}px`;
       e.style.transform = `translate(${i.x || 0}px, ${i.y}px)`;
     } else if (i.kind === "gap") {
       e = document.createElement("div");
@@ -955,4 +1011,5 @@ function tAt(row: Row, x: number) {
   const p = row.pieces.find((q) => x >= q.x0 && x < q.x1);
   return p ? p.t0 + ((x - p.x0) / (p.x1 - p.x0)) * (p.t1 - p.t0) : null;
 }
+const mid = (l: Line) => (l.start + l.end) / 2;
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
