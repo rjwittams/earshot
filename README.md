@@ -294,8 +294,9 @@ Translate (beside the views) puts a translation under each paragraph of the Scri
 words come. It uses Mozilla's Firefox Translations models: one small model (17–60 MB) for each direction to or from
 English, so other pairs go through English. They run on the CPU in WebAssembly (Bergamot, Marian compiled to wasm), in
 a worker of their own, so they don't compete with transcription for the GPU: the 7.7-minute Senate clip translates in
-about 2.5 s, and transcribing it isn't slowed. The models come from Mozilla's public model registry
-(`storage.googleapis.com/moz-fx-translations-data--303e-prod-translations-data/db/models.json`) and the runtime from
+about 2.5 s, and transcribing it isn't slowed. The models come from a copy of Mozilla's on Hugging Face
+([rjwittams/firefox-translations-models](https://huggingface.co/rjwittams/firefox-translations-models)), since Mozilla's
+own storage only answers its own sites and localhost, and the runtime from
 the `@browsermt/bergamot-translator` npm package (its wasm from jsDelivr, its JavaScript half in `app/vendor/bergamot`);
 both are kept on the device after the first time. With the language set to Detect, the source language is the one
 the speech model heard (above); for transcripts saved before it said, it's guessed from the words. `src/mt.ts` is the engine, `src/translation.ts` the page's side; `docs/research/translation-models.md`

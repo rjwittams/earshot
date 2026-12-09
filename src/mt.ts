@@ -2,13 +2,15 @@
 // doesn't compete with transcription for the GPU). There's one small model per direction to or from English; other
 // pairs go through English.
 //
-// The models come from Mozilla's public model registry, gzipped; the runtime is the bergamot-translator npm package
+// The models are a copy of Mozilla's (rjwittams/firefox-translations-models on Hugging Face, gzipped, with Mozilla's
+// registry trimmed to them): Mozilla's own storage only answers its own sites and localhost. The runtime is the
+// bergamot-translator npm package
 // (its WebAssembly from jsDelivr, its JavaScript half copied into vendor/bergamot). Both are kept on this device after
 // the first time, like the speech models.
 
 import { fetchCached, type ProgressFn } from "./modelstore.ts";
 
-const REGISTRY = "https://storage.googleapis.com/moz-fx-translations-data--303e-prod-translations-data/db/models.json";
+const REGISTRY = "https://huggingface.co/rjwittams/firefox-translations-models/resolve/main/models.json";
 const RUNTIME_WASM = "https://cdn.jsdelivr.net/npm/@browsermt/bergamot-translator@0.4.9/worker/bergamot-translator-worker.wasm";
 const RUNTIME_HASH = "npm-0.4.9";
 
