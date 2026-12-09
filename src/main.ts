@@ -6,7 +6,7 @@ import { LANGUAGES, storedModels, deleteStoredModel, modelDownload } from "./mod
 import type { ChunkTiming, DecoderDevice, Device, Manifest } from "./asr.ts";
 import { SAMPLE_RATE } from "./features.ts";
 import { decodeAudio } from "./decode.ts";
-import { fingerprint, transcriptKey, loadTranscript, saveTranscript } from "./store.ts";
+import { fingerprint, transcriptKey, loadTranscript, transcriptSaver } from "./store.ts";
 import { searchPodcasts, episodesOf, readFeed, fetchAudio, isAudioUrl, Blocked } from "./podcasts.ts";
 import type { Podcast, Episode } from "./podcasts.ts";
 import { LiveSession, wavBlob } from "./live.ts";
@@ -902,12 +902,8 @@ async function run(again = false) {
   if (saved?.complete) return openSaved(saved.segments, saved.savedAt);
   const have = saved?.segments || [];
   doneRanges = have.map((s) => [s.start, s.end]);
-  let savedAt = 0;
-  const save = (segs: Segment[], complete: boolean) => {
-    if (!key || (!complete && performance.now() - savedAt < 5000)) return;
-    savedAt = performance.now();
-    saveTranscript({ key, name: audioName, duration: dur, savedAt: Date.now(), complete, segments: segs }).catch((e) => console.warn("not saved", e));
-  };
+  // each chunk is saved as it's done (just that chunk), so a run that stops carries on from there next time
+  const saver = key ? transcriptSaver({ key, name: audioName, duration: dur }, { fresh: !saved }) : null;
   // speakers are labelled as each chunk is transcribed (their voice prints take turns with the transcription on
   // the GPU), so labels arrive with the words instead of after the whole clip
   const spk = speakers;
@@ -922,7 +918,7 @@ async function run(again = false) {
       onSegment: (seg, done) => {
         doneRanges?.push([seg.start, seg.end]);
         renderSoon(done);
-        save(done, false);
+        saver?.add([seg]);
         const covered = doneRanges ? doneRanges.reduce((a, [x, y]) => a + y - x, 0) : dur;
         $("status").textContent = `Transcribing… ${Math.min(100, (100 * covered) / dur).toFixed(0)}%`;
         if (done.length === 1 && wantFrom > 0) scrollToTime(wantFrom, true);
@@ -930,7 +926,7 @@ async function run(again = false) {
       },
     });
     segments = result;
-    save(segments, true);
+    saver?.finish(segments);
     renderNow(segments);
     if (speakers) { // the last chunks' labels (or all of them, if speakers were turned on part way)
       if (speakers !== spk) { speakers.reset(); if (demoMeta?.voices) speakers.seed(demoMeta.voices); for (const s of segments) s.speakersDone = false; }
