@@ -9,5 +9,6 @@ mkdirSync("site");
 cpSync("app/index.html", "site/index.html");
 cpSync("app/assets", "site/assets", { recursive: true });
 cpSync("app/js", "site/js", { recursive: true });
+cpSync("app/vendor", "site/vendor", { recursive: true });
 cpSync("space/README.md", "site/README.md");
 console.log("site/ is ready");

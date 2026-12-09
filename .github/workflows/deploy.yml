@@ -24,4 +24,4 @@ jobs:
         if: ${{ env.HF_TOKEN != '' }}
         run: |
           pip install -q huggingface_hub
-          hf upload rjwittams/earshot site . --repo-type space --delete "js/*" --delete "assets/*" --commit-message "Deploy ${GITHUB_SHA::7}"
+          hf upload rjwittams/earshot site . --repo-type space --delete "js/*" --delete "assets/*" --delete "vendor/*" --commit-message "Deploy ${GITHUB_SHA::7}"

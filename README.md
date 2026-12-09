@@ -298,7 +298,7 @@ about 2.5 s, and transcribing it isn't slowed. The models come from Mozilla's pu
 (`storage.googleapis.com/moz-fx-translations-data--303e-prod-translations-data/db/models.json`) and the runtime from
 the `@browsermt/bergamot-translator` npm package (its wasm from jsDelivr, its JavaScript half in `app/vendor/bergamot`);
 both are kept on the device after the first time. With the language set to Detect, the source language is the one
-the speech model heard (below); for transcripts saved before it said, it's guessed from the words. `src/mt.ts` is the engine, `src/translation.ts` the page's side; `docs/research/translation-models.md`
+the speech model heard (above); for transcripts saved before it said, it's guessed from the words. `src/mt.ts` is the engine, `src/translation.ts` the page's side; `docs/research/translation-models.md`
 compares the alternatives.
 
 ## Speakers
