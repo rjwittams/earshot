@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Earshot: fixing who said what (mockup)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Recursive:slnt,wght,CASL,MONO@-15..0,300..900,0..1,0..1&display=swap" rel="stylesheet">
+<style>
+/* Same voice and parts as voices.html: captions left, the working thing right. */
+:root { color-scheme: light dark;
+  --paper: light-dark(#f1f2f4, #121417); --card: light-dark(#fff, #1a1d21); --ink: light-dark(#202326, #e8eaed);
+  --graphite: light-dark(#5f6670, #9aa1ab); --rule: light-dark(#d9dce1, #2c3036); --tape: light-dark(#2b59c3, #7fa2f0);
+  --tape-soft: light-dark(#e4ebf8, #1f2a40); --on-tape: light-dark(#fff, #0d1424);
+  --spk0: light-dark(#2b59c3, #7fa2f0); --spk1: light-dark(#b45309, #f0a350); --spk2: light-dark(#0f766e, #4fc4b4);
+  --spk3: light-dark(#7c3aed, #b69cf5); --spk4: light-dark(#be185d, #f07fb4); --spk5: light-dark(#4d7c0f, #a3c95a);
+  --font: "Recursive", ui-sans-serif, system-ui, sans-serif; }
+* { box-sizing: border-box; min-width: 0 }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 400 15px/1.5 var(--font); overflow-x: clip }
+.wrap { max-width: 1120px; margin: 0 auto; padding: clamp(24px, 4vw, 48px) max(4vw, 16px) 64px }
+h1 { font-size: 34px; line-height: 1.1; margin: 0 0 8px; font-variation-settings: "CASL" .6; text-wrap: balance }
+.intro { color: var(--graphite); max-width: 66ch; margin: 0 0 32px }
+.row { display: grid; grid-template-columns: minmax(0, 300px) minmax(0, 1fr); gap: 32px; padding: 28px 0; border-top: 1px solid var(--rule) }
+.row h2 { font-size: 19px; margin: 0 0 6px; font-variation-settings: "CASL" .6 }
+.row p, .row li { color: var(--graphite) }
+.row p { margin: 0 0 8px }
+.row p b, .row li b { color: var(--ink); font-weight: 600 }
+.row ul { margin: 0 0 8px; padding-left: 18px }
+@media (max-width: 760px) { .row { grid-template-columns: minmax(0, 1fr); gap: 14px } }
+.btn { font: inherit; color: inherit; border: 1px solid var(--rule); background: var(--card); border-radius: 8px; padding: 7px 13px; cursor: pointer; min-height: 36px }
+.btn:hover { border-color: var(--graphite) }
+.btn:focus-visible, .w:focus-visible, .opt:focus-visible { outline: 2px solid var(--tape); outline-offset: 2px }
+.btn.primary { background: var(--tape); border-color: var(--tape); color: var(--on-tape); font-weight: 600 }
+.btn.quiet { border-color: transparent; background: none; color: var(--graphite) }
+.btn.small { padding: 3px 10px; min-height: 28px; font-size: 13px }
+.stage { background: var(--paper); border: 1px solid var(--rule); border-radius: 14px; padding: 18px; position: relative }
+.cap { font-size: 12.5px; color: var(--graphite); margin: 10px 2px 0 }
+kbd { font: 500 11.5px/1 var(--font); border: 1px solid var(--rule); border-bottom-width: 2px; border-radius: 4px; padding: 2px 5px; background: var(--card); color: var(--graphite) }
+.card { background: var(--card); border: 1px solid var(--rule); border-radius: 12px; padding: 14px 18px }
+.tag { display: inline-flex; align-items: center; gap: 6px; border-radius: 10px; padding: 3px 8px; border: 1px solid var(--c); color: var(--c); background: var(--card); font: 600 12px/1 var(--font) }
+.time { color: var(--graphite); font-size: 12px; margin-left: 6px; font-variant-numeric: tabular-nums }
+.para { margin: 0 0 14px }
+.para .words { display: block; margin-top: 6px; font-size: 17px; line-height: 1.6 }
+.w { border-radius: 3px; cursor: text; user-select: none }
+.w.sel { background: color-mix(in srgb, var(--tape) 22%, transparent) }
+.w.moved { animation: flash .9s }
+@keyframes flash { from { background: color-mix(in srgb, var(--c) 35%, transparent) } to { background: none } }
+.pop { position: absolute; z-index: 3; background: var(--card); border: 1px solid var(--rule); border-radius: 10px; padding: 10px 12px; box-shadow: 0 8px 24px rgb(0 0 0 / .14); width: 290px }
+.pop h4 { margin: 0 0 8px; font-size: 13.5px; font-weight: 600 }
+.pop .opts { display: flex; flex-wrap: wrap; gap: 6px }
+.opt { font: inherit; font-size: 13.5px; display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--rule); background: var(--card); color: var(--ink); border-radius: 8px; padding: 4px 10px; cursor: pointer }
+.opt:hover { border-color: var(--graphite) }
+.opt i { width: 9px; height: 9px; border-radius: 50%; background: var(--c) }
+.opt small { color: var(--graphite); font-variant-numeric: tabular-nums }
+.pop .note { margin: 8px 0 0; font-size: 12.5px; color: var(--graphite) }
+.clip { display: grid; grid-template-columns: auto 1fr; gap: 10px; align-items: start; padding: 10px; border: 1px solid var(--rule); border-radius: 10px; background: var(--card) }
+.play { width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--rule); background: var(--card); color: var(--spk1); display: grid; place-items: center }
+.play svg { width: 14px; height: 14px }
+.clip .cw { cursor: pointer; border-radius: 3px; padding: 0 1px }
+.clip .cw:hover { background: var(--tape-soft) }
+.clip .cw.after { color: var(--graphite); text-decoration: line-through }
+.clip .split { display: inline-block; width: 2px; height: 1.1em; vertical-align: -2px; background: var(--tape); margin: 0 3px }
+.clip .t { color: var(--graphite); font-size: 12px; display: block }
+.clipask { margin-top: 8px; font-size: 13.5px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center }
+/* accept suggestions */
+.acc { display: grid; gap: 6px; margin-top: 10px }
+.acc .r { display: grid; grid-template-columns: 1fr auto 70px; gap: 10px; align-items: center; padding: 7px 10px; border: 1px solid var(--rule); border-radius: 10px; background: var(--card); font-size: 14px }
+.acc .r.doubt { border-style: dashed }
+.acc .r.took { border-color: var(--c); background: color-mix(in srgb, var(--c) 7%, var(--card)) }
+.acc .who { display: flex; gap: 8px; align-items: center }
+.bar { height: 8px; background: var(--paper); border-radius: 4px; position: relative; overflow: hidden }
+.bar b { position: absolute; top: 0; bottom: 0; left: 0; background: var(--c); border-radius: 4px }
+.bar s { position: absolute; top: 0; bottom: 0; background: var(--graphite); opacity: .5; width: 2px }
+.acc .why { color: var(--graphite); font-size: 12.5px; text-align: right; font-variant-numeric: tabular-nums }
+.acc .r .arrow { color: var(--graphite) }
+.headrow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center }
+.headrow h3 { margin: 0 auto 0 0; font-size: 17px }
+/* map */
+.mapwrap { display: grid; grid-template-columns: minmax(0, 1fr) 200px; gap: 14px }
+@media (max-width: 640px) { .mapwrap { grid-template-columns: 1fr } }
+canvas { width: 100%; aspect-ratio: 4 / 3; display: block; background: var(--card); border: 1px solid var(--rule); border-radius: 10px; cursor: crosshair; touch-action: none }
+.legend { display: grid; gap: 4px; align-content: start }
+.legend .li { display: grid; grid-template-columns: 12px 1fr auto; gap: 8px; align-items: center; font-size: 13.5px; padding: 4px 6px; border-radius: 6px }
+.legend .li i { width: 10px; height: 10px; border-radius: 50% }
+.legend .li small { color: var(--graphite); font-variant-numeric: tabular-nums }
+.legend .li.near { margin-left: 14px; font-size: 13px }
+.legend .li.near::before { content: "└"; position: absolute; margin-left: -14px; color: var(--graphite) }
+.legend .li { position: relative }
+.legend h5 { margin: 6px 0 2px; font-size: 12px; color: var(--graphite); font-weight: 500 }
+.hover { min-height: 2.8em; font-size: 13.5px; color: var(--graphite); margin-top: 8px }
+.hover q { color: var(--ink) }
+.lassoask { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 13.5px }
+/* naming */
+.tree { display: flex; flex-direction: column; gap: 4px; align-items: flex-start }
+.chip { font: inherit; font-size: 13px; display: inline-flex; gap: 6px; align-items: center; border-radius: 999px; padding: 3px 10px; border: 1px solid var(--rule); background: var(--card); color: var(--ink) }
+.chip i { width: 9px; height: 9px; border-radius: 50%; background: var(--c) }
+.kid { padding-left: 12px; color: var(--graphite); font-size: 13px; display: flex; gap: 6px; align-items: center }
+.kid::before { content: "└" }
+.kid input { font: inherit; font-size: 13px; border: 1px solid var(--rule); border-radius: 6px; padding: 2px 6px; background: var(--card); color: var(--ink); width: 150px }
+.cmp { width: 100%; border-collapse: collapse; font-size: 13.5px; margin-top: 12px; background: var(--card); border-radius: 10px; overflow: hidden }
+.cmp th, .cmp td { text-align: left; vertical-align: top; padding: 7px 10px; border-top: 1px solid var(--rule) }
+.cmp thead th { border-top: 0; background: var(--tape-soft) }
+.cmp tbody th { font-weight: 600; color: var(--graphite); width: 34% }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important } }
+</style>
+</head>
+<body>
+<main class="wrap">
+  <h1>Fixing who said what</h1>
+  <p class="intro">Four additions to speakers, using the voice print now kept for every phrase: saying who said any
+    stretch of words, splitting a clip where the voice changes, taking the suggestions that are clearly right in one
+    go, and a map of every phrase's voice. Same made-up podcast as before: Maya and Tom host, Priya Shah is the guest.</p>
+
+  <section class="row">
+    <div>
+      <h2>Who said these words</h2>
+      <p>Drag across words in the transcript, or click one and shift-click another. A small box asks who said them:
+        <b>the speakers here</b>, closest first, or <b>Someone new</b>.</p>
+      <p>Splitting a paragraph that's half one person, half another is the same thing: select the second half.</p>
+      <p>With the voice model loaded, the words' print moves with them, from one speaker's voice to the other's, so the
+        correction also helps with the rest of the recording.</p>
+      <p>Try it: the paragraph is Tom's, but Maya answers from <q>Right, and</q>.</p>
+    </div>
+    <div class="stage" id="selStage">
+      <div class="card" id="script"></div>
+      <p class="cap">Keys: with words selected, <kbd>1</kbd>–<kbd>4</kbd> picks a speaker, <kbd>N</kbd> someone new, <kbd>Esc</kbd> cancels.</p>
+    </div>
+  </section>
+
+  <section class="row">
+    <div>
+      <h2>Split a clip</h2>
+      <p>In the Who's who card, a clip's words can be clicked. Clicking one says <b>from here, it's someone else</b>,
+        and asks who. The words before stay with this speaker.</p>
+      <p>Not them stays for a clip that isn't theirs at all.</p>
+    </div>
+    <div class="stage">
+      <div class="clip" id="clip"></div>
+      <p class="cap">The suggestions under the split come from the print of the words after it, if they're long enough
+        to have one (a second or more); otherwise from who speaks next.</p>
+    </div>
+  </section>
+
+  <section class="row">
+    <div>
+      <h2>Take the clear suggestions</h2>
+      <p>At the top of the card: each speaker with their best suggestion, and how far it's ahead of the next one.
+        <b>Take the clear ones</b> accepts those well ahead and leaves the close calls to go through one at a time.</p>
+      <p>A speaker is called clear by the gap to the second best, not by a fixed score. 0.45 Maya against 0.12 anyone
+        else is Maya; 0.55 Tom against 0.51 Toby isn't decided.</p>
+      <p>The same rule would name speakers by itself as they're labelled, replacing the 0.5 line used now.</p>
+    </div>
+    <div class="stage">
+      <div class="card">
+        <div class="headrow"><h3>Who's who</h3><button class="btn primary small" id="takeClear">Take the 4 clear ones</button></div>
+        <div class="acc" id="acc"></div>
+      </div>
+      <p class="cap">The bar is the best match; the grey tick is the second best. Dashed: too close to call.</p>
+    </div>
+  </section>
+
+  <section class="row">
+    <div>
+      <h2>A map of the voices</h2>
+      <p>Every phrase as a dot, placed so that voices that sound alike sit close together, coloured by who it's labelled
+        as. Saved voices are stars.</p>
+      <ul>
+        <li><b>One person split in two</b> shows as two blobs of different colours side by side (Speaker 4 and Speaker 5 here).</li>
+        <li><b>A stray phrase</b> is a dot in another speaker's blob. Point at it to see its words; click to play it.</li>
+        <li><b>Drag a loop</b> round some dots to say who said all of them.</li>
+      </ul>
+      <p>The list beside it is in the order the map suggests: each speaker next to the one they sound most like, so
+        likely splits sit together. The card would use the same order.</p>
+    </div>
+    <div class="stage">
+      <div class="mapwrap">
+        <div><canvas id="map" width="800" height="600" aria-label="A map of every phrase's voice"></canvas>
+          <div class="hover" id="hover">Point at a dot to see what was said.</div>
+          <div class="lassoask" id="lassoask" hidden></div></div>
+        <div class="legend" id="legend"></div>
+      </div>
+      <p class="cap">Flat on purpose: a third dimension mostly adds turning it round. The placing is a projection of the
+        256-number prints (a few thousand points: a plain canvas, no GPU needed).</p>
+    </div>
+  </section>
+
+  <section class="row">
+    <div>
+      <h2>Parts of one person</h2>
+      <p>Same person, sounding different (on the phone, another microphone, shouting) is what a saved voice's several
+        prints already are. So the parts get the person's name and a number, <b>Tom · 2</b>, and can carry a note,
+        the way a voice someone does carries a character.</p>
+      <p>In the transcript they're just Tom. The number shows only where parts are told apart: the card's list and
+        Options, under Voices.</p>
+    </div>
+    <div class="stage">
+      <div class="card">
+        <div class="tree" id="tree"></div>
+      </div>
+      <table class="cmp">
+        <thead><tr><th></th><th>Shown as</th></tr></thead>
+        <tbody>
+          <tr><th>In the transcript</th><td><span class="tag" style="--c:var(--spk1)">Tom</span></td></tr>
+          <tr><th>In the card's list</th><td>Tom · 2, on the phone</td></tr>
+          <tr><th>Under Voices</th><td>Tom: 2 prints (studio; on the phone)</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<script>
+const PLAY = '<svg viewBox="0 0 14 14" aria-hidden="true"><path d="M3 1.5v11l9-5.5z" fill="currentColor"/></svg>';
+const PEOPLE = [
+  { id: 0, name: "Maya", c: "--spk0" }, { id: 1, name: "Tom", c: "--spk1" }, { id: 2, name: "Priya Shah", c: "--spk2" },
+];
+// (canvas can't take light-dark(): the colour as resolved, from a probe element)
+const probe = document.body.appendChild(document.createElement("i"));
+const cssVar = (v) => { probe.style.color = `var(${v})`; return getComputedStyle(probe).color; };
+const esc = (s) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+
+// ---- who said these words -----------------------------------------------------------------------------------
+const TEXT = [
+  [0, "So we left it there, and the next morning the whole bed was underwater."],
+  [1, "Which is the bit I still don't understand, because it hadn't rained that much. Right, and that's exactly what the drainage people said when they came out, it's not the rain, it's where it goes."],
+  [0, "Where it goes being straight into our field."],
+];
+let words = TEXT.flatMap(([s, t], p) => t.split(" ").map((w) => ({ w, s, p })));
+let sel = null, anchor = null, dragging = false;
+const script = document.getElementById("script"), stage = document.getElementById("selStage");
+function paras() {
+  const out = [];
+  words.forEach((x, i) => { const last = out.at(-1); if (last && last.s === x.s) last.ws.push(i); else out.push({ s: x.s, ws: [i] }); });
+  return out;
+}
+function drawScript(flash = []) {
+  let t = 812;
+  script.innerHTML = paras().map((p) => {
+    const who = PEOPLE[p.s], at = t; t += p.ws.length * 0.4;
+    return `<p class="para"><span class="tag" style="--c:var(${who.c})">${who.name}</span><span class="time">${Math.floor(at / 60)}:${String(Math.floor(at % 60)).padStart(2, "0")}</span>
+      <span class="words">${p.ws.map((i) => `<span class="w${sel && i >= sel[0] && i <= sel[1] ? " sel" : ""}${flash.includes(i) ? " moved" : ""}" style="--c:var(${who.c})" data-i="${i}">${esc(words[i].w)}</span>`).join(" ")}</span></p>`;
+  }).join("");
+}
+function ask() {
+  document.querySelector("#selStage .pop")?.remove();
+  if (!sel) return;
+  const last = script.querySelector(`[data-i="${sel[1]}"]`), r = last.getBoundingClientRect(), sr = stage.getBoundingClientRect();
+  const n = sel[1] - sel[0] + 1, now = words[sel[0]].s;
+  // closest first: in the mockup, whoever speaks around the selection
+  const order = [...PEOPLE].sort((a, b) => (a.id === now) - (b.id === now) || a.id - b.id);
+  const pop = document.createElement("div");
+  pop.className = "pop";
+  pop.style.left = `${Math.min(r.left - sr.left, sr.width - 300)}px`;
+  pop.style.top = `${r.bottom - sr.top + 6}px`;
+  pop.innerHTML = `<h4>Who said these ${n} words?</h4><div class="opts">${order.map((p, k) => `<button class="opt" data-to="${p.id}" style="--c:var(${p.c})"><i></i>${p.name}${p.id === now ? " <small>(now)</small>" : ""}<kbd>${k + 1}</kbd></button>`).join("")}
+    <button class="opt" data-to="new">Someone new <kbd>N</kbd></button></div>
+    <p class="note">${n < 3 ? "Too short for a voice print: only the label changes." : "Their print moves with them."}</p>`;
+  stage.append(pop);
+  pop.addEventListener("click", (e) => { const b = e.target.closest("[data-to]"); if (b) move(b.dataset.to); });
+}
+function move(to) {
+  if (!sel) return;
+  if (to === "new") { PEOPLE.push({ id: PEOPLE.length, name: `Speaker ${PEOPLE.length + 1}`, c: `--spk${PEOPLE.length}` }); to = PEOPLE.length - 1; }
+  const moved = [];
+  for (let i = sel[0]; i <= sel[1]; i++) { words[i].s = +to; moved.push(i); }
+  sel = null; drawScript(moved); ask();
+}
+script.addEventListener("pointerdown", (e) => {
+  const w = e.target.closest(".w"); if (!w) { sel = null; drawScript(); ask(); return; }
+  const i = +w.dataset.i;
+  if (e.shiftKey && anchor != null) sel = [Math.min(anchor, i), Math.max(anchor, i)];
+  else { anchor = i; sel = [i, i]; dragging = true; }
+  drawScript(); ask();
+});
+script.addEventListener("pointerover", (e) => {
+  if (!dragging) return; const w = e.target.closest(".w"); if (!w) return;
+  const i = +w.dataset.i; sel = [Math.min(anchor, i), Math.max(anchor, i)]; drawScript();
+});
+addEventListener("pointerup", () => { if (dragging) { dragging = false; ask(); } });
+addEventListener("keydown", (e) => {
+  if (!sel || e.target.matches("input")) return;
+  if (e.key === "Escape") { sel = null; drawScript(); ask(); }
+  else if (/^[1-9]$/.test(e.key)) document.querySelector(`#selStage .pop [data-to]:nth-child(${e.key})`)?.click();
+  else if (e.key.toLowerCase() === "n") move("new");
+});
+drawScript();
+
+// ---- split a clip -------------------------------------------------------------------------------------------
+const CLIP = "Which is the bit I still don't understand, because it hadn't rained that much. Right, and that's exactly what the drainage people said".split(" ");
+let splitAt = null;
+const clip = document.getElementById("clip");
+function drawClip() {
+  clip.innerHTML = `<button class="play" aria-label="Play">${PLAY}</button><div>
+    <div>“${CLIP.map((w, i) => `${i === splitAt ? '<span class="split"></span>' : ""}<span class="cw${splitAt != null && i >= splitAt ? " after" : ""}" data-k="${i}" title="From here, it's someone else">${esc(w)}</span>`).join(" ")}”</div>
+    <span class="t">13:41 · click a word where the voice changes</span>
+    ${splitAt != null ? `<div class="clipask"><span>From <q>${esc(CLIP[splitAt])}</q> on, it's:</span>
+      <button class="opt" style="--c:var(--spk0)"><i></i>Maya <small>0.61</small></button>
+      <button class="opt" style="--c:var(--spk2)"><i></i>Priya Shah <small>0.22</small></button>
+      <button class="opt">Someone new</button><button class="btn quiet small" data-undo>Cancel</button></div>` : ""}</div>`;
+}
+clip.addEventListener("click", (e) => {
+  const w = e.target.closest(".cw");
+  if (w) { splitAt = +w.dataset.k || null; drawClip(); return; }
+  if (e.target.closest("[data-undo]")) { splitAt = null; drawClip(); return; }
+  const o = e.target.closest(".opt");
+  if (o) { clip.querySelector(".t").textContent = `Split: the rest is ${o.textContent.replace(/[\d.]+$/, "").trim()}'s now, and its print went with it.`; clip.querySelector(".clipask").remove(); }
+});
+drawClip();
+
+// ---- take the clear suggestions -----------------------------------------------------------------------------
+const SUG = [
+  { label: "Speaker 1", best: "Maya", c: "--spk0", s1: 0.71, s2: 0.14 },
+  { label: "Speaker 2", best: "Tom", c: "--spk1", s1: 0.46, s2: 0.12 },
+  { label: "Speaker 3", best: "Priya Shah", c: "--spk2", s1: 0.43, s2: 0.18 },
+  { label: "Speaker 4", best: "Tom", c: "--spk1", s1: 0.55, s2: 0.51, other: "Toby" },
+  { label: "Speaker 5", best: "Same as Speaker 2", c: "--spk1", s1: 0.66, s2: 0.2 },
+  { label: "Speaker 6", best: "Maya", c: "--spk0", s1: 0.31, s2: 0.27, other: "Priya Shah" },
+];
+const CLEAR = 0.15; // ahead of the second best by this much
+const acc = document.getElementById("acc");
+function drawAcc() {
+  acc.innerHTML = SUG.map((s) => {
+    const clear = s.s1 - s.s2 >= CLEAR;
+    return `<div class="r ${clear ? "" : "doubt"} ${s.took ? "took" : ""}" style="--c:var(${s.c})">
+      <span class="who"><b>${s.label}</b><span class="arrow">→</span><span>${s.took ? "✓ " : ""}${s.best}</span></span>
+      <span class="bar" style="width:120px" title="${s.best} ${s.s1.toFixed(2)}; next ${s.other || "anyone else"} ${s.s2.toFixed(2)}"><b style="width:${s.s1 * 100}%"></b><s style="left:${s.s2 * 100}%"></s></span>
+      <span class="why">${clear ? `+${(s.s1 - s.s2).toFixed(2)}` : `vs ${s.other}`}</span></div>`;
+  }).join("");
+}
+document.getElementById("takeClear").onclick = (e) => {
+  for (const s of SUG) if (s.s1 - s.s2 >= CLEAR) s.took = true;
+  drawAcc(); e.target.textContent = "2 left to go through"; e.target.disabled = true;
+};
+drawAcc();
+
+// ---- the map ------------------------------------------------------------------------------------------------
+// made-up phrases: a blob per voice, in a 2D projection. Speakers 4 and 5 are Tom on the phone, split off.
+const rnd = ((s) => () => (s = (s * 16807) % 2147483647) / 2147483647)(11);
+const gauss = () => { let u = 0, v = 0; while (!u) u = rnd(); while (!v) v = rnd(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); };
+const LINES = ["Right.", "That's the bit nobody tells you.", "I'd push back a bit on that.", "We tried that in the spring.", "Mm, exactly.", "And then it rained for a week.", "Which is the thing, isn't it?", "You'd think so.", "It's all about the drainage."];
+const SPK = [
+  { label: "Maya", c: "--spk0", x: 0.25, y: 0.3, sd: 0.06, n: 160 },
+  { label: "Tom", c: "--spk1", x: 0.7, y: 0.32, sd: 0.06, n: 140 },
+  { label: "Speaker 4", c: "--spk3", x: 0.78, y: 0.62, sd: 0.045, n: 45, near: 1 },
+  { label: "Priya Shah", c: "--spk2", x: 0.32, y: 0.72, sd: 0.06, n: 110 },
+  { label: "Speaker 5", c: "--spk4", x: 0.86, y: 0.5, sd: 0.03, n: 14, near: 1 },
+];
+const STARS = [{ name: "Maya", x: 0.26, y: 0.29, c: "--spk0" }, { name: "Tom", x: 0.69, y: 0.33, c: "--spk1" }, { name: "Priya Shah", x: 0.3, y: 0.7, c: "--spk2" }, { name: "Toby", x: 0.55, y: 0.08, c: "--graphite" }];
+const pts = SPK.flatMap((s, k) => Array.from({ length: s.n }, () => ({ x: s.x + gauss() * s.sd, y: s.y + gauss() * s.sd, s: k, line: LINES[Math.floor(rnd() * LINES.length)], t: rnd() * 3100 })));
+for (let i = 0; i < 9; i++) pts[Math.floor(rnd() * 160)].s = 3; // strays: labelled Priya, sitting in Maya's blob
+const cv = document.getElementById("map"), g = cv.getContext("2d");
+let lasso = null, picked = [], hoverI = -1;
+const P = (p) => [p.x * cv.width, p.y * cv.height];
+function drawMap() {
+  g.clearRect(0, 0, cv.width, cv.height);
+  for (const [i, p] of pts.entries()) {
+    const [x, y] = P(p);
+    g.globalAlpha = picked.length && !picked.includes(i) ? 0.25 : 0.8;
+    g.fillStyle = cssVar(SPK[p.s].c);
+    g.beginPath(); g.arc(x, y, i === hoverI ? 7 : 4.5, 0, 7); g.fill();
+    if (picked.includes(i)) { g.strokeStyle = cssVar("--ink"); g.lineWidth = 1.5; g.stroke(); }
+  }
+  g.globalAlpha = 1;
+  for (const s of STARS) {
+    const [x, y] = P(s);
+    g.fillStyle = cssVar(s.c); g.strokeStyle = cssVar("--card"); g.lineWidth = 3;
+    g.beginPath(); for (let k = 0; k < 10; k++) { const r = k % 2 ? 6 : 14, a = -Math.PI / 2 + (k * Math.PI) / 5; g.lineTo(x + r * Math.cos(a), y + r * Math.sin(a)); } g.closePath(); g.stroke(); g.fill();
+    g.font = "600 20px Recursive, sans-serif"; g.lineWidth = 5; g.strokeStyle = cssVar("--card"); g.strokeText(s.name, x + 16, y - 10);
+    g.fillStyle = cssVar("--ink"); g.fillText(s.name, x + 16, y - 10);
+  }
+  if (lasso) { g.strokeStyle = cssVar("--tape"); g.setLineDash([6, 5]); g.lineWidth = 2; g.beginPath(); lasso.forEach(([x, y]) => g.lineTo(x, y)); g.stroke(); g.setLineDash([]); }
+}
+const at = (e) => { const r = cv.getBoundingClientRect(); return [((e.clientX - r.left) / r.width) * cv.width, ((e.clientY - r.top) / r.height) * cv.height]; };
+const inside = ([x, y], poly) => { let o = false; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const [xi, yi] = poly[i], [xj, yj] = poly[j]; if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) o = !o; } return o; };
+cv.addEventListener("pointerdown", (e) => { lasso = [at(e)]; picked = []; cv.setPointerCapture(e.pointerId); document.getElementById("lassoask").hidden = true; });
+cv.addEventListener("pointermove", (e) => {
+  const q = at(e);
+  if (lasso) { lasso.push(q); drawMap(); return; }
+  let best = -1, bd = 14 ** 2;
+  pts.forEach((p, i) => { const [x, y] = P(p), d = (x - q[0]) ** 2 + (y - q[1]) ** 2; if (d < bd) { bd = d; best = i; } });
+  if (best !== hoverI) {
+    hoverI = best; drawMap();
+    const p = pts[best];
+    document.getElementById("hover").innerHTML = best < 0 ? "Point at a dot to see what was said." : `<b style="color:var(${SPK[p.s].c})">${SPK[p.s].label}</b>, ${Math.floor(p.t / 60)}:${String(Math.floor(p.t % 60)).padStart(2, "0")}: <q>${p.line}</q> · click to play`;
+  }
+});
+cv.addEventListener("pointerup", () => {
+  if (!lasso) return;
+  if (lasso.length > 4) picked = pts.flatMap((p, i) => (inside(P(p), lasso) ? [i] : []));
+  lasso = null; drawMap();
+  const box = document.getElementById("lassoask");
+  if (!picked.length) { box.hidden = true; return; }
+  box.hidden = false;
+  box.innerHTML = `<span>${picked.length} phrases: who said them?</span>` + ["Maya", "Tom", "Priya Shah"].map((n, k) => `<button class="opt" data-k="${[0, 1, 3][k]}" style="--c:var(${SPK[[0, 1, 3][k]].c})"><i></i>${n}</button>`).join("") + `<button class="btn quiet small" data-x>Cancel</button>`;
+});
+document.getElementById("lassoask").addEventListener("click", (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  if (b.dataset.k) for (const i of picked) pts[i].s = +b.dataset.k;
+  picked = []; e.currentTarget.hidden = true; drawMap(); drawLegend();
+});
+function drawLegend() {
+  const n = (k) => pts.filter((p) => p.s === k).length;
+  const order = [0, 3, 1, 2, 4]; // each next to whoever they sound most like
+  document.getElementById("legend").innerHTML = `<h5>Most alike, together</h5>` + order.filter((k) => n(k)).map((k) => `<div class="li ${SPK[k].near != null ? "near" : ""}"><i style="background:var(${SPK[k].c})"></i><span>${SPK[k].label}${SPK[k].near != null ? ` <small>sounds like Tom</small>` : ""}</span><small>${n(k)}</small></div>`).join("");
+}
+drawMap(); drawLegend();
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", drawMap);
+
+// ---- parts of one person ------------------------------------------------------------------------------------
+document.getElementById("tree").innerHTML = `
+  <span class="chip" style="--c:var(--spk1)"><i></i>Tom</span>
+  <span class="kid"><span class="chip" style="--c:var(--spk1)"><i></i>Tom · 2</span><input value="on the phone" aria-label="Note for Tom · 2"></span>
+  <span class="kid" style="border:0"><span class="chip" style="--c:var(--spk1);border-style:dashed"><i></i>as a commentator</span></span>
+  <span class="chip" style="--c:var(--spk0)"><i></i>Maya</span>`;
+</script>
+</body>
+</html>
