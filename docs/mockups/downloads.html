@@ -241,7 +241,7 @@ details.others summary { cursor: pointer; color: var(--tape); font-size: 13.5px;
   function render() {
     const used = groups.flatMap((g) => g.items).filter((i) => i.on).reduce((a, i) => a + i.bytes, 0);
     $("hdrTotal").textContent = fmt(used);
-    $("usage").textContent = `Earshot uses ${fmt(used)} of the ${fmt(QUOTA)} this browser allows it.`;
+    $("usage").textContent = `Earshot uses ${fmt(used)} of the ${fmt(QUOTA)} this browser allows.`;
     $("blocks").innerHTML = groups.flatMap((g) => g.items.filter((i) => i.on).map((i) =>
       Array.from({ length: Math.max(1, Math.round(i.bytes / BLOCK)) }, () => `<i data-of="${i.id}" style="--c:${g.color}" title="${esc(i.nm)}, ${fmt(i.bytes)}"></i>`).join(""))).join("");
     $("legend").innerHTML = groups.map((g) => {

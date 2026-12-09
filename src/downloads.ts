@@ -190,7 +190,7 @@ export class StorePanel {
       return s;
     }), el("span", "", `Each square is ${fmtBytes(BLOCK)}`));
     const est = await navigator.storage?.estimate?.().catch(() => null), kept = await navigator.storage?.persisted?.().catch(() => false);
-    d.querySelector(".usage")!.textContent = `Earshot keeps ${fmtBytes(used)} here` + (est?.quota ? `, of the ${fmtBytes(est.quota)} this browser allows it.` : ".");
+    d.querySelector(".usage")!.textContent = `Earshot keeps ${fmtBytes(used)} here` + (est?.quota ? `, of the ${fmtBytes(est.quota)} this browser allows.` : ".");
     d.querySelector(".kept")!.textContent = kept ? "The browser won't clear these to make space." : "The browser may clear these when space runs low.";
     d.querySelector<HTMLElement>("[data-keep]")!.hidden = !!kept;
     for (const b of d.querySelectorAll<HTMLButtonElement>("[data-ask]")) b.setAttribute("aria-pressed", String((b.dataset.ask === "ask") === askFirst()));
