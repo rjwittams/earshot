@@ -10,13 +10,14 @@
 
 import { fetchCached, type ProgressFn } from "./modelstore.ts";
 
-const REGISTRY = "https://huggingface.co/rjwittams/firefox-translations-models/resolve/main/models.json";
-const RUNTIME_WASM = "https://cdn.jsdelivr.net/npm/@browsermt/bergamot-translator@0.4.9/worker/bergamot-translator-worker.wasm";
-const RUNTIME_HASH = "npm-0.4.9";
+export const REGISTRY = "https://huggingface.co/rjwittams/firefox-translations-models/resolve/main/models.json";
+export const RUNTIME_WASM = "https://cdn.jsdelivr.net/npm/@browsermt/bergamot-translator@0.4.9/worker/bergamot-translator-worker.wasm";
+export const RUNTIME_HASH = "npm-0.4.9";
+export const RUNTIME_BYTES = 5_174_294;
 
-interface RegFile { path: string; uncompressedHash?: string; uncompressedSize?: number }
-type Role = "model" | "lexicalShortlist" | "vocab" | "srcVocab" | "trgVocab";
-interface RegModel { architecture: string; releaseStatus: string | null; sourceLanguage: string; targetLanguage: string; files: Partial<Record<Role, RegFile>> }
+export interface RegFile { path: string; uncompressedHash?: string; uncompressedSize?: number; /** gzipped, as downloaded (our copy adds it) */ size?: number }
+export type Role = "model" | "lexicalShortlist" | "vocab" | "srcVocab" | "trgVocab";
+export interface RegModel { architecture: string; releaseStatus: string | null; sourceLanguage: string; targetLanguage: string; files: Partial<Record<Role, RegFile>> }
 
 // The Emscripten module's interface, as much of it as we use (bergamot-translator 0.4.x).
 interface Vec<T> { size(): number; get(i: number): T; push_back(v: T): void; delete(): void }
@@ -61,8 +62,31 @@ workspace: 128
 max-length-factor: 2.0
 `;
 
+export interface Registry { baseUrl: string; models: Record<string, (RegModel | number)[]> }
+
+/** The model for one direction in the registry: the released one where there's a choice. */
+export function pickEntry(reg: Registry, from: string, to: string): RegModel | null {
+  const list = (reg.models[`${from}-${to}`] || []).filter((x): x is RegModel => typeof x === "object");
+  return list.find((m) => m.releaseStatus?.startsWith("Release")) || list[0] || null;
+}
+/** What one direction downloads. */
+export const entryBytes = (e: RegModel) => Object.values(e.files).reduce((a, f) => a + (f!.size ?? f!.uncompressedSize ?? 0), 0);
+/** Where a model file is and the key it's stored under on this device. */
+export const fileUrl = (reg: Registry, f: RegFile) => `${reg.baseUrl}/${f.path}`;
+export const fileKey = (f: RegFile) => f.uncompressedHash || f.path.replace(/\W/g, "").slice(-16);
+/** The directory holding one direction's files (all of them under it), for counting and deleting what's stored. */
+export const directionDir = (reg: Registry, from: string, to: string) => `${reg.baseUrl}/models/${from}-${to}/`;
+
 async function gunzip(b: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
   return new Uint8Array(await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer());
+}
+
+/** The list of translation models (a few KB; fetched each time the page needs it, so a new model shows up). */
+export async function loadRegistry(): Promise<Registry> {
+  let res: Response;
+  try { res = await fetch(REGISTRY); } catch { throw new Error(`couldn't reach ${new URL(REGISTRY).host}; this device may be offline`); }
+  if (!res.ok) throw new Error(`the list of translation models: ${new URL(REGISTRY).host} answered ${res.status}`);
+  return res.json();
 }
 
 export interface PairInfo { from: string; to: string; bytes: number; architecture: string }
@@ -70,23 +94,19 @@ export interface PairInfo { from: string; to: string; bytes: number; architectur
 export class Translator {
   b: Bergamot | null = null;
   service: InstanceType<Bergamot["BlockingService"]> | null = null;
-  registry: { baseUrl: string; models: Record<string, (RegModel | number)[]> } | null = null;
+  registry: Registry | null = null;
   models = new Map<string, Promise<unknown>>();
   /** base URL of our files (vendor/), since a worker's own URL is under js/ */
   base: string;
   constructor(base = new URL("../", import.meta.url).href) { this.base = base; }
 
-  async catalog(): Promise<{ baseUrl: string; models: Record<string, (RegModel | number)[]> }> {
-    if (this.registry) return this.registry;
-    const res = await fetch(REGISTRY);
-    if (!res.ok) throw new Error(`the list of translation models: HTTP ${res.status}`);
-    return (this.registry = await res.json());
+  async catalog(): Promise<Registry> {
+    return (this.registry ??= await loadRegistry());
   }
 
-  /** The model for one direction (one of the two languages is English): the released one where there's a choice. */
+  /** The model for one direction (one of the two languages is English). */
   async entry(from: string, to: string): Promise<RegModel | null> {
-    const list = ((await this.catalog()).models[`${from}-${to}`] || []).filter((x): x is RegModel => typeof x === "object");
-    return list.find((m) => m.releaseStatus?.startsWith("Release")) || list[0] || null;
+    return pickEntry(await this.catalog(), from, to);
   }
 
   /** The directions a translation from `from` to `to` needs: one, or two through English. */
@@ -147,7 +167,7 @@ export class Translator {
     const roles = Object.keys(e.files) as Role[], got = new Map<Role, number>(), total = new Map<Role, number>();
     const bufs = await Promise.all(roles.map(async (r) => {
       const f = e.files[r]!;
-      const { buf } = await fetchCached(`${reg.baseUrl}/${f.path}`, f.uncompressedHash || f.path.replace(/\W/g, "").slice(-16), (g, t) => {
+      const { buf } = await fetchCached(fileUrl(reg, f), fileKey(f), (g, t) => {
         got.set(r, g); total.set(r, t);
         const sum = (m: Map<Role, number>) => [...m.values()].reduce((a, x) => a + x, 0);
         onProgress?.(sum(got), sum(total));

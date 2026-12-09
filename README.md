@@ -221,13 +221,22 @@ in a long sentence) the tentative text updates less often instead of falling beh
 first. On an M-series laptop with Nano, the Kennedy clip at 3× kept the model under 62% busy and the committed text
 within one sentence of the audio.
 
-### When the model downloads
+### Downloads
 
-A model already stored on the device loads as the page opens. Otherwise the page says how much it would download
-(Nano is 286 MB with the fp16 encoder, 310 MB on GPUs without 16-bit shaders) and waits: the first Transcribe, a
-dropped file or a podcast episode downloads it and carries on, and so does "Download now". The microphone and tab
-need another press once it's ready (the browser only lets a click start them). A model chosen in the engine dialog
-loads at once. The check fetches only the model's manifest and looks for its files in the page's storage.
+Everything the page downloads is handled one way (`src/downloads.ts`). Nothing downloads until something needs it:
+the first Transcribe for the speech model (Nano is 286 MB with the fp16 encoder, 310 MB on GPUs without 16-bit
+shaders), Tell speakers apart for the voice model (27 MB), a language under Translate for its translation models
+(15–50 MB for each direction to or from English, plus a 5 MB runtime once). Then a card beside the control says what it will download and how
+big, with Download, Always download (later downloads don't ask; "On this device" can turn asking back on) and Cancel.
+Every download shows on one progress line under the header, and a failed one says which host it couldn't reach.
+A model already stored loads as the page opens, and the microphone and tab need another press once it's ready (the
+browser only lets a click start them).
+
+"On this device" (beside Measurements, with the total) lists what's stored: speech models, the voice model and any
+named voices, the translation runtime and each language, and saved transcripts, each with its size and Delete (or
+Download, for what isn't stored), and a map of it all in 4 MB squares. "Keep them" asks the browser not to clear the
+files when space runs low. Models are stored in the Origin Private File System (the Cache API where there's none),
+under their file's hash, so a republished model downloads again.
 
 ### Podcasts and long recordings
 
@@ -291,7 +300,7 @@ Japanese are timed character by character), and so does translation.
 ## Translation
 
 Translate (beside the views) puts a translation under each paragraph of the Script view, sentence by sentence as the
-words come. It uses Mozilla's Firefox Translations models: one small model (17–60 MB) for each direction to or from
+words come. It uses Mozilla's Firefox Translations models: one small model (15–50 MB to download) for each direction to or from
 English, so other pairs go through English. They run on the CPU in WebAssembly (Bergamot, Marian compiled to wasm), in
 a worker of their own, so they don't compete with transcription for the GPU: the 7.7-minute Senate clip translates in
 about 2.5 s, and transcribing it isn't slowed. The models come from a copy of Mozilla's on Hugging Face

@@ -65,6 +65,10 @@ export function guessLanguage(text: string): string | null {
 export interface TranslationEvents {
   /** the translations changed (more arrived, or the target did) */
   onLines(lines: Line[], lang: string | null): void;
+  /** shows a download's progress (the page's progress line) */
+  track?(label: string): { progress(got: number, total: number): void; done(): void };
+  /** asked before translating from→to: resolves false if what it needs isn't stored and shouldn't be downloaded */
+  onNeed?(from: string, to: string): Promise<boolean>;
   /** what's happening, for a status line ("" when there's nothing to say) */
   onStatus(text: string): void;
 }
@@ -145,10 +149,10 @@ export class Translations {
     this.running = true;
     const name = new Intl.DisplayNames(["en"], { type: "language" }).of(to);
     try {
-      const mt = this.engine();
-      await mt.prepare(from, to, (got, total) => {
-        if (total && got < total) this.ev.onStatus(`Downloading the translation to ${name}: ${Math.round(got / 1e6)} of ${Math.round(total / 1e6)} MB`);
-      });
+      if (this.ev.onNeed && !(await this.ev.onNeed(from, to))) return; // asked first, and the answer was no
+      if (this.to !== to || this.from !== from) return; // changed while asking: run() again below
+      const mt = this.engine(), job = this.ev.track?.(`the ${name} translation`) ?? { progress() {}, done() {} };
+      try { await mt.prepare(from, to, job.progress); } finally { job.done(); }
       for (;;) {
         if (this.to !== to || this.from !== from) break; // changed while we worked: run() again below
         const todo = sentences(this.segs).filter((s) => !this.done.has(this.key(s))).slice(0, 12);

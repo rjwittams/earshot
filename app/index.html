@@ -272,6 +272,44 @@
   .opt .why { grid-column: 2 / 4; color: var(--graphite); font-size: 13px; }
   .opt .stored { font-size: 12px; color: var(--tape); white-space: nowrap; }
   .opt .remove { font-size: 12px; background: none; border: 0; padding: 0; color: var(--graphite); text-decoration: underline; cursor: pointer; }
+  /* downloads: the header button, the ask card, the progress line, On this device */
+  .engine .store-btn { background: none; border: 1px solid transparent; color: var(--graphite); padding: 7px 12px; }
+  .engine .store-btn:hover { border-color: var(--rule); }
+  .engine .store-btn span { color: var(--ink); font-variant-numeric: tabular-nums; }
+  .ask { position: fixed; z-index: 30; width: min(400px, calc(100vw - 16px)); box-sizing: border-box; background: var(--card); color: var(--ink);
+    border: 1px solid var(--rule); border-radius: 12px; padding: 16px 18px; box-shadow: 0 10px 30px rgb(0 0 0 / .18); font-size: 14px; }
+  .ask h3 { margin: 0 0 4px; font-size: 16px; }
+  .ask p { margin: 0 0 6px; color: var(--graphite); }
+  .ask-what { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; margin: 10px 0 12px; padding: 8px 0; border-block: 1px solid var(--rule); }
+  .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .ask-acts { display: flex; flex-wrap: wrap; gap: 8px; }
+  .ask .ask-note { font-size: 12.5px; margin: 10px 0 0; }
+  .ask .primary { background: var(--tape); color: var(--on-tape); border-color: var(--tape); font-weight: 600; }
+  .btn.quiet { border-color: transparent; background: none; color: var(--graphite); }
+  .btn.small { padding: 4px 10px; font-size: 13px; }
+  .dl { display: grid; gap: 4px; font-size: 13px; color: var(--graphite); margin: 6px 0 0; }
+  .dl[hidden] { display: none; }
+  .store { padding: 20px 22px; }
+  .blocks { display: grid; grid-template-columns: repeat(auto-fill, 11px); gap: 2px; margin: 6px 0 8px; min-height: 11px; }
+  .blocks i { width: 11px; height: 11px; border-radius: 2px; background: var(--c); transition: opacity .15s; }
+  .blocks.hl i:not(.on) { opacity: .15; }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12.5px; color: var(--graphite); }
+  .legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; }
+  .store-usage { font-size: 13px; color: var(--graphite); margin: 8px 0 4px; }
+  .store-usage .again { background: none; border: 0; padding: 0; color: var(--tape); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; font: inherit; }
+  .store-group h3 { margin: 14px 0 2px; font-size: 13px; font-weight: 650; color: var(--graphite); }
+  .store-item { display: grid; grid-template-columns: minmax(0, 1fr) auto 92px; gap: 10px; align-items: center; padding: 7px 0; border-top: 1px solid var(--rule); font-size: 14px; }
+  .store-item.off .nm { color: var(--graphite); }
+  .store-item .sub { display: block; font-size: 12.5px; color: var(--graphite); }
+  .store-item .act { text-align: right; }
+  .store-item .tag { font-size: 11.5px; padding: 1px 7px; border-radius: 999px; background: var(--tape-soft); color: var(--tape); margin-left: 6px; white-space: nowrap; }
+  .store-note { font-size: 12.5px; color: var(--graphite); margin: 4px 0 0; padding-top: 6px; border-top: 1px solid var(--rule); }
+  .store-setting { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--rule); display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; font-size: 14px; }
+  .seg { display: inline-flex; border: 1px solid var(--rule); border-radius: 8px; overflow: hidden; }
+  .seg button { font: inherit; font-size: 13.5px; border: 0; background: var(--card); color: var(--graphite); padding: 6px 12px; cursor: pointer; }
+  .seg button[aria-pressed="true"] { background: var(--tape-soft); color: var(--ink); font-weight: 600; }
+  @media (max-width: 520px) { .store-item { grid-template-columns: minmax(0, 1fr) auto; } .store-item .act { grid-column: 1 / -1; text-align: left; } }
+  @media (prefers-reduced-motion: reduce) { .blocks i { transition: none; } }
   /* podcast dialog */
   .pod { padding: 20px 22px; display: flex; flex-direction: column; max-height: calc(100dvh - 26px); box-sizing: border-box; }
   dialog .pod-search { display: flex; gap: 8px; margin: 10px 0 8px; padding: 0; }
@@ -339,11 +377,13 @@
     </div>
     <div class="engine">
       <button class="measure" id="measureBtn" type="button" aria-pressed="false">Measurements</button>
+      <button class="store-btn" id="storeBtn" type="button" aria-haspopup="dialog">On this device <span id="storeTotal"></span></button>
       <button id="engineBtn" type="button" aria-haspopup="dialog"><b id="engineName">Nano</b><span>Change</span></button>
     </div>
   </header>
   <div class="loading" id="modelBarWrap"><div id="modelBar"></div></div>
   <p id="modelStatus" role="status">Loading the model…</p>
+  <div class="dl" id="dl" hidden><span id="dlText" role="status"></span><div class="loading"><div id="dlBar"></div></div></div>
 
   <section class="deck" aria-label="Audio">
     <div class="sources">
@@ -401,7 +441,7 @@
         </div>
         <label class="view-opt" id="waveOpt"><input type="checkbox" id="wave"> Waveform</label>
         <label class="view-opt" id="tlOpt" hidden title="Words stay on one line at their times; where they crowd, time stretches so none is squeezed below 75%"><input type="checkbox" id="tlFit"> One line</label>
-        <label class="view-opt" title="Translate the transcript on this device, with Mozilla's Firefox Translations models (17–60 MB for each language, downloaded the first time)">Translate <select id="trTo"><option value="">Off</option></select></label>
+        <label class="view-opt" title="Translate the transcript on this device, with Mozilla's Firefox Translations models (15–50 MB for each direction to or from English; asks before downloading)">Translate <select id="trTo"><option value="">Off</option></select></label>
         <span class="view-opt tr-status" id="trStatus" role="status"></span>
         <button class="btn" id="copy" disabled>Copy text</button>
         <button class="btn" id="srt" disabled>Subtitles (SRT)</button>
@@ -493,6 +533,25 @@
     <button type="button" class="pod-back" id="podBack" hidden>All results</button>
     <ul class="pod-list" id="podList"></ul>
     <div class="dialog-actions"><button type="button" class="btn" id="podClose">Close</button></div>
+  </div>
+</dialog>
+
+<dialog id="store" aria-labelledby="storeTitle">
+  <div class="store">
+    <h2 id="storeTitle">On this device</h2>
+    <p class="lede">What Earshot keeps in this browser. Nothing here leaves the device.</p>
+    <div class="blocks" aria-hidden="true"></div>
+    <div class="legend"></div>
+    <p class="store-usage"><span class="usage"></span> <span class="kept"></span> <button type="button" class="again" data-keep>Keep them</button></p>
+    <div class="store-groups"></div>
+    <div class="store-setting">
+      <span id="askLabel">Before downloading</span>
+      <span class="seg" role="group" aria-labelledby="askLabel">
+        <button type="button" data-ask="ask">Ask each time</button>
+        <button type="button" data-ask="always">Download without asking</button>
+      </span>
+    </div>
+    <div class="dialog-actions"><button type="button" class="btn" id="storeClose">Done</button></div>
   </div>
 </dialog>
 

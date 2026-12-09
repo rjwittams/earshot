@@ -3,11 +3,13 @@ import { snapshot, countModelsWith } from "./meters.ts";
 import { openModels, Speech, Voice } from "./engine.ts";
 import type { Models, Where } from "./engine.ts";
 import { keepInView } from "./popup.ts";
-import { LANGUAGES, storedModels, deleteStoredModel, modelDownload } from "./modelstore.ts";
+import { LANGUAGES, storedModels, deleteStoredModel, modelDownload, modelSize, fetchModel, fetchCached, VOICE_KEY } from "./modelstore.ts";
+import { ask, track, progressLine, StorePanel, fmtBytes, onStoreChange, storeChanged, type Group, type Item, type Need } from "./downloads.ts";
+import { loadRegistry, pickEntry, entryBytes, directionDir, fileUrl, fileKey, REGISTRY, RUNTIME_WASM, RUNTIME_HASH, RUNTIME_BYTES, type Registry } from "./mt.ts";
 import type { ChunkTiming, DecoderDevice, Device, Manifest } from "./asr.ts";
 import { SAMPLE_RATE } from "./features.ts";
 import { decodeAudio } from "./decode.ts";
-import { fingerprint, transcriptKey, loadTranscript, transcriptSaver } from "./store.ts";
+import { fingerprint, transcriptKey, loadTranscript, transcriptSaver, transcriptsSize, forgetAllTranscripts } from "./store.ts";
 import { Translations } from "./translation.ts";
 import { searchPodcasts, episodesOf, readFeed, fetchAudio, isAudioUrl, Blocked } from "./podcasts.ts";
 import type { Podcast, Episode } from "./podcasts.ts";
@@ -176,7 +178,32 @@ function trStatus(text = trSaid) {
   trSaid = text;
   $("trStatus").textContent = text || (trSel.value && preset === "timeline" ? "Translations show in Script" : "");
 }
-const translations = new Translations({ onLines: (lines, lang) => tview.setTranslations(lines, lang), onStatus: trStatus });
+const translations = new Translations({ onLines: (lines, lang) => tview.setTranslations(lines, lang), onStatus: trStatus, track, onNeed: askTranslation });
+/** Before translating from→to: what it needs that isn't stored, and whether to download it (asked, by default). */
+async function askTranslation(from: string, to: string): Promise<boolean> {
+  const needs = await translationNeeds(from, to).catch(() => []); // if the list can't be read, translating says why
+  if (!needs.length) return true;
+  const other = from === "en" ? to : to === "en" ? from : null;
+  const ok = await ask(trSel, null, `Download the ${names.of(to)} translation?`,
+    other ? `Translating between ${names.of(other)} and English needs these models, from Hugging Face.`
+      : `Translating ${names.of(from)} to ${names.of(to)} goes through English and needs these models, from Hugging Face.`, needs);
+  if (!ok && trSel.value === to) { trSel.value = ""; localStorage.setItem("translateTo", ""); translations.setTarget(null); trStatus(""); }
+  return ok;
+}
+let registry: Promise<Registry> | null = null;
+const translationRegistry = () => (registry ??= loadRegistry().catch((e) => { registry = null; throw e; }));
+const routeOf = (from: string, to: string): [string, string][] => (from === "en" || to === "en" ? [[from, to]] : [[from, "en"], ["en", to]]);
+async function translationNeeds(from: string, to: string): Promise<Need[]> {
+  const reg = await translationRegistry(), route = routeOf(from, to);
+  const have = await storedModels({ ...Object.fromEntries(route.map(([a, z]) => [`${a}-${z}`, directionDir(reg, a, z)])), rt: RUNTIME_WASM });
+  const needs: Need[] = [];
+  for (const [a, z] of route) {
+    const e = pickEntry(reg, a, z);
+    if (e && !have[`${a}-${z}`]) needs.push({ name: `${names.of(a)} to ${names.of(z)}`, bytes: entryBytes(e) });
+  }
+  if (!have.rt) needs.push({ name: "Translation runtime (once, for every language)", bytes: RUNTIME_BYTES });
+  return needs;
+}
 /** The language the model heard most of (chunk by chunk), when it was left to work it out. */
 function heardLanguage(segs: Segment[]): string | null {
   const n = new Map<string, number>();
@@ -346,10 +373,19 @@ async function setSpeakers(on: boolean) {
   localStorage.setItem("speakers", on ? "1" : "0");
   if (!on) { speakers = null; tview.refresh(); voicesReadout(); return; }
   if (!voiceModel) {
+    const url = new URL(voiceUrl(), location.href).href;
+    if (!(await storedModels({ v: url })).v) {
+      const label = $("spk").closest("label") as HTMLElement, opts = $("opts").querySelector("summary") as HTMLElement;
+      const ok = await ask(label, opts, "Download the voice model?", "Telling speakers apart needs a small voice model (WeSpeaker ResNet34), from Hugging Face.",
+        [{ name: "Voice model", bytes: VOICE_BYTES }]);
+      if (!ok) { $<HTMLInputElement>("spk").checked = false; localStorage.setItem("speakers", "0"); optsSummary(); return; }
+    }
     const was = $("status").textContent;
-    $("status").textContent = "Loading the voice model (27 MB the first time)…";
+    $("status").textContent = "Loading the voice model…";
     try {
-      voiceModel = await Voice.load(await models(), localModels ? undefined : VOICE_HUB, { device: choice.device });
+      const job = track("the voice model");
+      try { await fetchCached(url, VOICE_KEY, job.progress); } finally { job.done(); }
+      voiceModel = await Voice.load(await models(), url, { device: choice.device });
     } catch (e) {
       $("status").innerHTML = "";
       const err = document.createElement("span");
@@ -411,7 +447,8 @@ const HUB: Record<string, string> = {
   q4: "https://huggingface.co/rjwittams/cohere-transcribe-2-nano-onnx-q4/resolve/main/",
   "large-q4": "https://huggingface.co/rjwittams/cohere-transcribe-2-onnx-q4/resolve/main/",
 };
-const VOICE_HUB = "https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM/resolve/main/voxceleb_resnet34_LM.onnx";
+const VOICE_HUB = "https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM/resolve/main/voxceleb_resnet34_LM.onnx", VOICE_BYTES = 26_530_309;
+const voiceUrl = () => (localModels ? "models/wespeaker/voxceleb_resnet34_LM.onnx" : VOICE_HUB);
 const devHost = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\]|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|.+\.local)$/.test(location.hostname);
 const localModels = params.get("models") ? params.get("models") === "local" : devHost;
 const modelDir = (id: string) => (localModels || !HUB[id] ? `models/${id}/` : HUB[id]);
@@ -425,7 +462,13 @@ $("engineName").textContent = modelName(choice.model);
 function withModel(then: () => void) {
   if (asr) return then();
   afterLoad = then;
-  if (modelWait === "click") loadModel();
+  if (modelWait !== "click") return; // loading already, or still checking: then runs once it's ready
+  const name = modelName(choice.model);
+  ask($("start"), null, `Download ${name}?`, "Transcribing needs the speech model. It runs on this device, so it downloads once, from Hugging Face.",
+    [{ name: `${name} speech model`, bytes: modelBytes }]).then((ok) => {
+    if (!ok) afterLoad = null;
+    else if (modelWait === "click") loadModel();
+  });
 }
 /** Where the models run: a worker, or the page (?models-in=page|worker to choose). Started on first use. */
 let modelsP: Promise<Models> | null = null;
@@ -440,7 +483,9 @@ let t0 = 0, modelBytes = -1; // what's left to download (-1: not known)
 function loadModel() {
   modelWait = "loading";
   updateButtons();
-  $("modelStatus").textContent = `Loading ${modelName(choice.model)}…`;
+  // a known download shows on the progress line; otherwise (stored, or not known) this line and the bar say how it goes
+  const job = modelBytes > 0 ? track(modelName(choice.model)) : null;
+  $("modelStatus").textContent = job ? `Downloading ${modelName(choice.model)}. This happens once; afterwards it loads from this device.` : `Loading ${modelName(choice.model)}…`;
   t0 = performance.now();
   models().then((m) => Speech.load(m, {
   model: choice.model,
@@ -449,11 +494,14 @@ function loadModel() {
   decoderDevice: choice.decoder,
   encoder: choice.encoder,
   onProgress: (got, total) => {
+    if (job) return job.progress(got, total);
     if (!modelBytes) return; // all stored here: "Loading…" says it
-    $("modelStatus").textContent = `Downloading ${modelName(choice.model)}: ${Math.round(got / 1e6)}${total ? ` of ${Math.round(total / 1e6)}` : ""} MB. This happens once; afterwards it loads from this device.`;
+    // not known whether it's stored (just chosen, or development files): neither "downloading" nor not
+    $("modelStatus").textContent = `Loading ${modelName(choice.model)}: ${Math.round(got / 1e6)}${total ? ` of ${Math.round(total / 1e6)}` : ""} MB…`;
     if (total) $("modelBar").style.width = `${(100 * got) / total}%`;
   },
 })).then((s) => {
+  job?.done();
   asr = s;
   const t = s.info;
   $("modelBar").style.width = "100%";
@@ -477,6 +525,7 @@ function loadModel() {
   afterLoad = null;
   if (then) then(); else fromLink();
 }).catch((e) => {
+  job?.done();
   console.error(e);
   $("modelStatus").innerHTML = "";
   const err = document.createElement("span");
@@ -498,7 +547,7 @@ function loadModel() {
   updateButtons();
   const st = $("modelStatus"), now = document.createElement("button");
   const size = bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.round(bytes / 1e6)} MB`;
-  st.textContent = `${modelName(choice.model)} (${size}) downloads when you first transcribe, then stays on this device. `;
+  st.textContent = `${modelName(choice.model)} (${size}) isn't on this device yet. `;
   now.className = "again";
   now.textContent = "Download now";
   now.onclick = () => { if (modelWait === "click") loadModel(); };
@@ -630,10 +679,9 @@ for (const r of document.querySelectorAll<HTMLInputElement>("input[name=pace]"))
 $("start").onclick = () => {
   if (!asr) { // the first use downloads the model; media carries on once it's ready, sources need another click
     if (modelWait !== "click") return;
-    if (source !== "media") afterLoad = () => { $("modelStatus").append(` Press ${$("start").textContent} to begin.`); };
-    else if (params.get("run") === "1") afterLoad = fromLink; // a link's example or episode, from its t
-    else afterLoad = () => { wantFrom = 0; startMedia(); };
-    return loadModel();
+    return withModel(source !== "media" ? () => { $("modelStatus").append(` Press ${$("start").textContent} to begin.`); }
+      : params.get("run") === "1" ? fromLink // a link's example or episode, from its t
+      : () => { wantFrom = 0; startMedia(); });
   }
   if (live) return toggleLive();
   if (source === "mic") return toggleLive(); // starts the microphone synchronously inside the click (iOS)
@@ -1270,6 +1318,91 @@ function readout() {
 }
 setInterval(readout, 1000);
 readout();
+
+// ---- downloads: one progress line, the header's total, and On this device -----------------------------------
+progressLine($("dl"), $("dlText"), $("dlBar"));
+const TR_BASE = REGISTRY.replace(/models\.json$/, ""); // every translation file is under it
+const KINDS = { speech: "var(--tape)", voices: "#8a63d2", translation: "#2f9e72", transcripts: "#c98a1b" };
+const modelOpts = () => ({ device: choice.device === "wasm" ? "wasm" as const : "auto" as const, decoderDevice: choice.decoder, encoder: choice.encoder });
+const fetching = (label: string, f: (p: (got: number, total: number) => void) => Promise<unknown>) => {
+  const job = track(label);
+  return f(job.progress).finally(job.done);
+};
+async function storeTotal() {
+  const have = await storedModels({ ...Object.fromEntries(MODELS.map((m) => [m.id, modelDir(m.id)])), voice: voiceUrl(), tr: TR_BASE, rt: RUNTIME_WASM });
+  const tx = await transcriptsSize().catch(() => ({ bytes: 0 }));
+  $("storeTotal").textContent = fmtBytes(Object.values(have).reduce((a, b) => a + b, 0) + tx.bytes);
+}
+onStoreChange(() => void storeTotal());
+storeTotal();
+async function storeGroups(): Promise<Group[]> {
+  const reg = await translationRegistry().catch(() => null), langs = LANGUAGES.filter((l) => l !== "en");
+  const dirs: Record<string, string> = { ...Object.fromEntries(MODELS.map((m) => [m.id, modelDir(m.id)])), voice: voiceUrl(), rt: RUNTIME_WASM };
+  if (reg) for (const l of langs) { dirs[`${l}-en`] = directionDir(reg, l, "en"); dirs[`en-${l}`] = directionDir(reg, "en", l); }
+  const [have, sizes, tx] = await Promise.all([
+    storedModels(dirs),
+    Promise.all(MODELS.map((m) => modelSize(modelDir(m.id), modelOpts()).catch(() => 0))),
+    transcriptsSize().catch(() => ({ count: 0, bytes: 0 })),
+  ]);
+  const speech: Item[] = MODELS.map((m, i) => ({
+    id: m.id, name: m.name, bytes: have[m.id] || sizes[i], stored: !!have[m.id],
+    // (a download that was stopped keeps the files it finished; more than the size is other versions' files)
+    sub: have[m.id] && sizes[i] && have[m.id] < sizes[i] * 0.95 ? `Partly downloaded: ${fmtBytes(have[m.id])} of ${fmtBytes(sizes[i])}. ${m.why}` : m.why,
+    tag: m.id === choice.model ? (asr ? "In use" : "Chosen") : undefined,
+    remove: () => deleteStoredModel(modelDir(m.id)),
+    get: () => fetching(m.name, (p) => fetchModel(modelDir(m.id), modelOpts(), p)),
+  }));
+  const voiceAbs = new URL(voiceUrl(), location.href).href, named = Speakers.saved();
+  const voices: Item[] = [{
+    id: "voice", name: "Voice model", sub: "Tells speakers apart (WeSpeaker ResNet34)", bytes: have.voice || VOICE_BYTES, stored: !!have.voice,
+    remove: () => deleteStoredModel(voiceAbs),
+    get: () => fetching("the voice model", (p) => fetchCached(voiceAbs, VOICE_KEY, p)),
+  }];
+  if (named.length) voices.push({
+    id: "named", name: `${named.length} named ${named.length === 1 ? "voice" : "voices"}`, sub: "Voice prints of people you named: biometric data",
+    bytes: (localStorage.getItem("voices") || "").length || 1e3, stored: true, verb: "Forget all",
+    remove: async () => { for (const v of named) Speakers.forget(v.name); voicesReadout(); },
+  });
+  const translation: Item[] = [{
+    id: "rt", name: "Translation runtime", sub: "Used by every language", bytes: have.rt || RUNTIME_BYTES, stored: !!have.rt,
+    remove: () => deleteStoredModel(RUNTIME_WASM),
+    get: () => fetching("the translation runtime", (p) => fetchCached(RUNTIME_WASM, RUNTIME_HASH, p)),
+  }];
+  if (reg) {
+    const pairs = langs.map((l) => {
+      const ways = ([[l, "en"], ["en", l]] as const).map(([a, z]) => ({ a, z, e: pickEntry(reg, a, z) })).filter((w) => w.e);
+      const stored = ways.reduce((s, w) => s + (have[`${w.a}-${w.z}`] || 0), 0);
+      return {
+        id: `tr-${l}`, name: `${names.of(l)} and English`, sub: ways.length < 2 ? "One direction only" : undefined,
+        bytes: stored || ways.reduce((s, w) => s + entryBytes(w.e!), 0), stored: stored > 0,
+        tag: trSel.value === l ? "In use" : undefined,
+        remove: async () => { for (const w of ways) await deleteStoredModel(directionDir(reg, w.a, w.z)); },
+        get: () => fetching(`the ${names.of(l)} translation`, async (p) => {
+          const files = ways.flatMap((w) => Object.values(w.e!.files));
+          const total = files.reduce((s, f) => s + (f!.size || 0), 0);
+          let before = 0;
+          for (const f of files) { await fetchCached(fileUrl(reg, f!), fileKey(f!), (g) => p(before + g, total)); before += f!.size || 0; }
+        }),
+      } satisfies Item;
+    });
+    translation.push(...pairs.filter((x) => x.stored), ...pairs.filter((x) => !x.stored));
+  }
+  const groups: Group[] = [
+    { name: "Speech models", color: KINDS.speech, items: speech },
+    { name: "Voices", color: KINDS.voices, items: voices },
+    { name: "Translation", color: KINDS.translation, items: translation,
+      note: reg ? undefined : "The list of translation models couldn't be read just now, so only the runtime is shown." },
+  ];
+  if (tx.count) groups.push({ name: "Transcripts", color: KINDS.transcripts, items: [{
+    id: "tx", name: `${tx.count} saved ${tx.count === 1 ? "transcript" : "transcripts"}`, sub: "The latest 40 are kept", bytes: tx.bytes, stored: true,
+    verb: "Delete all", remove: forgetAllTranscripts,
+  }] });
+  return groups;
+}
+const storePanel = new StorePanel($<HTMLDialogElement>("store"), storeGroups);
+$("storeBtn").onclick = () => storePanel.open();
+$("storeClose").onclick = () => $<HTMLDialogElement>("store").close();
+$("store").addEventListener("close", () => storeChanged());
 
 // ---- engine dialog ----------------------------------------------------------------------------------------
 $("engineBtn").onclick = async () => {

@@ -3,6 +3,8 @@
 
 export const LANGUAGES = ["ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh"];
 export const CACHE_NAME = "cohere-transcribe-web-v1";
+/** The key the voice model is stored under on this device (a new file needs a new key). */
+export const VOICE_KEY = "wespeaker-resnet34-LM";
 
 export type Device = "webgpu" | "wasm";
 /** Where the decoder runs: an ONNX Runtime session on a device, or the hand-written WebGPU decoder. */
@@ -20,7 +22,7 @@ export interface Manifest { files: Record<string, { sha256: string; size?: numbe
 // then the Cache API. A "<name>.ok" marker holding the byte length is written after the data, so
 // an interrupted write is never mistaken for a complete file.
 // Stored copies are keyed by the file's hash from the model's manifest.json, so a republished model is fetched again.
-const storePath = (url: string) => new URL(url, location.href).pathname.replace(/[^\w.-]+/g, "_");
+export const storePath = (url: string) => new URL(url, location.href).pathname.replace(/[^\w.-]+/g, "_");
 export const storeName = (url: string, hash: string) => `${CACHE_NAME}_${hash.slice(0, 16)}_` + storePath(url);
 
 /** Delete stored files of the model under `dirUrl` that its current manifest no longer references (old versions);
@@ -31,15 +33,22 @@ export async function pruneStore(keep: Set<string>, dirUrl: string) {
   const prefix = storePath(dirUrl);
   try {
     for await (const name of dir.keys()) {
-      if (name.startsWith(CACHE_NAME) && stripName(name).startsWith(prefix) && !keep.has(name.replace(/\.ok$/, "")))
+      if (under(name, prefix) && !keep.has(name.replace(/\.ok$/, "")))
         await dir.removeEntry(name).catch(() => {});
     }
   } catch { /* keys() unsupported: leave it */ }
 }
 
-const stripName = (name: string) => name.replace(/\.ok$/, "").slice(CACHE_NAME.length + 18); // drop the prefix and hash
+/** Whether a stored file (or its .ok marker) is under `prefix` (a storePath). Names are CACHE_NAME, "_", the key's first
+ * 16 characters (fewer if it's shorter: the translation runtime's is), "_", then the path. */
+export function under(name: string, prefix: string) {
+  if (!name.startsWith(CACHE_NAME + "_")) return false;
+  const rest = name.replace(/\.ok$/, "").slice(CACHE_NAME.length + 1);
+  for (let k = 1; k <= 16 && k < rest.length; k++) if (rest[k] === "_" && rest.startsWith(prefix, k + 1)) return true;
+  return false;
+}
 
-/** Bytes stored on this device per model, given each model's directory URL: { q4: 300e6, "large-q4": 1.3e9 }. */
+/** Bytes stored on this device per item, given each item's directory (or file) URL: { q4: 300e6, "large-q4": 1.3e9 }. */
 export async function storedModels(dirs: Record<string, string>): Promise<Record<string, number>> {
   const dir = await opfsDir(), out: Record<string, number> = {};
   if (!dir) return out;
@@ -47,7 +56,7 @@ export async function storedModels(dirs: Record<string, string>): Promise<Record
   try {
     for await (const [name, handle] of dir.entries()) {
       if (!name.startsWith(CACHE_NAME) || name.endsWith(".ok")) continue;
-      const id = prefixes.find(([, p]) => stripName(name).startsWith(p))?.[0];
+      const id = prefixes.find(([, p]) => under(name, p))?.[0];
       if (id) out[id] = (out[id] || 0) + (await (handle as FileSystemFileHandle).getFile()).size; // only files are stored
     }
   } catch { /* entries() unsupported */ }
@@ -71,10 +80,33 @@ export function pickFiles(manifest: Manifest, webgpu: GPUAdapter | null, decoder
 
 /** What loading the model under `dir` would download on this device, without downloading it: the bytes still to
  * fetch (0 when every file is stored here already). Fetches only its manifest. */
-export async function modelDownload(dir: string, { device = "auto", decoderDevice = null, encoder = null }: { device?: "auto" | Device; decoderDevice?: DecoderDevice | null; encoder?: "fp16" | "fp32" | null } = {}) {
+type ModelOpts = { device?: "auto" | Device; decoderDevice?: DecoderDevice | null; encoder?: "fp16" | "fp32" | null };
+async function modelFiles(dir: string, { device = "auto", decoderDevice = null, encoder = null }: ModelOpts) {
   const webgpu = device !== "wasm" && "gpu" in navigator ? await navigator.gpu.requestAdapter().catch(() => null) : null;
   const manifest: Manifest = await (await fetch(`${dir}manifest.json`, { cache: "no-store" })).json();
-  const { files } = pickFiles(manifest, webgpu, decoderDevice ?? null, encoder ?? null);
+  return { manifest, files: pickFiles(manifest, webgpu, decoderDevice ?? null, encoder ?? null).files };
+}
+
+/** The bytes of the model under `dir` this device would load, in all. */
+export async function modelSize(dir: string, opts: ModelOpts = {}) {
+  const { manifest, files } = await modelFiles(dir, opts);
+  return files.reduce((a, f) => a + (manifest.files[f].size || 0), 0);
+}
+
+/** Downloads (without loading) the files of the model under `dir` that this device would load. */
+export async function fetchModel(dir: string, opts: ModelOpts = {}, onProgress?: ProgressFn) {
+  const { manifest, files } = await modelFiles(dir, opts);
+  const total = files.reduce((a, f) => a + (manifest.files[f].size || 0), 0);
+  let before = 0;
+  for (const f of files) {
+    await fetchCached(`${dir}${f}`, manifest.files[f].sha256, (g) => onProgress?.(before + g, total));
+    before += manifest.files[f].size || 0;
+  }
+}
+
+/** The bytes of the model under `dir` that this device would load and doesn't have yet. */
+export async function modelDownload(dir: string, opts: ModelOpts = {}) {
+  const { manifest, files } = await modelFiles(dir, opts);
   const opfs = await opfsDir();
   let cache: Cache | null = null;
   try { cache = await caches.open(CACHE_NAME); } catch { /* no Cache API */ }
@@ -95,12 +127,12 @@ export async function modelDownload(dir: string, { device = "auto", decoderDevic
   return bytes;
 }
 
-/** Delete every stored file of the model under `dirUrl` (it downloads again next time it's used). */
+/** Delete every stored file under `dirUrl` (a model's directory, or one file's URL): it downloads again when next used. */
 export async function deleteStoredModel(dirUrl: string): Promise<void> {
   const dir = await opfsDir();
   if (!dir) return;
   const prefix = storePath(dirUrl);
-  for await (const name of dir.keys()) if (name.startsWith(CACHE_NAME) && stripName(name).startsWith(prefix)) await dir.removeEntry(name).catch(() => {});
+  for await (const name of dir.keys()) if (under(name, prefix)) await dir.removeEntry(name).catch(() => {});
 }
 
 async function opfsDir() {
@@ -151,8 +183,11 @@ export async function fetchCached(url: string, hash: string, onProgress?: Progre
   } catch {
     cache = null; // Cache API unavailable (e.g. insecure context)
   }
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
+  const host = new URL(url, location.href).host;
+  let res: Response;
+  // a failed request says only "Failed to fetch" (Chrome) or "Load failed" (Safari): say where it went
+  try { res = await fetch(url); } catch { throw new Error(`couldn't reach ${host}; this device may be offline`); }
+  if (!res.ok) throw new Error(`${host} answered ${res.status} ${res.statusText || "(an error)"}`.trim());
   const total = Number(res.headers.get("content-length")) || 0;
   const reader = res.body!.getReader();
   const parts: Uint8Array<ArrayBuffer>[] = [];

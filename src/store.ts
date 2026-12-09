@@ -128,3 +128,21 @@ export async function listTranscripts() {
 }
 
 export const forgetTranscript = (key: string) => tx("readwrite", (m, c) => { m.delete(key); c.delete(range(key)); });
+
+/** How many transcripts are saved, and roughly how much space they take (their JSON's length). */
+export async function transcriptsSize(): Promise<{ count: number; bytes: number }> {
+  const out = { count: 0, bytes: 0 };
+  await tx("readonly", (m, c) => {
+    m.count().onsuccess = function () { out.count = this.result; };
+    c.openCursor().onsuccess = function () {
+      const cur = this.result;
+      if (!cur) return;
+      out.bytes += JSON.stringify(cur.value).length;
+      cur.continue();
+    };
+  });
+  return out;
+}
+
+/** Deletes every saved transcript. */
+export const forgetAllTranscripts = () => tx("readwrite", (m, c) => { m.clear(); c.clear(); });

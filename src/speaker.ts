@@ -4,6 +4,7 @@
 import * as ort from "./ort.ts";
 import { fbank, NMEL } from "./fbank.ts";
 import { exclusive } from "./ortlock.ts";
+import { fetchCached, VOICE_KEY } from "./modelstore.ts";
 import type { VoiceEmbedder } from "./types.ts";
 
 export class VoiceModel implements VoiceEmbedder {
@@ -16,7 +17,7 @@ export class VoiceModel implements VoiceEmbedder {
     const providers = device === "webgpu" ? ["webgpu", "wasm"] : ["wasm"];
     // fetch first, then build the session in the model queue: ONNX Runtime's WebGPU backend fails if two sessions
     // are created at once (the speech model may be loading too)
-    const bytes = new Uint8Array(await (await fetch(url)).arrayBuffer());
+    const { buf: bytes } = await fetchCached(url, VOICE_KEY); // kept on this device, like the speech models
     m.session = await exclusive(() => ort.InferenceSession.create(bytes, { executionProviders: providers, logSeverityLevel: 3 }));
     return m;
   }
