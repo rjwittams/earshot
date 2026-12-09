@@ -127,12 +127,16 @@ test("who is who comes back from state() as it was left, without the voice model
   const s = segs(3);
   await a.label(s, audioOf);
   a.rename(1, "Bob");
-  const kept = JSON.parse(JSON.stringify(a.state())); // as IndexedDB keeps it
+  const kept = structuredClone(a.state()); // as IndexedDB keeps it
   const b = new Speakers(null);
   b.restore(kept);
   assert.deepEqual(s.map((x) => x.words[0].speaker), [0, 1, 0]);
   assert.equal(b.nameOf(1), "Bob");
   assert.equal(b.nameOf(0), "Speaker 1");
+  // each phrase's print came back too
+  assert.deepEqual(b.phrasePrints().spans, [0, 2, 3, 5, 6, 8]);
+  assert.equal(b.phrasePrints().prints.length, 3 * 256);
+  assert.equal(b.phrasePrints().prints[256 * 1 + 5], 1); // the second phrase: Bob
   await b.label(segs(1), audioOf); // nothing to label with yet: left as it is
   assert.equal(b.clusters.length, 2);
 });

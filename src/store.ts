@@ -145,7 +145,7 @@ export const forgetTranscript = (key: string) => tx("readwrite", (m, c, sp) => {
 export const saveSpeakers = (key: string, speakers: SavedSpeakers) =>
   tx("readwrite", (m, c, sp) => { m.getKey(key).onsuccess = function () { if (this.result !== undefined) sp.put({ key, ...speakers }); }; });
 
-/** How many transcripts are saved, and roughly how much space they take (their JSON's length). */
+/** How many transcripts are saved, and roughly how much space they take (their JSON's length, voice prints at their size). */
 export async function transcriptsSize(): Promise<{ count: number; bytes: number }> {
   const out = { count: 0, bytes: 0 };
   await tx("readonly", (m, c, sp) => {
@@ -153,7 +153,8 @@ export async function transcriptsSize(): Promise<{ count: number; bytes: number 
     for (const st of [c, sp]) st.openCursor().onsuccess = function () {
       const cur = this.result;
       if (!cur) return;
-      out.bytes += JSON.stringify(cur.value).length;
+      let packed = 0; // typed arrays (voice prints) at their own size, not as JSON
+      out.bytes += JSON.stringify(cur.value, (_, v) => (ArrayBuffer.isView(v) ? ((packed += v.byteLength), 0) : v)).length + packed;
       cur.continue();
     };
   });

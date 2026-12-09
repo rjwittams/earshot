@@ -56,7 +56,16 @@ export interface Cluster {
 }
 
 /** Who was who in one recording, kept with its transcript (store.ts) so it reopens as it was left. */
-export interface SpeakerState { clusters: (Omit<Cluster, "sum"> & { sum: number[] })[]; lastSpeaker: number | null }
+export interface SpeakerState {
+  clusters: (Omit<Cluster, "sum"> & { sum: number[] })[];
+  lastSpeaker: number | null;
+  /** each phrase's voice print (kept since Dec 2026) */
+  phrases?: PhrasePrints;
+}
+/** The voice print of every phrase that got one, packed: spans [t0, t1, t0, t1, ...] (s), prints DIM floats each,
+ * in the same order. Who said a phrase is read from its words, which can be corrected after. */
+export interface PhrasePrints { spans: number[]; prints: Float32Array }
+const DIM = 256;
 
 /** Someone a speaker sounds like: a saved voice (name) or another speaker of this recording (id). */
 export type Suggestion = { name: string; id?: undefined; sim: number } | { id: number; name?: undefined; sim: number };
@@ -94,14 +103,29 @@ export class Speakers {
     this.model = model;
     this.reset();
   }
-  reset() { this.clusters = []; this.version = 0; this.lastSpeaker = null; this.guesses = []; this.guessStats = { agree: 0, total: 0 }; }
+  /** every phrase's print, for regrouping, splitting and the map; prints grow by doubling */
+  phraseSpans!: number[];
+  phraseData!: Float32Array;
+  reset() { this.phraseSpans = []; this.phraseData = new Float32Array(0); this.clusters = []; this.version = 0; this.lastSpeaker = null; this.guesses = []; this.guessStats = { agree: 0, total: 0 }; }
   /** Who is who now, to keep with the transcript. */
-  state(): SpeakerState { return { clusters: this.clusters.map((c) => ({ ...c, sum: Array.from(c.sum) })), lastSpeaker: this.lastSpeaker }; }
+  state(): SpeakerState {
+    return { clusters: this.clusters.map((c) => ({ ...c, sum: Array.from(c.sum) })), lastSpeaker: this.lastSpeaker, phrases: this.phrasePrints() };
+  }
+  /** The prints of the phrases labelled so far (a copy). */
+  phrasePrints(): PhrasePrints { return { spans: [...this.phraseSpans], prints: this.phraseData.slice(0, (this.phraseSpans.length / 2) * DIM) }; }
+  /** Keep a phrase's print. */
+  keepPrint(t0: number, t1: number, print: Float32Array) {
+    const n = this.phraseSpans.length / 2;
+    if ((n + 1) * DIM > this.phraseData.length) { const d = new Float32Array(Math.max(64, n * 2) * DIM); d.set(this.phraseData); this.phraseData = d; }
+    this.phraseData.set(print.subarray(0, DIM), n * DIM);
+    this.phraseSpans.push(t0, t1);
+  }
   /** Back to who was who when state() was taken (the words keep their own labels). */
   restore(st: SpeakerState) {
     this.reset();
     this.clusters = st.clusters.map((c) => ({ ...c, sum: Float32Array.from(c.sum) }));
     this.lastSpeaker = st.lastSpeaker;
+    if (st.phrases) { this.phraseSpans = [...st.phrases.spans]; this.phraseData = Float32Array.from(st.phrases.prints); }
     this.version++;
   }
 
@@ -320,11 +344,13 @@ export class Speakers {
       for (const p of ps) {
         if (p.end - p.start < MIN_PHRASE_S) continue;
         const print = await model.embed(audioOf(Math.max(0, p.start - 0.05), p.end + 0.05));
+        this.keepPrint(p.start, p.end, print);
         p.speaker = this.assign(print);
       }
       for (const p of ps) { // short phrases: the closest speaker heard so far, if there is one
         if (p.speaker != null || p.end - p.start < SHORT_PHRASE_S || !this.clusters.some((c) => c.n > 0)) continue;
         const print = await model.embed(audioOf(Math.max(0, p.start - 0.05), p.end + 0.05));
+        this.keepPrint(p.start, p.end, print);
         p.speaker = this.closest(print);
       }
       // short phrases: the speaker before them, else after, else the last one heard
