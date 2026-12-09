@@ -1,0 +1,386 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Earshot: going through the voices (mockup)</title>
+<meta name="claude:search" content="A mockup of a walkthrough in a browser transcription page: after a recording is split into speakers, it steps through each one with short clips to play, so they can be named, confirmed, merged with another speaker, or marked as someone doing a voice. Interactive: the steps, play buttons, suggestions and actions work. Looks like the app itself: grey paper, white cards, blue accent.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Recursive:slnt,wght,CASL,MONO@-15..0,300..900,0..1,0..1&display=swap" rel="stylesheet">
+<style>
+/* Same voice and parts as downloads.html: a mockup of the app, captions left, the working thing right. */
+:root { color-scheme: light dark;
+  --paper: light-dark(#f1f2f4, #121417); --card: light-dark(#fff, #1a1d21); --ink: light-dark(#202326, #e8eaed);
+  --graphite: light-dark(#5f6670, #9aa1ab); --rule: light-dark(#d9dce1, #2c3036); --tape: light-dark(#2b59c3, #7fa2f0);
+  --tape-soft: light-dark(#e4ebf8, #1f2a40); --signal: light-dark(#d33a2c, #f0675a); --on-tape: light-dark(#fff, #0d1424);
+  --spk0: light-dark(#2b59c3, #7fa2f0); --spk1: light-dark(#b45309, #f0a350); --spk2: light-dark(#0f766e, #4fc4b4);
+  --spk3: light-dark(#7c3aed, #b69cf5); --spk4: light-dark(#be185d, #f07fb4);
+  --font: "Recursive", ui-sans-serif, system-ui, sans-serif; }
+* { box-sizing: border-box; min-width: 0 }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 400 15px/1.5 var(--font); overflow-x: clip }
+.wrap { max-width: 1120px; margin: 0 auto; padding: clamp(24px, 4vw, 48px) max(4vw, 16px) 64px }
+h1 { font-size: 34px; line-height: 1.1; margin: 0 0 8px; font-variation-settings: "CASL" .6; text-wrap: balance }
+.intro { color: var(--graphite); max-width: 66ch; margin: 0 0 32px }
+.row { display: grid; grid-template-columns: minmax(0, 300px) minmax(0, 1fr); gap: 32px; padding: 28px 0; border-top: 1px solid var(--rule) }
+.row h2 { font-size: 19px; margin: 0 0 6px; font-variation-settings: "CASL" .6 }
+.row p { margin: 0 0 8px; color: var(--graphite) }
+.row p b { color: var(--ink); font-weight: 600 }
+@media (max-width: 760px) { .row { grid-template-columns: minmax(0, 1fr); gap: 14px } }
+.btn { font: inherit; color: inherit; border: 1px solid var(--rule); background: var(--card); border-radius: 8px; padding: 7px 13px; cursor: pointer; min-height: 36px }
+.btn:hover { border-color: var(--graphite) }
+.btn:focus-visible, .chip:focus-visible, input:focus-visible, .case:focus-visible { outline: 2px solid var(--tape); outline-offset: 2px }
+.btn.primary { background: var(--tape); border-color: var(--tape); color: var(--on-tape); font-weight: 600 }
+.btn.quiet { border-color: transparent; background: none; color: var(--graphite) }
+.btn.small { padding: 3px 10px; min-height: 28px; font-size: 13px }
+.stage { background: var(--paper); border: 1px solid var(--rule); border-radius: 14px; padding: 18px }
+.cap { font-size: 12.5px; color: var(--graphite); margin: 10px 2px 0 }
+kbd { font: 500 11.5px/1 var(--font); font-variation-settings: "MONO" 1; border: 1px solid var(--rule); border-bottom-width: 2px; border-radius: 4px; padding: 2px 5px; background: var(--card); color: var(--graphite) }
+
+/* entry: the line under the transcript's header */
+.tbar { background: var(--card); border: 1px solid var(--rule); border-radius: 12px; padding: 12px 16px }
+.tbar .top { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center }
+.tbar h3 { margin: 0; font-size: 16px; margin-right: auto }
+.who { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 10px; font-size: 14px }
+.tag { display: inline-flex; align-items: center; gap: 6px; border-radius: 999px; padding: 2px 10px; border: 1px solid color-mix(in srgb, var(--c) 45%, transparent); color: var(--c); background: color-mix(in srgb, var(--c) 9%, var(--card)); font-size: 13px; font-weight: 600 }
+.tag.unnamed { font-weight: 450 }
+.para { margin: 12px 0 0; font-size: 15px }
+.para .tag { margin-right: 6px }
+
+/* the walkthrough */
+.walk { background: var(--card); border: 1px solid var(--rule); border-radius: 14px; padding: 18px 20px; max-width: 680px; box-shadow: 0 8px 24px rgb(0 0 0 / .08) }
+.walk header { display: flex; align-items: center; gap: 10px; margin-bottom: 12px }
+.walk header h3 { margin: 0; font-size: 18px; font-variation-settings: "CASL" .6; margin-right: auto }
+.steps { display: flex; gap: 6px; flex-wrap: wrap; align-items: flex-start; margin-bottom: 6px }
+.grp { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; padding: 3px; border-radius: 14px; border: 1px dashed transparent }
+.grp.over { border-color: var(--tape); background: var(--tape-soft) }
+.grp .kid { display: flex; align-items: center; gap: 2px; padding-left: 10px; font-size: 12.5px; color: var(--graphite) }
+.grp .kid::before { content: "└"; margin-right: 2px }
+.grp .kid .chip { font-size: 12.5px; padding: 1px 8px }
+.grp .kid.voice .chip { border-style: dashed }
+.x { font: inherit; border: 0; background: none; color: var(--graphite); cursor: pointer; padding: 0 4px; font-size: 14px; line-height: 1 }
+.chip[draggable=true] { cursor: grab }
+.draghint { font-size: 12px; color: var(--graphite); margin: 0 0 12px }
+.dropask { border: 1px solid var(--tape); background: var(--tape-soft); border-radius: 10px; padding: 10px 12px; margin: 0 0 12px; font-size: 14px }
+.dropask h5 { margin: 0 0 8px; font-size: 14.5px }
+.dropask .two { display: grid; grid-template-columns: 1fr 1fr; gap: 8px }
+@media (max-width: 560px) { .dropask .two { grid-template-columns: 1fr } }
+.dropask .pick { border: 1px solid var(--rule); background: var(--card); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px }
+.dropask .pick p { margin: 0; color: var(--graphite); font-size: 13px }
+.dropask input { font: inherit; font-size: 14px; border: 1px solid var(--rule); border-radius: 6px; padding: 4px 8px; background: var(--card); color: var(--ink) }
+.cmp { width: 100%; border-collapse: collapse; font-size: 13.5px; margin-top: 14px; background: var(--card); border-radius: 10px; overflow: hidden }
+.cmp th, .cmp td { text-align: left; vertical-align: top; padding: 7px 10px; border-top: 1px solid var(--rule) }
+.cmp thead th { border-top: 0; background: var(--tape-soft) }
+.cmp tbody th { font-weight: 600; color: var(--graphite); width: 22% }
+.chip { font: inherit; font-size: 13px; display: inline-flex; gap: 6px; align-items: center; border-radius: 999px; padding: 3px 10px; cursor: pointer;
+  border: 1px solid var(--rule); background: var(--card); color: var(--graphite) }
+.chip i { width: 9px; height: 9px; border-radius: 50%; background: var(--c) }
+.chip[aria-current=step] { border-color: var(--c); color: var(--ink); background: color-mix(in srgb, var(--c) 10%, var(--card)) }
+.chip.done::after { content: "✓"; color: var(--c); font-weight: 700 }
+.spk { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; align-items: baseline }
+.spk h4 { margin: 0; font-size: 22px; font-variation-settings: "CASL" .6; color: var(--c) }
+.spk .stat { color: var(--graphite); font-size: 13.5px; font-variant-numeric: tabular-nums }
+.lane { margin: 10px 0 4px; height: 26px; border-radius: 6px; background: var(--paper); position: relative; overflow: hidden }
+.lane b { position: absolute; top: 4px; bottom: 4px; border-radius: 2px; background: var(--c) }
+.lane b.other { background: var(--rule); top: 10px; bottom: 10px }
+.lane .ph { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--ink); display: none }
+.lanecap { display: flex; justify-content: space-between; font-size: 12px; color: var(--graphite); font-variant-numeric: tabular-nums }
+.clips { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 6px }
+.clip { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: center; padding: 8px 10px; border: 1px solid var(--rule); border-radius: 10px }
+.clip.moved { opacity: .45; text-decoration: line-through }
+.play { width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--rule); background: var(--card); color: var(--c); cursor: pointer; display: grid; place-items: center; position: relative }
+.play svg { width: 14px; height: 14px }
+.play.on { background: var(--c); color: var(--card); border-color: var(--c) }
+.clip q { quotes: "“" "”"; font-size: 14.5px }
+.clip .t { color: var(--graphite); font-size: 12px; font-variant-numeric: tabular-nums; display: block }
+.clip .notthem { font-size: 12.5px }
+.sug { margin: 14px 0 0; padding-top: 12px; border-top: 1px solid var(--rule) }
+.sug label { display: block; font-size: 13px; color: var(--graphite); margin-bottom: 6px }
+.namebox { display: flex; gap: 8px }
+.namebox input { flex: 1; font: inherit; font-size: 16px; border: 1px solid var(--rule); border-radius: 8px; padding: 7px 10px; background: var(--card); color: var(--ink) }
+.opts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px }
+.opt { font: inherit; font-size: 13.5px; display: inline-flex; align-items: baseline; gap: 6px; border: 1px solid var(--rule); background: var(--card); color: var(--ink); border-radius: 8px; padding: 4px 10px; cursor: pointer }
+.opt:hover { border-color: var(--graphite) }
+.opt small { color: var(--graphite); font-variant-numeric: tabular-nums }
+.opt kbd { margin-left: 2px }
+.opt.voice { border-style: dashed }
+.recog { background: var(--tape-soft); border-radius: 10px; padding: 10px 12px; margin-top: 12px; font-size: 14.5px }
+.recog b { color: var(--c) }
+.foot { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 14px }
+.foot .keys { margin-left: auto; font-size: 12px; color: var(--graphite); display: flex; gap: 10px; flex-wrap: wrap }
+.toast { margin-top: 10px; font-size: 13.5px; color: var(--graphite); min-height: 1.5em }
+
+.cases { display: grid; gap: 8px; margin-top: 10px }
+.case { text-align: left; font: inherit; color: inherit; background: none; border: 1px solid transparent; border-radius: 10px; padding: 8px 10px; cursor: pointer }
+.case:hover { border-color: var(--rule) }
+.case[aria-pressed=true] { background: var(--card); border-color: var(--rule) }
+.case b { display: block; font-weight: 600 }
+.case span { color: var(--graphite); font-size: 14px }
+
+.sum { background: var(--card); border: 1px solid var(--rule); border-radius: 14px; padding: 18px 20px; max-width: 560px }
+.sum h3 { margin: 0 0 10px; font-size: 18px }
+.sum dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; margin: 0; font-size: 14.5px; align-items: center }
+.sum dd { margin: 0; color: var(--graphite) }
+.sum .saved { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--rule); font-size: 13.5px; color: var(--graphite) }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important } }
+</style>
+</head>
+<body>
+<main class="wrap">
+  <h1>Going through the voices</h1>
+  <p class="intro">After a recording is split into speakers, one card steps through them, biggest first. You hear a few
+    short clips of each speaker, then name them, confirm a name Earshot recognised, merge them with someone already
+    named, or mark them as someone doing a voice. The example is a made-up podcast with two hosts and a guest.</p>
+
+  <section class="row">
+    <div>
+      <h2>Where it starts</h2>
+      <p>Under the transcript's header, once speakers are labelled: who was found and how many are named. <b>Go through
+        them</b> opens the card. Clicking a speaker's tag in the transcript opens it at that speaker.</p>
+      <p>Nothing pops up by itself. It's offered, not required.</p>
+    </div>
+    <div class="stage">
+      <div class="tbar">
+        <div class="top"><h3>Transcript</h3><button class="btn primary small" data-open>Go through them</button></div>
+        <div class="who"><span>5 speakers, 1 named:</span>
+          <span class="tag" style="--c:var(--spk0)">Maya</span><span class="tag unnamed" style="--c:var(--spk1)">Speaker 2</span>
+          <span class="tag unnamed" style="--c:var(--spk2)">Speaker 3</span><span class="tag unnamed" style="--c:var(--spk3)">Speaker 4</span>
+          <span class="tag unnamed" style="--c:var(--spk4)">Speaker 5</span></div>
+        <p class="para"><span class="tag unnamed" style="--c:var(--spk1)">Speaker 2</span>So the question everyone asked us after last week was, why a field and not a garden?</p>
+      </div>
+      <p class="cap">Maya was recognised from a saved voice, so she's named already. The card still asks you to confirm her.</p>
+    </div>
+  </section>
+
+  <section class="row">
+    <div>
+      <h2>One speaker at a time</h2>
+      <p>Each step shows where the speaker talks across the whole recording, and three clips: their longest turn, their
+        first, and one picked at random (<b>Another</b> plays more). Their print is compared with your saved voices and
+        with the other speakers here, and the closest come up as suggestions.</p>
+      <p>Try the cases:</p>
+      <div class="cases" id="cases"></div>
+    </div>
+    <div class="stage">
+      <div class="walk" id="walk" aria-live="polite"></div>
+      <p class="cap">Keys: <kbd>Space</kbd> plays the next clip, <kbd>1</kbd>–<kbd>4</kbd> picks a suggestion,
+        <kbd>Enter</kbd> saves the name typed, <kbd>→</kbd> skips. A clip that's someone else's moves with <b>Not them</b>.
+        Without a mouse, <b>Same as</b> and <b>Doing a voice…</b> do what dragging does.</p>
+    </div>
+  </section>
+
+  <section class="row">
+    <div>
+      <h2>Someone doing a voice</h2>
+      <p>An impression, a character in a story, or a quote read out in an accent often splits off as a speaker of its own.
+        Drag its chip under the person who did it and choose <b>Doing a voice</b>, naming the character if you like.</p>
+      <p>That's different from <b>Same person</b> (one voice split in two), and from a clip of the real person played on
+        the show, which is just another speaker, named normally.</p>
+    </div>
+    <div class="stage">
+      <div class="tbar">
+        <p class="para" style="margin:0"><span class="tag" style="--c:var(--spk1)">Tom</span>And then the commentator
+          goes, <span style="border-bottom:2px dotted var(--spk1)" title="Tom, doing a voice">“and he’s through, he’s through, it’s over the fence!”</span>
+          which is not, I promise you, how anyone talks about compost.</p>
+      </div>
+      <p class="cap">A dotted underline marks words said in a voice. Pointing at them says whose, and as whom.</p>
+      <table class="cmp">
+        <thead><tr><th></th><th>Same person</th><th>Doing a voice</th></tr></thead>
+        <tbody>
+          <tr><th>Words go to</th><td>Tom</td><td>Tom, shown as Tom (as a commentator)</td></tr>
+          <tr><th>Recognised later</th><td>As Tom</td><td>As Tom doing that voice, never as Tom himself, nor as whoever is imitated</td></tr>
+          <tr><th>Saved print</th><td>Added to Tom's voice</td><td>Kept apart, as “Tom as a commentator”; never mixed into Tom's own</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="row">
+    <div>
+      <h2>At the end</h2>
+      <p>What changed, and what was saved to this device. A voice print is biometric data, so the card says plainly
+        what's kept. Anything can be undone from Options, under Voices.</p>
+    </div>
+    <div class="stage">
+      <div class="sum" id="sum"></div>
+    </div>
+  </section>
+</main>
+
+<script>
+const PLAY = '<svg viewBox="0 0 14 14" aria-hidden="true"><path d="M3 1.5v11l9-5.5z" fill="currentColor"/></svg>';
+const STOP = '<svg viewBox="0 0 14 14" aria-hidden="true"><rect x="3" y="3" width="8" height="8" fill="currentColor"/></svg>';
+const DUR = 52 * 60;
+const fmt = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+const rnd = (seed) => () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+const turns = (seed, n, from = 0, to = DUR, len = 40) => { const r = rnd(seed); return Array.from({ length: n }, () => { const s = from + r() * (to - from); return [s, s + 6 + r() * len]; }); };
+
+const SPEAKERS = [
+  { id: 0, label: "Maya", c: "--spk0", mins: 19, phrases: 212, turns: turns(3, 70), recognised: { name: "Maya", sim: 0.71 },
+    clips: [["We said we'd only do one episode on soil, and here we are on the fourth.", 312], ["Welcome back to The Long Field.", 4], ["Priya, you said something before we started recording.", 1490]],
+    sug: [], case: "Recognised", caseText: "Named from a saved voice: confirm it, or say it's someone else." },
+  { id: 1, label: "Speaker 2", c: "--spk1", mins: 16, phrases: 180, turns: turns(7, 64),
+    clips: [["So the question everyone asked us after last week was, why a field and not a garden?", 95], ["And I'm Tom.", 9], ["I'd love to see the numbers on that, honestly.", 2210]],
+    sug: [["Tom", 0.58, "saved voice"], ["Toby", 0.44, "saved voice"]], case: "Someone new", caseText: "No saved voice is close: the best guesses are offered, and typing a name saves a new one." },
+  { id: 2, label: "Speaker 3", c: "--spk2", mins: 14, phrases: 151, turns: turns(11, 40, 600, 3000),
+    clips: [["The thing about clay is it holds everything, the good and the bad.", 1310], ["Thanks for having me.", 610], ["I'd push back a bit on that.", 2480]],
+    sug: [["Priya Shah", 0.47, "saved voice"]], case: "A guest", caseText: "Talks only in the middle of the recording. A saved voice is close, though not close enough to be named automatically." },
+  { id: 3, label: "Speaker 4", c: "--spk3", mins: 3, phrases: 22, turns: turns(17, 18, 600, 3000, 20),
+    clips: [["Mm, exactly, and that's the part nobody tells you.", 1830], ["Right.", 790], ["Yeah, the drainage is the whole story.", 2620]],
+    sug: [["Speaker 3", 0.63, "this recording"], ["Priya Shah", 0.45, "saved voice"]], case: "Split in two", caseText: "Short answers on a phone line, close to Speaker 3: one person split in two. Same as Speaker 3 merges them, or drag its chip onto Speaker 3's." },
+  { id: 4, label: "Speaker 5", c: "--spk4", mins: 0.4, phrases: 3, turns: turns(23, 3, 1900, 2100, 8),
+    clips: [["And he's through, he's through, it's over the fence!", 1934], ["What a moment for the parish!", 1950], ["Unbelievable scenes.", 2071]],
+    sug: [["Speaker 2", 0.39, "this recording"]], voice: true, case: "Doing a voice", caseText: "Three lines in a commentator's voice, close to no one. Drag its chip under Speaker 2 and choose Doing a voice." },
+];
+const state = SPEAKERS.map(() => ({ done: false, result: null, parent: null, rel: null, character: "" }));
+let at = 0, playing = null, timer = 0, dragging = null, asking = null; // asking: { from, to } after a drop
+
+const walk = document.getElementById("walk"), cases = document.getElementById("cases");
+SPEAKERS.forEach((s, i) => {
+  const b = document.createElement("button");
+  b.className = "case"; b.innerHTML = `<b>${s.case}</b><span>${s.caseText}</span>`;
+  b.onclick = () => go(i);
+  cases.append(b);
+});
+const nameOf = (i) => {
+  const st = state[i];
+  if (st.parent != null) return st.rel === "voice" ? `${nameOf(st.parent)} as ${st.character || "a voice"}` : nameOf(st.parent);
+  return st.result?.name || SPEAKERS[i].label;
+};
+const chipOf = (i, label) => `<button class="chip ${state[i].done ? "done" : ""}" style="--c:var(${SPEAKERS[i].c})" ${i === at ? 'aria-current="step"' : ""} data-go="${i}" draggable="true" data-drag="${i}"><i></i>${label}</button>`;
+function tree() {
+  return SPEAKERS.map((o, i) => i).filter((i) => state[i].parent == null).map((g) => `<div class="grp" data-drop="${g}">${chipOf(g, nameOf(g))}${
+    SPEAKERS.map((o, i) => i).filter((i) => state[i].parent === g).map((k) => `<span class="kid ${state[k].rel}">${chipOf(k, state[k].rel === "voice" ? `as ${state[k].character || "a voice"}` : `${SPEAKERS[k].label}, same person`)}<button class="x" data-detach="${k}" aria-label="Undo: ${SPEAKERS[k].label} on their own again">×</button></span>`).join("")
+  }</div>`).join("");
+}
+function dropAsk() {
+  if (!asking) return "";
+  const { from, to } = asking, a = SPEAKERS[from].label, b = nameOf(to);
+  return `<div class="dropask" role="group" aria-label="${a} under ${b}"><h5>${a}, under ${b}:</h5><div class="two">
+    <div class="pick"><button class="btn small" data-rel="same">Same person</button><p>One voice split in two. Recognised as ${b} from now on; the print joins ${b}'s voice.</p></div>
+    <div class="pick"><label style="font-size:13px">${b} doing a voice, as <input id="chr" placeholder="who or what (optional)"></label><button class="btn small" data-rel="voice">Doing a voice</button><p>Words go to ${b}, marked as a voice. The print is kept apart, never mixed into ${b}'s own.</p></div>
+  </div><div style="margin-top:8px"><button class="btn quiet small" data-cancel>Cancel</button></div></div>`;
+}
+function attach(from, to, rel, character) {
+  for (const k of SPEAKERS.keys()) if (state[k].parent === from) state[k].parent = to; // its own kids come along
+  Object.assign(state[from], { parent: to, rel, character, done: true, result: { name: nameOf(to) } });
+  asking = null;
+}
+
+function render() {
+  stop();
+  const s = SPEAKERS[at], st = state[at];
+  [...cases.children].forEach((b, i) => b.setAttribute("aria-pressed", String(i === at)));
+  const others = SPEAKERS.filter((o) => o.id !== s.id).flatMap((o) => o.turns);
+  walk.style.setProperty("--c", `var(${s.c})`);
+  walk.innerHTML = `
+    <header><h3>Who's who</h3><button class="btn quiet small" data-close>Done for now</button></header>
+    <nav class="steps" aria-label="Speakers">${tree()}</nav>
+    <p class="draghint">Drag a speaker onto another for the same person, or someone doing a voice.</p>
+    ${dropAsk()}
+    <div class="spk"><h4>${nameOf(at)}</h4><span class="stat">${s.mins < 1 ? "under a minute" : `${s.mins} min`}, ${s.phrases} phrases</span></div>
+    <div class="lane" role="img" aria-label="Where ${nameOf(at)} talks in the recording">${others.map(([a, b]) => `<b class="other" style="left:${(100 * a) / DUR}%;width:${(100 * (b - a)) / DUR}%"></b>`).join("")}${s.turns.map(([a, b]) => `<b style="left:${(100 * a) / DUR}%;width:${Math.max(0.3, (100 * (b - a)) / DUR)}%"></b>`).join("")}<span class="ph"></span></div>
+    <div class="lanecap"><span>0:00</span><span>${fmt(DUR)}</span></div>
+    <ul class="clips">${s.clips.map(([q, t], k) => `<li class="clip" data-k="${k}"><button class="play" aria-label="Play clip at ${fmt(t)}" data-play="${k}">${PLAY}</button><span><q>${q}</q><span class="t">${fmt(t)}</span></span><button class="btn quiet small notthem" data-move="${k}">Not them</button></li>`).join("")}</ul>
+    <div class="foot" style="margin-top:8px"><button class="btn small" data-another>Another clip</button></div>
+    ${s.recognised && !st.result?.rejected ? `
+      <div class="recog">Recognised as <b>${s.recognised.name}</b> from a saved voice (${s.recognised.sim.toFixed(2)} similar).</div>
+      <div class="foot"><button class="btn primary" data-confirm>That's ${s.recognised.name}</button><button class="btn" data-reject>It's someone else</button>
+        <span class="keys"><span><kbd>Enter</kbd> yes</span><span><kbd>→</kbd> skip</span></span></div>` : `
+      <div class="sug"><label for="nm">Who is this?</label>
+        <div class="namebox"><input id="nm" autocomplete="off" placeholder="A name" value="${st.result?.name && !st.result.merged ? st.result.name : ""}"><button class="btn primary" data-save>Name</button></div>
+        <div class="opts">${s.sug.map(([n, sim, from], k) => `<button class="opt" data-sug="${k}">${from === "this recording" ? `Same as ${n}` : n}<small>${sim.toFixed(2)}, ${from}</small><kbd>${k + 1}</kbd></button>`).join("")}
+          <button class="opt voice" data-voice>Doing a voice…</button></div>
+      </div>
+      <div class="foot"><button class="btn quiet" data-skip>Skip</button><span class="keys"><span><kbd>Space</kbd> play</span><span><kbd>1</kbd>–<kbd>${Math.max(1, s.sug.length)}</kbd> pick</span><span><kbd>→</kbd> skip</span></span></div>`}
+    <p class="toast" id="toast">${st.result?.note || ""}</p>`;
+}
+
+function stop() { clearInterval(timer); playing = null; walk.querySelectorAll(".play").forEach((p) => { p.classList.remove("on"); p.innerHTML = PLAY; }); const ph = walk.querySelector(".ph"); if (ph) ph.style.display = "none"; }
+function play(k) {
+  const was = playing; stop();
+  if (was === k) return;
+  const s = SPEAKERS[at], b = walk.querySelector(`[data-play="${k}"]`), ph = walk.querySelector(".ph");
+  playing = k; b.classList.add("on"); b.innerHTML = STOP;
+  let t = s.clips[k][1]; const end = t + 5;
+  ph.style.display = "block";
+  const tick = () => { ph.style.left = `${(100 * t) / DUR}%`; t += 0.25; if (t > end) stop(); };
+  tick(); timer = setInterval(tick, 250);
+}
+function finish(result) {
+  Object.assign(state[at], { done: true, result });
+  const next = state.findIndex((x) => !x.done);
+  if (next < 0) { renderSum(); at = Math.min(at + 1, SPEAKERS.length - 1); render(); document.getElementById("toast").textContent = result.note + " That's everyone."; return; }
+  const note = result.note; at = next; render(); document.getElementById("toast").textContent = note;
+}
+function go(i) { at = i; render(); }
+
+walk.addEventListener("click", (e) => {
+  const t = e.target.closest("button"); if (!t) return;
+  const s = SPEAKERS[at];
+  if (t.dataset.go) go(+t.dataset.go);
+  else if (t.dataset.play) play(+t.dataset.play);
+  else if (t.dataset.move) { t.closest(".clip").classList.add("moved"); t.replaceWith(Object.assign(document.createElement("span"), { className: "t", textContent: "moved to Speaker 2" })); }
+  else if ("another" in t.dataset) { const ul = walk.querySelector(".clips"); ul.append(ul.firstElementChild); }
+  else if ("confirm" in t.dataset) finish({ name: s.recognised.name, note: `${s.recognised.name} confirmed; her saved voice learns from this recording.` });
+  else if ("reject" in t.dataset) { state[at].result = { rejected: true }; render(); }
+  else if ("save" in t.dataset) { const n = walk.querySelector("#nm").value.trim(); if (n) finish({ name: n, note: `${n} saved as a new voice on this device.` }); else walk.querySelector("#nm").focus(); }
+  else if (t.dataset.sug) {
+    const [n, , from] = s.sug[+t.dataset.sug];
+    if (from === "this recording") { const j = SPEAKERS.findIndex((o) => o.label === n); attach(at, j, "same", ""); finish({ name: nameOf(j), merged: true, note: `Merged into ${nameOf(j)}: one person, split in two.` }); }
+    else finish({ name: n, note: `${n}: this recording's print added to their saved voice.` });
+  }
+  else if ("voice" in t.dataset) {
+    const opts = walk.querySelector(".opts");
+    opts.innerHTML = `<span style="font-size:13.5px;color:var(--graphite);align-self:center">Whose voice is it?</span>` +
+      SPEAKERS.filter((o) => o.id !== s.id).map((o) => `<button class="opt" data-voiceof="${o.id}" style="border-color:var(${o.c})">${nameOf(o.id)}</button>`).join("");
+  }
+  else if (t.dataset.voiceof) { asking = { from: at, to: +t.dataset.voiceof }; render(); walk.querySelector("#chr")?.focus(); }
+  else if (t.dataset.rel) {
+    const { from, to } = asking, rel = t.dataset.rel, chr = (walk.querySelector("#chr")?.value || "").trim();
+    attach(from, to, rel, rel === "voice" ? chr : "");
+    const n = nameOf(to);
+    at = from; finish({ name: nameOf(from), merged: rel === "same", voice: rel === "voice" ? n : null,
+      note: rel === "same" ? `${SPEAKERS[from].label} is ${n}: one person, split in two.` : `${SPEAKERS[from].label} is ${n} doing a voice${chr ? `, as ${chr}` : ""}. Kept apart from ${n}'s own voice.` });
+  }
+  else if ("cancel" in t.dataset) { asking = null; render(); }
+  else if (t.dataset.detach) { const k = +t.dataset.detach; Object.assign(state[k], { parent: null, rel: null, character: "", done: false, result: null }); render(); renderSum(); }
+  else if ("skip" in t.dataset) { const n = (at + 1) % SPEAKERS.length; at = n; render(); }
+  else if ("close" in t.dataset) walk.querySelector("#toast").textContent = "Closed. Go through them picks up where you left off.";
+});
+walk.addEventListener("dragstart", (e) => { const c = e.target.closest("[data-drag]"); if (!c) return; dragging = +c.dataset.drag; e.dataTransfer.setData("text/plain", c.textContent); e.dataTransfer.effectAllowed = "move"; });
+walk.addEventListener("dragover", (e) => { const g = e.target.closest("[data-drop]"); if (!g || dragging == null || +g.dataset.drop === dragging) return; e.preventDefault(); walk.querySelectorAll(".grp.over").forEach((x) => x.classList.remove("over")); g.classList.add("over"); });
+walk.addEventListener("dragleave", (e) => { const g = e.target.closest("[data-drop]"); if (g && !g.contains(e.relatedTarget)) g.classList.remove("over"); });
+walk.addEventListener("drop", (e) => { const g = e.target.closest("[data-drop]"); if (!g || dragging == null) return; e.preventDefault(); const to = +g.dataset.drop; if (to !== dragging) { asking = { from: dragging, to }; at = dragging; render(); } dragging = null; });
+walk.addEventListener("dragend", () => { dragging = null; walk.querySelectorAll(".grp.over").forEach((x) => x.classList.remove("over")); });
+walk.addEventListener("keydown", (e) => {
+  if (e.target.matches("input")) { if (e.key === "Enter") walk.querySelector("[data-save]").click(); return; }
+  const s = SPEAKERS[at];
+  if (e.key === " ") { e.preventDefault(); play(playing == null ? 0 : (playing + 1) % s.clips.length); }
+  else if (e.key === "ArrowRight") { at = (at + 1) % SPEAKERS.length; render(); walk.querySelector(".chip[aria-current]").focus(); }
+  else if (e.key === "Enter" && walk.querySelector("[data-confirm]")) walk.querySelector("[data-confirm]").click();
+  else if (/^[1-4]$/.test(e.key) && walk.querySelector(`[data-sug="${+e.key - 1}"]`)) walk.querySelector(`[data-sug="${+e.key - 1}"]`).click();
+});
+document.querySelector("[data-open]").onclick = () => { go(0); walk.querySelector(".chip").focus(); walk.scrollIntoView({ behavior: "smooth", block: "center" }); };
+
+function renderSum() {
+  const r = (i) => state[i].result;
+  const rows = SPEAKERS.map((s, i) => {
+    const x = r(i);
+    const st = state[i];
+    const what = !x ? "skipped" : st.rel === "same" ? `same person as ${nameOf(st.parent)}` : st.rel === "voice" ? `${nameOf(st.parent)} doing a voice: its own print, kept apart` : s.recognised ? "confirmed" : "named";
+    return `<dt><span class="tag ${x ? "" : "unnamed"}" style="--c:var(${s.c})">${x ? nameOf(i) : s.label}</span></dt><dd>${what}</dd>`;
+  }).join("");
+  const saved = SPEAKERS.filter((s, i) => r(i) && state[i].rel !== "same").length;
+  document.getElementById("sum").innerHTML = `<h3>${state.every((x) => x.done) ? "Everyone's sorted" : "So far"}</h3><dl>${rows}</dl>
+    <p class="saved">Saved on this device: ${saved} voice ${saved === 1 ? "print" : "prints"} (a voice someone does is kept as its own print, never mixed into theirs). Change or forget them in Options, under Voices.</p>`;
+}
+// the end state, filled in as if the walkthrough were done, until it actually is
+Object.assign(state[0], { result: { name: "Maya" } }); Object.assign(state[1], { result: { name: "Tom" } }); Object.assign(state[2], { result: { name: "Priya Shah" } });
+Object.assign(state[3], { result: { name: "Priya Shah" }, parent: 2, rel: "same" }); Object.assign(state[4], { result: { name: "Tom" }, parent: 1, rel: "voice", character: "a commentator" });
+renderSum();
+state.forEach((x) => Object.assign(x, { done: false, result: null, parent: null, rel: null, character: "" }));
+render();
+</script>
+</body>
+</html>
