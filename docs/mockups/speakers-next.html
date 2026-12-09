@@ -115,7 +115,8 @@ canvas { width: 100%; aspect-ratio: 4 / 3; display: block; background: var(--car
   <section class="row">
     <div>
       <h2>Who said these words</h2>
-      <p>Drag across words in the transcript, or click one and shift-click another. A small box asks who said them:
+      <p>Drag across words in the transcript, or click one and shift-click another. Once you let go, a small box
+        above the words asks who said them:
         <b>the speakers here</b>, closest first, or <b>Someone new</b>.</p>
       <p>Splitting a paragraph that's half one person, half another is the same thing: select the second half.</p>
       <p>With the voice model loaded, the words' print moves with them, from one speaker's voice to the other's, so the
@@ -245,18 +246,22 @@ function drawScript(flash = []) {
 function ask() {
   document.querySelector("#selStage .pop")?.remove();
   if (!sel) return;
-  const last = script.querySelector(`[data-i="${sel[1]}"]`), r = last.getBoundingClientRect(), sr = stage.getBoundingClientRect();
+  const first = script.querySelector(`[data-i="${sel[0]}"]`).getBoundingClientRect(), r = script.querySelector(`[data-i="${sel[1]}"]`).getBoundingClientRect(), sr = stage.getBoundingClientRect();
   const n = sel[1] - sel[0] + 1, now = words[sel[0]].s;
   // closest first: in the mockup, whoever speaks around the selection
   const order = [...PEOPLE].sort((a, b) => (a.id === now) - (b.id === now) || a.id - b.id);
   const pop = document.createElement("div");
   pop.className = "pop";
-  pop.style.left = `${Math.min(r.left - sr.left, sr.width - 300)}px`;
-  pop.style.top = `${r.bottom - sr.top + 6}px`;
+  pop.style.visibility = "hidden";
   pop.innerHTML = `<h4>Who said these ${n} words?</h4><div class="opts">${order.map((p, k) => `<button class="opt" data-to="${p.id}" style="--c:var(${p.c})"><i></i>${p.name}${p.id === now ? " <small>(now)</small>" : ""}<kbd>${k + 1}</kbd></button>`).join("")}
     <button class="opt" data-to="new">Someone new <kbd>N</kbd></button></div>
     <p class="note">${n < 3 ? "Too short for a voice print: only the label changes." : "Their print moves with them."}</p>`;
   stage.append(pop);
+  // above the selection, out of the way of the lines after it (which a shift-click may still reach); below if no room
+  const h = pop.offsetHeight, above = first.top - sr.top - h - 8;
+  pop.style.left = `${Math.max(0, Math.min(first.left - sr.left, sr.width - 300))}px`;
+  pop.style.top = `${first.top - h - 8 >= 0 ? above : r.bottom - sr.top + 6}px`; // room above in the window
+  pop.style.visibility = "";
   pop.addEventListener("click", (e) => { const b = e.target.closest("[data-to]"); if (b) move(b.dataset.to); });
 }
 function move(to) {
@@ -270,8 +275,9 @@ script.addEventListener("pointerdown", (e) => {
   const w = e.target.closest(".w"); if (!w) { sel = null; drawScript(); ask(); return; }
   const i = +w.dataset.i;
   if (e.shiftKey && anchor != null) sel = [Math.min(anchor, i), Math.max(anchor, i)];
-  else { anchor = i; sel = [i, i]; dragging = true; }
-  drawScript(); ask();
+  else { anchor = i; sel = [i, i]; }
+  dragging = true; // the box waits until the button is let go, so it's never in the way of the drag
+  drawScript(); document.querySelector("#selStage .pop")?.remove();
 });
 script.addEventListener("pointerover", (e) => {
   if (!dragging) return; const w = e.target.closest(".w"); if (!w) return;
