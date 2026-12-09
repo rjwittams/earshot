@@ -1,7 +1,8 @@
 // In-page benchmark: a bundled 25 s clip through the loaded model, optionally also with ONNX Runtime's decoder.
 // Each configuration gets one warm-up run (shader compilation) and then the median of `runs` timed runs.
 
-import type { ChunkTiming, Transcriber } from "./asr.ts";
+import type { ChunkTiming } from "./asr.ts";
+import type { Speech } from "./engine.ts";
 
 /** One configuration's median times (ms) over the timed runs. */
 export interface BenchResult {
@@ -11,25 +12,27 @@ export interface BenchResult {
 
 const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[xs.length >> 1];
 
-export async function deviceInfo(asr: Transcriber): Promise<string> {
-  const parts = [asr.device === "webgpu" ? "WebGPU" : "WASM", asr.encoderFile === "encoder-fp16.onnx" ? "fp16 encoder" : "fp32 encoder"];
-  if (asr.device === "webgpu") {
+export async function deviceInfo(asr: Speech): Promise<string> {
+  const { info } = asr;
+  const parts = [info.device === "webgpu" ? "WebGPU" : "WASM", info.encoderFile === "encoder-fp16.onnx" ? "fp16 encoder" : "fp32 encoder"];
+  if (info.device === "webgpu") {
     const a = await navigator.gpu?.requestAdapter?.().catch(() => null);
     const i = a?.info;
     if (i) parts.push([i.vendor, i.architecture, i.description].filter(Boolean).join(" "));
   }
+  parts.push(asr.where === "worker" ? "models in a worker" : "models on the page");
   parts.push(navigator.userAgent.replace(/^Mozilla\/5\.0 /, ""));
   return parts.join(" · ");
 }
 
 /** @param audio 16 kHz mono */
-export async function runBenchmark(asr: Transcriber, audio: Float32Array,
+export async function runBenchmark(asr: Speech, audio: Float32Array,
   { compareOrt = false, runs = 3, onStatus }: { compareOrt?: boolean; runs?: number; onStatus?: (msg: string) => void } = {}): Promise<BenchResult[]> {
   const seconds = audio.length / 16000;
   const configs: { name: string; ort: boolean; load?: boolean }[] = [];
-  if (asr.gpuDecoder) configs.push({ name: "hand-written WebGPU decoder", ort: false });
-  else configs.push({ name: `ONNX Runtime decoder (${asr.decoderDevice})`, ort: true });
-  if (compareOrt && asr.gpuDecoder) configs.push({ name: "ONNX Runtime decoder (WebGPU)", ort: true, load: true });
+  if (asr.info.customDecoder) configs.push({ name: "hand-written WebGPU decoder", ort: false });
+  else configs.push({ name: `ONNX Runtime decoder (${asr.info.decoderDevice})`, ort: true });
+  if (compareOrt && asr.info.customDecoder) configs.push({ name: "ONNX Runtime decoder (WebGPU)", ort: true, load: true });
 
   const results: BenchResult[] = [];
   try {
@@ -38,7 +41,7 @@ export async function runBenchmark(asr: Transcriber, audio: Float32Array,
         onStatus?.("Loading ONNX Runtime's decoder for comparison…");
         await asr.loadOrtDecoder((got, total) => total && onStatus?.(`Downloading ONNX Runtime's decoder… ${Math.round((100 * got) / total)}%`));
       }
-      asr.useOrtDecoder = c.ort;
+      await asr.useOrtDecoder(c.ort);
       const times: ChunkTiming[] = [];
       let text = "";
       for (let i = 0; i <= runs; i++) {
@@ -55,7 +58,7 @@ export async function runBenchmark(asr: Transcriber, audio: Float32Array,
       });
     }
   } finally {
-    asr.useOrtDecoder = false;
+    await asr.useOrtDecoder(false);
   }
   return results;
 }

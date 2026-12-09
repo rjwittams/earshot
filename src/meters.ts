@@ -1,8 +1,9 @@
-// Measurements for the page's readout. Import this before anything creates a GPU device or WebAssembly
-// module: it wraps createBuffer/destroy and WebAssembly instantiation to count what ONNX Runtime and the
-// hand-written decoder hold. Browsers expose little else, so each figure says when it isn't available.
+// Measurements for the page's readout. What the models hold is counted where they run (usage.ts, imported first
+// so it sees every GPU buffer and WebAssembly module the page makes); the rest is the page's own. Browsers expose
+// little else, so each figure says when it isn't available.
 
-import type { Transcriber } from "./asr.ts";
+import { usage as pageUsage } from "./usage.ts";
+import type { Usage } from "./usage.ts";
 
 // Browser APIs the DOM typings don't have yet (Chromium only).
 interface PressureRecord { state: string }
@@ -17,9 +18,6 @@ type ExtraPerformance = Performance & {
 type ExtraNavigator = Navigator & { deviceMemory?: number };
 const perf = performance as ExtraPerformance;
 
-/** What WebAssembly.instantiate(Streaming) resolve to: { module, instance }, or an Instance. */
-type Instantiated = { instance?: WebAssembly.Instance; exports?: WebAssembly.Exports };
-type Instantiate = (...args: unknown[]) => Promise<Instantiated>;
 
 /** A snapshot; null fields are not available in this browser. */
 export interface Snapshot {
@@ -40,37 +38,6 @@ export interface Snapshot {
   storageQuota: number | null;
 }
 
-const gpu = { live: 0, peak: 0, sizes: new WeakMap<GPUBuffer, number>() };
-if (globalThis.GPUDevice) {
-  const create = GPUDevice.prototype.createBuffer;
-  GPUDevice.prototype.createBuffer = function (this: GPUDevice, desc: GPUBufferDescriptor) {
-    const b = create.call(this, desc);
-    gpu.sizes.set(b, desc.size);
-    gpu.live += desc.size;
-    gpu.peak = Math.max(gpu.peak, gpu.live);
-    return b;
-  };
-  const destroy = GPUBuffer.prototype.destroy;
-  GPUBuffer.prototype.destroy = function (this: GPUBuffer) {
-    const s = gpu.sizes.get(this);
-    if (s) { gpu.live -= s; gpu.sizes.delete(this); }
-    return destroy.call(this);
-  };
-}
-
-const wasmMemories: WebAssembly.Memory[] = [];
-// both are overloaded; the wrapper only passes the arguments through and looks at the result
-const wasm = WebAssembly as unknown as Record<"instantiate" | "instantiateStreaming", Instantiate | undefined>;
-for (const k of ["instantiate", "instantiateStreaming"] as const) {
-  const orig = wasm[k];
-  if (!orig) continue;
-  wasm[k] = async function (this: unknown, ...args: unknown[]) {
-    const r = await orig.apply(this, args);
-    for (const v of Object.values((r.instance || r).exports || {})) if (v instanceof WebAssembly.Memory) wasmMemories.push(v);
-    return r;
-  };
-}
-
 // Main-thread load: a 100 ms timer that fires late was kept waiting by other work on the thread.
 const lags: [number, number][] = [];
 let last = performance.now();
@@ -80,19 +47,6 @@ setInterval(() => {
   last = now;
   while (lags.length && lags[0][0] < now - 5000) lags.shift();
 }, 100);
-
-// The model's own busy time: intervals spent inside transcribeChunkNow (not counting waits for the model lock).
-const runs: [number, number][] = [];
-type AsyncFn = (...a: never[]) => Promise<unknown>;
-export function trackModel(asr: Transcriber): void { trackRuns(asr, "transcribeChunkNow"); }
-/** Count obj[method]'s time as model busy time too (e.g. the voice model's run). */
-export function trackRuns<K extends string>(obj: Record<K, AsyncFn>, method: K): void {
-  const inner = obj[method].bind(obj);
-  obj[method] = async (...a) => {
-    const t0 = performance.now();
-    try { return await inner(...a); } finally { runs.push([t0, performance.now()]); }
-  };
-}
 
 let cpuPressure: string | null = null;
 try {
@@ -121,20 +75,35 @@ async function measureStorage() {
 measureStorage();
 setInterval(measureStorage, 10000);
 
+/** Where the model counts come from: this page's, or the latest from the model worker. */
+let modelUsage: () => Usage = pageUsage;
+/** Take the model counts from `get` (polled once a second), e.g. the model worker's. */
+export function countModelsWith(get: () => Promise<Usage>): void {
+  let last: Usage | null = null;
+  const poll = () => get().then((u) => (last = u)).catch(() => {});
+  poll();
+  setInterval(poll, 1000);
+  modelUsage = () => {
+    const here = pageUsage(); // the page may hold GPU buffers too (e.g. a model loaded here as a fallback)
+    if (!last) return here;
+    const add = (a: number | null, b: number | null) => (a == null && b == null ? null : (a || 0) + (b || 0));
+    return { gpuBytes: add(here.gpuBytes, last.gpuBytes), gpuPeakBytes: add(here.gpuPeakBytes, last.gpuPeakBytes),
+      wasmBytes: add(here.wasmBytes, last.wasmBytes), modelBusy: Math.min(1, here.modelBusy + last.modelBusy) };
+  };
+}
+
 /** A snapshot; null fields are not available in this browser. */
 export function snapshot(): Snapshot {
   const nav = navigator as ExtraNavigator;
-  const now = performance.now();
-  const busyMs = (since: number) => runs.reduce((a, [s, e]) => a + Math.max(0, Math.min(e, now) - Math.max(s, since)), 0);
-  const wasm = wasmMemories.reduce((a, m) => a + m.buffer.byteLength, 0);
+  const m = modelUsage();
   return {
-    gpuBytes: globalThis.GPUDevice ? gpu.live : null,
-    gpuPeakBytes: globalThis.GPUDevice ? gpu.peak : null,
+    gpuBytes: m.gpuBytes,
+    gpuPeakBytes: m.gpuPeakBytes,
     pageBytes, // JS + WebAssembly, Chromium only (needs cross-origin isolation)
     jsHeapBytes: perf.memory?.usedJSHeapSize ?? null,
-    wasmBytes: wasmMemories.length ? wasm : null,
+    wasmBytes: m.wasmBytes,
     mainThreadBusy: Math.min(1, lags.reduce((a, [, l]) => a + l, 0) / 5000),
-    modelBusy: Math.min(1, busyMs(now - 10000) / 10000),
+    modelBusy: m.modelBusy,
     cpuPressure,
     cores: navigator.hardwareConcurrency || null,
     deviceMemoryGB: nav.deviceMemory ?? null,
@@ -142,6 +111,3 @@ export function snapshot(): Snapshot {
     storageQuota: storage?.quota ?? null,
   };
 }
-
-/** Peak GPU bytes from now on (e.g. for one run). */
-export function resetGpuPeak(): void { gpu.peak = gpu.live; }

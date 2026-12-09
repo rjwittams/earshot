@@ -32,11 +32,17 @@ The choice lives in the URL, so it can be linked: `?model=q4-b64` (smallest, slo
 `?model=q4-traced` (the original traced decoder; these three only from a local build), `?model=large-q4`, `?decoder=webgpu` (ONNX Runtime's decoder
 instead of the hand-written one), `?decoder=wasm`, `?device=wasm` (CPU only), `?encoder=fp32`.
 
+The models run in a worker, so transcribing never holds up the page's drawing, playback or scrolling. Where a
+worker can't use WebGPU but the page can, they run on the page instead (the model status says so);
+`?models-in=page` or `?models-in=worker` forces one. `src/engine.ts` is the page's side (`Speech`, `Voice`),
+`src/host.ts` the models' side, `src/rpc.ts` the calls between them (callbacks included), and `src/engine_worker.ts`
+the worker. Anything that can pass messages can host the models the same way.
+
 The page is split into `app/index.html` (layout and styles), `src/main.ts` (UI), `src/overview.ts` (the strip above the transcript:
 the whole recording coloured by speaker, the part of the transcript in view boxed; click or drag to jump there),
 `src/transcript.ts` (the transcript view, below) with `src/words.ts`, `src/loudness.ts` (the level data it draws),
-`src/speaker.ts` + `src/fbank.ts` + `src/speakers.ts` (the Speakers option; see below) and `src/meters.ts` (the readout's measurements: GPU buffers
-allocated through WebGPU, JS + WebAssembly memory via `measureUserAgentSpecificMemory` where the page is
+`src/speaker.ts` + `src/fbank.ts` + `src/speakers.ts` (the Speakers option; see below) and `src/meters.ts` with `src/usage.ts` (the readout's measurements: GPU buffers
+allocated through WebGPU, counted where the models run, JS + WebAssembly memory via `measureUserAgentSpecificMemory` where the page is
 cross-origin isolated, main-thread busy time, model busy time, CPU pressure where `PressureObserver` exists,
 and storage use). GPU memory is what the page allocated, not what the driver reports; no browser exposes GPU
 or CPU utilisation directly.

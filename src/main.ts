@@ -1,6 +1,8 @@
 // The demo page. meters.js must load first: it counts GPU and WebAssembly memory as they are created.
-import { snapshot, trackModel, trackRuns } from "./meters.ts";
-import { Transcriber, LANGUAGES, storedModels, deleteStoredModel, modelDownload } from "./asr.ts";
+import { snapshot, countModelsWith } from "./meters.ts";
+import { openModels, Speech, Voice } from "./engine.ts";
+import type { Models, Where } from "./engine.ts";
+import { LANGUAGES, storedModels, deleteStoredModel, modelDownload } from "./modelstore.ts";
 import type { ChunkTiming, DecoderDevice, Device, Manifest } from "./asr.ts";
 import { SAMPLE_RATE } from "./features.ts";
 import { decodeAudio } from "./decode.ts";
@@ -16,7 +18,6 @@ import { TranscriptView } from "./transcript.ts";
 import type { ColumnWidths } from "./transcript.ts";
 import { Loudness } from "./loudness.ts";
 import { findPauses, PauseSkipper, timeSaved } from "./silence.ts";
-import { VoiceModel } from "./speaker.ts";
 import { Speakers } from "./speakers.ts";
 import type { AudioOf, SeedVoice, SpeakerSegment } from "./speakers.ts";
 import { labelled } from "./words.ts";
@@ -26,7 +27,7 @@ declare global {
   interface Window {
     /** for the console and tests */
     app: {
-      readonly asr: Transcriber | null;
+      readonly asr: Speech | null;
       readonly segments: Segment[];
       readonly view: TranscriptView;
       readonly speakers: Speakers | null;
@@ -92,7 +93,7 @@ if (params.get("style") === "clean") $<HTMLSelectElement>("mode").value = "clean
 // the model: being checked for on this device, waiting for a click to download, or loading (see loadModel)
 let modelWait: "check" | "click" | "loading" = "check";
 let afterLoad: (() => void) | null = null;
-let asr: Transcriber | null = null, audio: Float32Array | null = null, audioName = "audio", segments: Segment[] = [], busy = false,
+let asr: Speech | null = null, audio: Float32Array | null = null, audioName = "audio", segments: Segment[] = [], busy = false,
   live: LiveSession | null = null, lastRun: RunStats | null = null, lastLive: { latencyMs: number } | null = null;
 window.app = { get asr() { return asr; }, get segments() { return segments; }, get view() { return tview; }, get speakers() { return speakers; }, snapshot }; // for the console and tests
 
@@ -173,7 +174,7 @@ function rerender() {
   shown.live ? renderLive(shown.finals, shown.tentative, shown.session, shown.pending) : shown.done.length || shown.partial ? render(shown.done, shown.partial) : null;
 }
 // ---- speakers ---------------------------------------------------------------------------------------------
-let speakers: Speakers | null = null, voiceModel: VoiceModel | null = null, labelling: Promise<void> = Promise.resolve();
+let speakers: Speakers | null = null, voiceModel: Voice | null = null, labelling: Promise<void> = Promise.resolve();
 // the views ask for names and chips only while speakers are on
 const spkUI = { // what the views need to show speakers
   active: () => !!speakers,
@@ -316,8 +317,7 @@ async function setSpeakers(on: boolean) {
     const was = $("status").textContent;
     $("status").textContent = "Loading the voice model (27 MB the first time)…";
     try {
-      voiceModel = await VoiceModel.load(localModels ? undefined : VOICE_HUB, { device: choice.device });
-      trackRuns(voiceModel.session, "run");
+      voiceModel = await Voice.load(await models(), localModels ? undefined : VOICE_HUB, { device: choice.device });
     } catch (e) {
       $("status").innerHTML = "";
       const err = document.createElement("span");
@@ -387,13 +387,22 @@ function withModel(then: () => void) {
   afterLoad = then;
   if (modelWait === "click") loadModel();
 }
+/** Where the models run: a worker, or the page (?models-in=page|worker to choose). Started on first use. */
+let modelsP: Promise<Models> | null = null;
+function models(): Promise<Models> {
+  const want = params.get("models-in");
+  return (modelsP ??= openModels(want === "page" || want === "worker" ? (want as Where) : null).then((m) => {
+    if (m.where === "worker") countModelsWith(() => m.host.usage());
+    return m;
+  }));
+}
 let t0 = 0, modelBytes = -1; // what's left to download (-1: not known)
 function loadModel() {
   modelWait = "loading";
   updateButtons();
   $("modelStatus").textContent = `Loading ${modelName(choice.model)}…`;
   t0 = performance.now();
-  Transcriber.load({
+  models().then((m) => Speech.load(m, {
   model: choice.model,
   dir: modelDir(choice.model),
   device: choice.device === "wasm" ? "wasm" : "auto",
@@ -404,9 +413,9 @@ function loadModel() {
     $("modelStatus").textContent = `Downloading ${modelName(choice.model)}: ${Math.round(got / 1e6)}${total ? ` of ${Math.round(total / 1e6)}` : ""} MB. This happens once; afterwards it loads from this device.`;
     if (total) $("modelBar").style.width = `${(100 * got) / total}%`;
   },
-}).then((t) => {
-  asr = t;
-  trackModel(asr);
+})).then((s) => {
+  asr = s;
+  const t = s.info;
   $("modelBar").style.width = "100%";
   $("modelBarWrap").classList.add("done");
   const secs = ((performance.now() - t0) / 1000).toFixed(1);
@@ -417,9 +426,9 @@ function loadModel() {
   if (t.decoderError) notes.push(`the hand-written decoder failed (${t.decoderError}), so ONNX Runtime's is used`);
   if (t.encoderError) notes.push(`the fp16 encoder failed (${t.encoderError}), so fp32 is used`);
   if (!t.persisted) notes.push("the browser may clear the stored model if space runs low");
-  $("modelStatus").textContent = `${modelName(choice.model)} is ready on ${where}, loaded ${from} in ${secs} s.` + (notes.length ? ` Note: ${notes.join("; ")}.` : "");
+  $("modelStatus").textContent = `${modelName(choice.model)} is ready on ${where}${s.where === "page" ? " (on the page's own thread: the page may stutter while it works)" : ""}, loaded ${from} in ${secs} s.` + (notes.length ? ` Note: ${notes.join("; ")}.` : "");
   $("engineName").textContent = `${modelName(choice.model)} on ${t.device === "webgpu" ? "the GPU" : "the CPU"}`;
-  $("benchOrtLabel").hidden = !t.gpuDecoder;
+  $("benchOrtLabel").hidden = !t.customDecoder;
   const ortSize = (t.manifest.files["decoder.onnx"]?.size || 0) + (t.manifest.files["decoder.onnx.data"]?.size || 0);
   if (ortSize) $("benchOrtSize").textContent = `~${Math.round(ortSize / 1e6)} MB`;
   updateButtons();
@@ -1214,6 +1223,7 @@ function readout() {
   dl($("proc"), [
     ["Main thread (5 s)", `${Math.round(m.mainThreadBusy * 100)}%`],
     ["Model busy (10 s)", `${Math.round(m.modelBusy * 100)}%`],
+    ...(asr ? [["Models run", asr.where === "worker" ? "in a worker, off the page's thread" : "on the page's thread"] satisfies Row] : []),
     ...(m.cpuPressure ? [["CPU pressure", m.cpuPressure] satisfies Row] : []),
     ...(m.cores ? [["CPU threads", String(m.cores)] satisfies Row] : []),
     ["GPU", gpuInfo ? `${gpuInfo.name}${gpuInfo.f16 ? ", 16-bit shaders" : ""}` : "no WebGPU"],
@@ -1254,9 +1264,9 @@ $("engineBtn").onclick = async () => {
   });
   const set = (name: string, v: string) => { const r = dlg.querySelector<HTMLInputElement>(`input[name=${name}][value="${v}"]`); if (r) r.checked = true; };
   set("model", choice.model);
-  set("device", asr?.device === "wasm" || choice.device === "wasm" ? "wasm" : "webgpu");
-  set("decoder", asr ? (asr.gpuDecoder ? "custom" : "webgpu") : choice.decoder || "custom");
-  set("encoder", asr ? (asr.encoderFile === "encoder-fp16.onnx" ? "fp16" : "fp32") : choice.encoder || "fp16");
+  set("device", asr?.info.device === "wasm" || choice.device === "wasm" ? "wasm" : "webgpu");
+  set("decoder", asr ? (asr.info.customDecoder ? "custom" : "webgpu") : choice.decoder || "custom");
+  set("encoder", asr ? (asr.info.encoderFile === "encoder-fp16.onnx" ? "fp16" : "fp32") : choice.encoder || "fp16");
   const sync = () => {
     const gpu = dlg.querySelector<HTMLInputElement>("input[name=device]:checked")?.value !== "wasm";
     $<HTMLFieldSetElement>("fsDecoder").disabled = !gpu;

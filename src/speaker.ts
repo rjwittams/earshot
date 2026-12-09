@@ -1,7 +1,7 @@
 // Voice prints: a 256-number embedding of who is speaking, from WeSpeaker's ResNet34 (CC BY 4.0, trained on
 // VoxCeleb for speaker verification, so prints are meant to be compared across recordings as well as within one).
 
-import * as ort from "onnxruntime-web/webgpu";
+import * as ort from "./ort.ts";
 import { fbank, NMEL } from "./fbank.ts";
 import { exclusive } from "./ortlock.ts";
 import type { VoiceEmbedder } from "./types.ts";

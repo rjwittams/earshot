@@ -1,6 +1,6 @@
 {
-  // src/*.ts -> app/js/*.js, file for file (no bundler). ONNX Runtime Web comes from a CDN through the page's
-  // import map; its API types are onnxruntime-common's. Node runs the .ts files directly for the tests.
+  // src/*.ts -> app/js/*.js, file for file (no bundler). ONNX Runtime Web comes from a CDN (src/ort.ts);
+  // its API types are onnxruntime-common's. Node runs the .ts files directly for the tests.
   "compilerOptions": {
     "target": "es2023",
     "module": "esnext",
@@ -18,7 +18,7 @@
     "outDir": "app/js",
     "sourceMap": true,
     "inlineSources": true,
-    "paths": { "onnxruntime-web/webgpu": ["./node_modules/onnxruntime-common/dist/esm/index.d.ts"] }
+    "paths": { "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.webgpu.min.mjs": ["./node_modules/onnxruntime-common/dist/esm/index.d.ts"] }
   },
   "include": ["src"]
 }
