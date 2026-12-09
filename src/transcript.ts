@@ -668,7 +668,9 @@ export class TranscriptView {
         if (el._w && !near(el._w.y)) { el.classList.add("jump"); jumped.push(el); } // from out of sight: no glide
         el.style.transform = el._tf = t;
       }
-      const look = `${w.tent}|${w.lane}|${w.who}|${w.who != null ? this.spk?.version?.() ?? 0 : ""}|${w.sound / w.scale}|${w.to?.toFixed(0)}|${w.start}|${w.end}`;
+      // (what a speaker's words look like by who they are: their colour, and whether it's a voice they do)
+      const as = w.who != null ? this.spk!.voice?.(w.who) ?? null : null, hue = w.who != null ? this.hue(w.who) : null;
+      const look = `${w.tent}|${w.lane}|${hue}|${as}|${w.sound / w.scale}|${w.to?.toFixed(0)}|${w.start}|${w.end}`;
       if (el._look !== look) { // only what changed: a long transcript has tens of thousands of words to visit
         el._look = look;
         if (el.classList.contains("tent") && !w.tent) { // committed: its colour settles (the only colour that fades)
@@ -678,8 +680,7 @@ export class TranscriptView {
         }
         el.classList.toggle("tent", w.tent);
         el.style.setProperty("--lane", String(w.lane));
-        el.style.setProperty("--c", w.who != null ? `var(--spk${this.hue(w.who)})` : "");
-        const as = w.who != null ? this.spk!.voice?.(w.who) ?? null : null;
+        el.style.setProperty("--c", hue != null ? `var(--spk${hue})` : "");
         el.classList.toggle("voice", !!as);
         el.style.setProperty("--sound", `${w.sound / w.scale}px`);
         el.classList.toggle("turn", w.to != null);

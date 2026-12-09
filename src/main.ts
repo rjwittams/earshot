@@ -324,7 +324,12 @@ const walk = new Walk({
 player.addEventListener("pause", () => (clipEnd = Infinity));
 $("whoBtn").onclick = () => walk.open();
 /** The Who's who button: there once a transcript has speakers, saying how many are named. */
-function whoReadout() {
+let whoTimer = 0;
+function whoReadout() { // (after the words settle: it visits every word, and renders come often while transcribing)
+  clearTimeout(whoTimer);
+  whoTimer = window.setTimeout(whoNow, 500);
+}
+function whoNow() {
   const b = $("whoBtn"), sp = speakers;
   const ids = sp && !live ? new Set(segments.flatMap((s) => (s.words || []).flatMap((w) => (w.speaker != null && !w.tent ? [w.speaker] : [])))) : new Set<number>();
   b.hidden = ids.size === 0;
