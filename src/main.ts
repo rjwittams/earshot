@@ -9,7 +9,8 @@ import { loadRegistry, pickEntry, entryBytes, directionDir, fileUrl, fileKey, RE
 import type { ChunkTiming, DecoderDevice, Device, Manifest } from "./asr.ts";
 import { SAMPLE_RATE } from "./features.ts";
 import { decodeAudio } from "./decode.ts";
-import { fingerprint, transcriptKey, loadTranscript, transcriptSaver, transcriptsSize, forgetAllTranscripts } from "./store.ts";
+import { fingerprint, transcriptKey, loadTranscript, transcriptSaver, transcriptsSize, forgetAllTranscripts, saveSpeakers } from "./store.ts";
+import type { SavedSpeakers, SavedTranscript } from "./store.ts";
 import { Translations } from "./translation.ts";
 import { searchPodcasts, episodesOf, readFeed, fetchAudio, isAudioUrl, Blocked } from "./podcasts.ts";
 import type { Podcast, Episode } from "./podcasts.ts";
@@ -286,6 +287,7 @@ function nameChip(b: HTMLButtonElement, id: number) {
     if (save && inp.value.trim() && speakers) {
       const to = speakers.rename(id, inp.value);
       if (to !== id) relabel(id, to);
+      keepSpeakers();
     }
     tview.refresh();
     voicesReadout();
@@ -327,7 +329,7 @@ function voicesReadout() {
         const to = inp.value.trim();
         if (save && to && to !== v.name) {
           Speakers.renameSaved(v.name, to);
-          if (speakers) { for (const c of speakers.clusters) if (c.name === v.name) c.name = to; speakers.version++; tview.refresh(); }
+          if (speakers) { for (const c of speakers.clusters) if (c.name === v.name) c.name = to; speakers.version++; tview.refresh(); keepSpeakers(); }
         }
         voicesReadout();
       };
@@ -365,9 +367,33 @@ function guessSpeakers(session: LiveSession, pending: Segment[] | undefined) {
 /** Label segments' words with speakers (queued, one batch at a time), then redraw. */
 function labelSpeakers(segs: SpeakerSegment[], audioOf: AudioOf) {
   if (!speakers) return labelling;
-  labelling = labelling.then(() => speakers?.label(segs, audioOf)).then(() => tview.refresh()).catch((e) => console.error(e));
+  labelling = labelling.then(() => speakers?.label(segs, audioOf)).then(() => { tview.refresh(); keepSpeakers(); }).catch((e) => console.error(e));
   return labelling;
 }
+/** The kept transcript on screen (its key in store.ts), whose speakers are kept with it as they change. */
+let keptKey: string | null = null, keepTimer = 0;
+function keepSpeakers() {
+  clearTimeout(keepTimer);
+  keepTimer = window.setTimeout(() => {
+    if (!keptKey || !speakers || live || !segments.length) return;
+    const labels: SavedSpeakers["labels"] = segments.map((s) => [s.start, s.speakersDone && s.words ? s.words.map((w) => w.speaker ?? null) : null]);
+    saveSpeakers(keptKey, { state: speakers.state(), labels });
+  }, 300);
+}
+/** A transcript's kept speakers onto its segments; whether they covered them all. */
+function restoreSpeakers(kept: SavedSpeakers, segs: Segment[]) {
+  if (!speakers) return false;
+  speakers.restore(kept.state);
+  const byStart = new Map(kept.labels);
+  let all = true;
+  for (const s of segs) {
+    const ids = byStart.get(s.start);
+    if (ids && s.words && ids.length === s.words.length) { s.words.forEach((w, i) => { w.speaker = ids[i]; }); s.speakersDone = true; }
+    else { s.speakersDone = false; all = false; }
+  }
+  return all;
+}
+let keptSpeakers: SavedSpeakers | null = null; // what was kept with the transcript on screen, for turning speakers on later
 const audioOfClip = (a: Float32Array): AudioOf => (t0, t1) => a.subarray(Math.floor(t0 * SAMPLE_RATE), Math.floor(t1 * SAMPLE_RATE));
 $<HTMLInputElement>("spk").checked = localStorage.getItem("speakers") !== "0"; // on unless turned off
 /** Speakers is on but its model isn't stored and wasn't asked for yet: it's asked for when transcribing starts
@@ -381,6 +407,15 @@ async function setSpeakers(on: boolean, how: "user" | "startup" | "asked" = "use
   if (how !== "startup") localStorage.setItem("speakers", on ? "1" : "0");
   voicePending = false;
   if (!on) { speakers = null; tview.refresh(); voicesReadout(); return; }
+  if (!speakers) { // at once, so a kept transcript shows its speakers while the voice model loads (or waits to be asked for)
+    speakers = new Speakers(voiceModel);
+    if (demoMeta?.voices) speakers.seed(demoMeta.voices);
+    if (!live && segments.length) {
+      if (keptSpeakers) restoreSpeakers(keptSpeakers, segments);
+      else for (const s of segments) s.speakersDone = false;
+    }
+    tview.refresh();
+  }
   if (!voiceModel) {
     const url = new URL(voiceUrl(), location.href).href;
     if (how !== "asked" && askFirst() && !(await storedModels({ v: url })).v) {
@@ -388,7 +423,7 @@ async function setSpeakers(on: boolean, how: "user" | "startup" | "asked" = "use
       const label = $("spk").closest("label") as HTMLElement, opts = $("opts").querySelector("summary") as HTMLElement;
       const ok = await ask(label, opts, "Download the voice model?", "Telling speakers apart needs a small voice model (WeSpeaker ResNet34), from Hugging Face.",
         [{ name: "Voice model", bytes: VOICE_BYTES }]);
-      if (!ok) { $<HTMLInputElement>("spk").checked = false; localStorage.setItem("speakers", "0"); optsSummary(); return; }
+      if (!ok) { $<HTMLInputElement>("spk").checked = false; localStorage.setItem("speakers", "0"); optsSummary(); speakers = null; tview.refresh(); return; }
     }
     const was = $("status").textContent;
     $("status").textContent = "Loading the voice model…";
@@ -403,17 +438,17 @@ async function setSpeakers(on: boolean, how: "user" | "startup" | "asked" = "use
       err.textContent = `The voice model could not be loaded (${asError(e).message}).`;
       $("status").append(err);
       $<HTMLInputElement>("spk").checked = false;
+      speakers = null; tview.refresh();
       return;
     }
     $("status").textContent = was;
   }
-  speakers = new Speakers(voiceModel);
-  if (demoMeta?.voices) speakers.seed(demoMeta.voices);
+  if (!$<HTMLInputElement>("spk").checked) return; // turned off while it loaded
+  if (!speakers) return;
+  speakers.model ??= voiceModel; // labels restored meanwhile stay; the rest are labelled now
   voicesReadout();
-  if (!live && audio && segments.length) {
-    for (const s of segments) s.speakersDone = false;
-    await labelSpeakers(segments, audioOfClip(audio));
-  }
+  tview.refresh();
+  if (!live && audio && segments.length && segments.some((s) => !s.speakersDone)) await labelSpeakers(segments, audioOfClip(audio));
 }
 
 let glide: { top: number; until: number } | null = null; // the smooth scroll follow() last started
@@ -965,9 +1000,14 @@ $("latest").onclick = () => { pinned = true; $("latest").hidden = true; tbody.sc
 const grow = new ResizeObserver(keepLatest);
 grow.observe($("tview"));
 
-/** A transcript kept from an earlier run of this audio: shown at once, with speakers labelled again if they're on. */
-async function openSaved(saved: Segment[], when: number) {
-  segments = saved.map((s) => ({ ...s, words: s.words?.map((w) => ({ ...w })) }));
+/** A transcript kept from an earlier run of this audio: shown at once, with the speakers kept with it (or labelled again from
+ * the audio, for one kept before speakers were). */
+async function openSaved(saved: SavedTranscript) {
+  const when = saved.savedAt;
+  segments = saved.segments.map((s) => ({ ...s, words: s.words?.map((w) => ({ ...w })) }));
+  keptSpeakers = saved.speakers || null;
+  // its speakers as they were left, at once (before the voice model loads, if it's still loading)
+  const restored = !!keptSpeakers && !!speakers && restoreSpeakers(keptSpeakers, segments);
   doneRanges = null;
   renderNow(segments);
   if (wantFrom > 0) scrollToTime(wantFrom, true);
@@ -981,10 +1021,10 @@ async function openSaved(saved: Segment[], when: number) {
     again.onclick = () => { if (!busy && audio && asr) run(true); };
     status.append(again);
   };
-  if (speakers) {
+  if (restored) renderNow(segments);
+  else if (speakers?.model) { // kept before speakers were kept, or only partly labelled: labelled again from the audio
+    if (!keptSpeakers) { speakers.reset(); if (demoMeta?.voices) speakers.seed(demoMeta.voices); }
     status.textContent = "Telling the voices apart…";
-    speakers.reset();
-    if (demoMeta?.voices) speakers.seed(demoMeta.voices);
     await labelSpeakers(segments, audioOfClip(audio!));
   }
   said();
@@ -1001,7 +1041,8 @@ async function run(again = false) {
   const language = $<HTMLSelectElement>("lang").value || null, mode = $<HTMLSelectElement>("mode").value;
   const key = audioPrint ? transcriptKey(audioPrint, choice.model, language, mode) : null;
   const saved = key && !again ? await loadTranscript(key) : undefined;
-  if (saved?.complete) return openSaved(saved.segments, saved.savedAt);
+  keptKey = key; keptSpeakers = null;
+  if (saved?.complete) return openSaved(saved);
   const have = saved?.segments || [];
   doneRanges = have.map((s) => [s.start, s.end]);
   // each chunk is saved as it's done (just that chunk), so a run that stops carries on from there next time
@@ -1193,6 +1234,7 @@ async function toggleLive(demoClip?: Float32Array | null, { tab = false, meta = 
   overview.start({ live: true });
   speakers?.reset();
   if (speakers && meta?.voices) speakers.seed(meta.voices);
+  keptKey = null; keptSpeakers = null;
   tview.clear(); tview.live(true);
   shown = { done: [] };
   credit(meta);

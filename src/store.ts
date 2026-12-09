@@ -1,8 +1,13 @@
 // Transcripts kept on this device (IndexedDB), so the same audio opens with its transcript instead of being
 // transcribed again, and an interrupted run carries on where it stopped. Kept per audio and per setting that changes
-// the words (model, language, clean or verbatim). Speakers aren't kept: they're labelled again from the audio.
+// the words (model, language, clean or verbatim). Who said each word, and the names given in that recording, are kept
+// with it (its own store, written whenever they change), so a transcript reopens with its speakers as they were left.
 
 import type { Segment } from "./types.ts";
+import type { SpeakerState } from "./speakers.ts";
+
+/** A transcript's speakers: who is who, and each segment's word labels by the segment's start (null: not labelled). */
+export interface SavedSpeakers { state: SpeakerState; labels: [start: number, speakers: (number | null)[] | null][] }
 
 export interface SavedTranscript {
   key: string;
@@ -13,20 +18,23 @@ export interface SavedTranscript {
   /** every chunk is transcribed */
   complete: boolean;
   segments: Segment[];
+  speakers?: SavedSpeakers;
 }
 
 // Two stores: one small record per transcript (for the list and for keeping the newest few dozen), and one record per
 // chunk of words. A save during transcription writes just the chunks that are new, so it costs the same at minute 90
 // as at minute 1. (Version 1 kept each transcript as one record and rewrote all of it on every save.)
-const DB = "earshot", META = "transcripts", CHUNKS = "chunks", KEEP = 40;
+const DB = "earshot", META = "transcripts", CHUNKS = "chunks", SPEAKERS = "speakers", KEEP = 40;
 
 let db: Promise<IDBDatabase | null> | null = null;
 function open() {
   db ??= new Promise((resolve) => {
     try {
-      const req = indexedDB.open(DB, 2);
+      const req = indexedDB.open(DB, 3);
       req.onupgradeneeded = (e) => {
         const d = req.result, t = req.transaction!;
+        if (e.oldVersion < 3) d.createObjectStore(SPEAKERS, { keyPath: "key" });
+        if (e.oldVersion >= 2) return;
         if (e.oldVersion < 1) d.createObjectStore(META, { keyPath: "key" });
         const chunks = d.createObjectStore(CHUNKS, { keyPath: ["key", "start"] });
         if (e.oldVersion < 1) return;
@@ -48,13 +56,13 @@ function open() {
   return db;
 }
 
-/** Runs f in one transaction over both stores; resolves with what f returns once the transaction is done. */
-async function tx<T>(mode: IDBTransactionMode, f: (meta: IDBObjectStore, chunks: IDBObjectStore) => T | (() => T)): Promise<T | undefined> {
+/** Runs f in one transaction over the stores; resolves with what f returns once the transaction is done. */
+async function tx<T>(mode: IDBTransactionMode, f: (meta: IDBObjectStore, chunks: IDBObjectStore, speakers: IDBObjectStore) => T | (() => T)): Promise<T | undefined> {
   const d = await open();
   if (!d) return undefined;
   return new Promise((resolve) => {
-    const t = d.transaction([META, CHUNKS], mode);
-    const out = f(t.objectStore(META), t.objectStore(CHUNKS));
+    const t = d.transaction([META, CHUNKS, SPEAKERS], mode);
+    const out = f(t.objectStore(META), t.objectStore(CHUNKS), t.objectStore(SPEAKERS));
     t.oncomplete = () => resolve(typeof out === "function" ? (out as () => T)() : out);
     t.onerror = t.onabort = () => resolve(undefined);
   });
@@ -81,10 +89,14 @@ export const transcriptKey = (audio: string, model: string, language: string | n
 interface Meta extends Omit<SavedTranscript, "segments"> { segments: number }
 
 export async function loadTranscript(key: string): Promise<SavedTranscript | undefined> {
-  const got = await tx("readonly", (m, c) => { const meta = req(m.get(key)), segs = req(c.getAll(range(key))); return () => ({ meta: meta() as Meta | undefined, segs: segs() }); });
+  const got = await tx("readonly", (m, c, sp) => {
+    const meta = req(m.get(key)), segs = req(c.getAll(range(key))), spk = req(sp.get(key));
+    return () => ({ meta: meta() as Meta | undefined, segs: segs(), spk: spk() as (SavedSpeakers & { key: string }) | undefined });
+  });
   if (!got?.meta) return undefined;
   const segments = ((got.segs || []) as (Segment & { key?: string })[]).map(({ key: _k, ...s }) => s as Segment);
-  return { ...got.meta, segments };
+  const speakers = got.spk ? { state: got.spk.state, labels: got.spk.labels } : undefined;
+  return { ...got.meta, segments, ...(speakers ? { speakers } : {}) };
 }
 
 /** Saves a transcript as it is made: start() once (it drops chunks an earlier run left), then add() the chunks as they
@@ -94,8 +106,8 @@ export function transcriptSaver(info: Omit<SavedTranscript, "segments" | "comple
   const meta = (complete: boolean): Meta => ({ ...info, savedAt: Date.now(), complete, segments: count });
   const queue = (f: () => Promise<unknown>) => (chain = chain.then(f).catch((e) => console.warn("not saved", e)));
   queue(async () => {
-    const r = await tx("readwrite", (m, c) => {
-      if (opts.fresh) c.delete(range(info.key));
+    const r = await tx("readwrite", (m, c, sp) => {
+      if (opts.fresh) { c.delete(range(info.key)); sp.delete(info.key); }
       const n = req(c.count(range(info.key)));
       return () => n() || 0;
     });
@@ -127,14 +139,18 @@ export async function listTranscripts() {
   return all.sort((a, b) => b.savedAt - a.savedAt);
 }
 
-export const forgetTranscript = (key: string) => tx("readwrite", (m, c) => { m.delete(key); c.delete(range(key)); });
+export const forgetTranscript = (key: string) => tx("readwrite", (m, c, sp) => { m.delete(key); c.delete(range(key)); sp.delete(key); });
+
+/** Keeps a transcript's speakers (replacing what was kept), if the transcript is still kept. */
+export const saveSpeakers = (key: string, speakers: SavedSpeakers) =>
+  tx("readwrite", (m, c, sp) => { m.getKey(key).onsuccess = function () { if (this.result !== undefined) sp.put({ key, ...speakers }); }; });
 
 /** How many transcripts are saved, and roughly how much space they take (their JSON's length). */
 export async function transcriptsSize(): Promise<{ count: number; bytes: number }> {
   const out = { count: 0, bytes: 0 };
-  await tx("readonly", (m, c) => {
+  await tx("readonly", (m, c, sp) => {
     m.count().onsuccess = function () { out.count = this.result; };
-    c.openCursor().onsuccess = function () {
+    for (const st of [c, sp]) st.openCursor().onsuccess = function () {
       const cur = this.result;
       if (!cur) return;
       out.bytes += JSON.stringify(cur.value).length;
@@ -145,4 +161,4 @@ export async function transcriptsSize(): Promise<{ count: number; bytes: number 
 }
 
 /** Deletes every saved transcript. */
-export const forgetAllTranscripts = () => tx("readwrite", (m, c) => { m.clear(); c.clear(); });
+export const forgetAllTranscripts = () => tx("readwrite", (m, c, sp) => { m.clear(); c.clear(); sp.clear(); });

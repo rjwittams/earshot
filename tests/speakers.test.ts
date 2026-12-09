@@ -121,3 +121,28 @@ test("renaming a saved voice renames it everywhere, merging into a voice of that
   Speakers.renameSaved("Alice", "Alicia");
   assert.deepEqual(Speakers.saved().map((v) => v.name), ["Alicia"]);
 });
+
+test("who is who comes back from state() as it was left, without the voice model", async () => {
+  const a = session([ALICE_MIC, BOB, ALICE_MIC]);
+  const s = segs(3);
+  await a.label(s, audioOf);
+  a.rename(1, "Bob");
+  const kept = JSON.parse(JSON.stringify(a.state())); // as IndexedDB keeps it
+  const b = new Speakers(null);
+  b.restore(kept);
+  assert.deepEqual(s.map((x) => x.words[0].speaker), [0, 1, 0]);
+  assert.equal(b.nameOf(1), "Bob");
+  assert.equal(b.nameOf(0), "Speaker 1");
+  await b.label(segs(1), audioOf); // nothing to label with yet: left as it is
+  assert.equal(b.clusters.length, 2);
+});
+
+test("labelling the same recording again gives a named voice its name back", async () => {
+  const a = session([ALICE_MIC, BOB, ALICE_MIC, BOB]);
+  await a.label(segs(4), audioOf);
+  a.rename(0, "Alice");
+  const again = session([ALICE_MIC, BOB, ALICE_MIC, BOB]);
+  await again.label(segs(4), audioOf);
+  assert.equal(again.nameOf(0), "Alice");
+  assert.equal(again.nameOf(1), "Speaker 2");
+});

@@ -43,6 +43,9 @@ export interface Cluster {
   key?: string;
 }
 
+/** Who was who in one recording, kept with its transcript (store.ts) so it reopens as it was left. */
+export interface SpeakerState { clusters: (Omit<Cluster, "sum"> & { sum: number[] })[]; lastSpeaker: number | null }
+
 /** A guessed speaker for a span of the sentence still being spoken (null: not close to anyone heard). */
 export interface Guess { start: number; end: number; speaker: number | null }
 
@@ -62,7 +65,8 @@ const JOIN = 0.42, NAMED = 0.5, SAME = 0.7, MAX_PRINTS = 5, MIN_PHRASE_S = 1.0, 
 const STORE = "voices";
 
 export class Speakers {
-  model: VoiceEmbedder;
+  /** null until the voice model is loaded: labels restored with a transcript show meanwhile, nothing new is labelled */
+  model: VoiceEmbedder | null;
   clusters!: Cluster[];
   /** bumped on every change to who is who, so views know to redraw */
   version!: number;
@@ -70,11 +74,20 @@ export class Speakers {
   guesses!: Guess[];
   /** how often a guess agreed with the committed labelling */
   guessStats!: { agree: number; total: number };
-  constructor(model: VoiceEmbedder) {
+  constructor(model: VoiceEmbedder | null) {
     this.model = model;
     this.reset();
   }
   reset() { this.clusters = []; this.version = 0; this.lastSpeaker = null; this.guesses = []; this.guessStats = { agree: 0, total: 0 }; }
+  /** Who is who now, to keep with the transcript. */
+  state(): SpeakerState { return { clusters: this.clusters.map((c) => ({ ...c, sum: Array.from(c.sum) })), lastSpeaker: this.lastSpeaker }; }
+  /** Back to who was who when state() was taken (the words keep their own labels). */
+  restore(st: SpeakerState) {
+    this.reset();
+    this.clusters = st.clusters.map((c) => ({ ...c, sum: Float32Array.from(c.sum) }));
+    this.lastSpeaker = st.lastSpeaker;
+    this.version++;
+  }
 
   /** Saved voices: [{ name, prints: [{ print: number[], n }] }] (n: phrases behind the print). */
   static saved(): SavedVoice[] {
@@ -166,17 +179,19 @@ export class Speakers {
 
   /** Label the words of `segments` with speakers. audioOf(t0, t1) returns 16 kHz audio for a time range. */
   async label(segments: SpeakerSegment[], audioOf: AudioOf) {
+    const model = this.model;
+    if (!model) return;
     for (const s of segments) {
       if (!s.words?.length || s.speakersDone) continue;
       const ps = phrases(s.words);
       for (const p of ps) {
         if (p.end - p.start < MIN_PHRASE_S) continue;
-        const print = await this.model.embed(audioOf(Math.max(0, p.start - 0.05), p.end + 0.05));
+        const print = await model.embed(audioOf(Math.max(0, p.start - 0.05), p.end + 0.05));
         p.speaker = this.assign(print);
       }
       for (const p of ps) { // short phrases: the closest speaker heard so far, if there is one
         if (p.speaker != null || p.end - p.start < SHORT_PHRASE_S || !this.clusters.some((c) => c.n > 0)) continue;
-        const print = await this.model.embed(audioOf(Math.max(0, p.start - 0.05), p.end + 0.05));
+        const print = await model.embed(audioOf(Math.max(0, p.start - 0.05), p.end + 0.05));
         p.speaker = this.closest(print);
       }
       // short phrases: the speaker before them, else after, else the last one heard
@@ -209,7 +224,8 @@ export class Speakers {
    * caller can run it once per update and stay within a budget. A voice not close to anyone heard is left
    * unlabelled until its sentence is committed. */
   async guess(pending: readonly (Pick<Segment, "words"> | null | undefined)[], audioOf: AudioOf, now: number) {
-    if (!this.clusters.some((c) => c.n > 0)) return false;
+    const model = this.model;
+    if (!model || !this.clusters.some((c) => c.n > 0)) return false;
     for (const [k, s] of pending.entries()) {
       if (!s?.words?.length) continue;
       const ps = phrases(s.words);
@@ -218,7 +234,7 @@ export class Speakers {
         const finished = i < ps.length - 1 || k < pending.length - 1 || now - p.end >= PAUSE_S;
         if (!finished || len < SHORT_PHRASE_S) continue;
         if (this.guesses.some((g) => Math.min(g.end, p.end) - Math.max(g.start, p.start) > len / 2)) continue;
-        const print = await this.model.embed(audioOf(Math.max(0, p.start - 0.05), p.end + 0.05));
+        const print = await model.embed(audioOf(Math.max(0, p.start - 0.05), p.end + 0.05));
         const [id, sim] = this.nearest(print);
         this.guesses.push({ start: p.start, end: p.end, speaker: sim >= JOIN ? id : null });
         return true;

@@ -260,7 +260,7 @@ an hour on Nano on an M4 takes about 66 s, decoding included.
 Transcripts are kept on the device (IndexedDB, `src/store.ts`), per audio (its size and a hash of its first and
 last MB) and per model, language and clean or verbatim. Opening the same audio again shows its transcript at once,
 with a button to transcribe it again, and a run that was interrupted carries on with the chunks it hadn't done.
-Speakers aren't kept; they're labelled again from the audio. The last 40 transcripts are kept.
+Its speakers are kept with it (who said each word, and the names given), so it reopens as you left it, even before the voice model loads. The last 40 transcripts are kept.
 
 "Skip pauses" shortens long silences as a recording plays (`src/silence.ts`). The parts it shortens are marked along the
 foot of the overview waveform and shaded in the transcript's waveform strips. The pauses are found once, from the
