@@ -21,6 +21,8 @@ export interface Segment {
   words?: Word[];
   /** its words have been given speakers */
   speakersDone?: boolean;
+  /** the language the model heard (or was told) */
+  language?: string;
 }
 
 /** A word labelled with its text as written in the sentence, and when the next word starts. */

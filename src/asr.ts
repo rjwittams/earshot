@@ -227,8 +227,17 @@ export class Transcriber implements ChunkTranscriber {
       tk.id("<|startoftranscript|>"),
       tk.id("<|pnc|>"),
       tk.id(`<|${mode}|>`),
-      tk.id(language ? `<|${language}|>` : "<|unklang|>"),
+      // without a language the slot is left open: the model fills it in with the language it hears, then the words
+      // (it names the language right on all 28 of its own FLEURS test clips; <|unklang|> gave the same words but no
+      // language)
+      ...(language ? [tk.id(`<|${language}|>`)] : []),
     ];
+  }
+
+  /** The language a decode starts with when the prompt left it open, and the tokens after it. */
+  heard(out: number[]): [string | null, number[]] {
+    const m = out.length ? /^<\|([a-z]{2,3})\|>$/.exec(this.tokenizer.vocab[out[0]] ?? "") : null;
+    return m && this.tokenizer.special.has(out[0]) ? [m[1], out.slice(1)] : [null, out];
   }
 
   /**
@@ -312,11 +321,13 @@ export class Transcriber implements ChunkTranscriber {
   }
 
   /** Text, timings and (optionally) word timestamps for decoded tokens. */
-  async finish(out: number[], timing: ChunkTiming, t0: number, { frames, feats, enc, timestamps, language }: FinishInputs): Promise<TranscriberResult> {
+  async finish(all: number[], timing: ChunkTiming, t0: number, { frames, feats, enc, timestamps, language }: FinishInputs): Promise<TranscriberResult> {
     timing.decoder = performance.now() - t0;
-    timing.tokens = out.length;
+    timing.tokens = all.length;
+    const [heard, out] = language ? [null, all] : this.heard(all);
+    language = language ?? heard;
     const text = this.tokenizer.decode(out).trim();
-    const result: TranscriberResult = { text, tokens: out, timing };
+    const result: TranscriberResult = { text, tokens: out, timing, language: language ?? undefined };
     if (timestamps) {
       const ta = performance.now();
       try {
@@ -366,7 +377,7 @@ export class Transcriber implements ChunkTranscriber {
         // it doesn't spread over the whole chunk and then shrink back as tokens arrive
         language, mode, timestamps, onToken: (text) => onToken?.(segments, { start, end: Math.min(end, start + text.length / rate), text }),
       });
-      const seg: TimedSegment = { start, end, text: r.text, timing: r.timing };
+      const seg: TimedSegment = { start, end, text: r.text, timing: r.timing, ...(r.language ? { language: r.language } : {}) };
       if (r.words) seg.words = r.words.map((w): Word => ({ ...w, start: w.start + start, end: w.end + start }));
       const at = segments.findIndex((x) => x.start > start);
       segments.splice(at < 0 ? segments.length : at, 0, seg);

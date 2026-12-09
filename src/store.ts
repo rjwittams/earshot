@@ -63,7 +63,7 @@ const req = <T>(r: IDBRequest<T>) => { const box: { v?: T } = {}; r.onsuccess = 
 const range = (key: string) => IDBKeyRange.bound([key, -Infinity], [key, Infinity]);
 
 /** Just the words and their times. */
-const slim = ({ start, end, text, words }: Segment) => ({ start, end, text,
+const slim = ({ start, end, text, words, language }: Segment) => ({ start, end, text, ...(language ? { language } : {}),
   ...(words ? { words: words.map(({ text, start, end }) => ({ text, start, end })) } : {}) });
 
 /** Identifies audio by its size and a hash of its first and last MB (hashing a podcast whole takes a while). */

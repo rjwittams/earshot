@@ -176,8 +176,19 @@ function trStatus(text = trSaid) {
   $("trStatus").textContent = text || (trSel.value && preset === "timeline" ? "Translations show in Script" : "");
 }
 const translations = new Translations({ onLines: (lines, lang) => tview.setTranslations(lines, lang), onStatus: trStatus });
-const sourceLang = () => $<HTMLSelectElement>("lang").value || null;
-const syncTranslations = (segs: Segment[]) => { if (trSel.value) translations.sync(segs, sourceLang()); };
+/** The language the model heard most of (chunk by chunk), when it was left to work it out. */
+function heardLanguage(segs: Segment[]): string | null {
+  const n = new Map<string, number>();
+  for (const s of segs) if (s.language) n.set(s.language, (n.get(s.language) || 0) + s.end - s.start);
+  return [...n].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+}
+let heard: string | null = null;
+const syncTranslations = (segs: Segment[]) => {
+  const h = $<HTMLSelectElement>("lang").value ? null : heardLanguage(segs);
+  if (h !== heard) { heard = h; optsSummary(); }
+  // the language picked, else the one heard; transcripts saved before the model said which are guessed from the words
+  if (trSel.value) translations.sync(segs, $<HTMLSelectElement>("lang").value || heard);
+};
 trSel.value = localStorage.getItem("translateTo") || "";
 translations.setTarget(trSel.value || null);
 trSel.onchange = () => {
@@ -686,7 +697,7 @@ $("lang").onchange = $("mode").onchange = () => { optsSummary(); if (audio && as
 
 // ---- options and measurements -----------------------------------------------------------------------------
 function optsSummary() {
-  const l = $<HTMLSelectElement>("lang").value ? names.of($<HTMLSelectElement>("lang").value) : "any language";
+  const l = $<HTMLSelectElement>("lang").value ? names.of($<HTMLSelectElement>("lang").value) : heard ? `${names.of(heard)}, detected` : "any language";
   $("optsSum").textContent = `${l}${$<HTMLSelectElement>("mode").value === "clean" ? ", clean" : ""}${$<HTMLInputElement>("spk").checked ? ", speakers" : ""}`;
 }
 const opts = () => $<HTMLDetailsElement>("opts");

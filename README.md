@@ -279,6 +279,15 @@ Every row keeps a map from x to time, so the waveform, hover, the playhead and s
 Words are positioned elements that glide when a revision moves them: in live mode tentative words are faint and
 settle where they land once committed.
 
+## Detecting the language
+
+With the language set to Detect, the decoder's prompt leaves the language slot open instead of filling it with
+`<|unklang|>`, and the model's first token is then the language it hears (`<|de|>`, `<|ja|>`, …) before the words. It
+names the right language on all 28 of the FLEURS clips that come with the model (two per language), and the words
+after it are the same as with `<|unklang|>` on 25 of them (the other three differ by a name's spelling, a diacritic and a
+colon). Each chunk keeps its language; the options show it ("English, detected"), alignment uses it (Chinese and
+Japanese are timed character by character), and so does translation.
+
 ## Translation
 
 Translate (beside the views) puts a translation under each paragraph of the Script view, sentence by sentence as the
@@ -288,8 +297,8 @@ a worker of their own, so they don't compete with transcription for the GPU: the
 about 2.5 s, and transcribing it isn't slowed. The models come from Mozilla's public model registry
 (`storage.googleapis.com/moz-fx-translations-data--303e-prod-translations-data/db/models.json`) and the runtime from
 the `@browsermt/bergamot-translator` npm package (its wasm from jsDelivr, its JavaScript half in `app/vendor/bergamot`);
-both are kept on the device after the first time. With the language set to Detect, the source language is guessed
-from the transcript. `src/mt.ts` is the engine, `src/translation.ts` the page's side; `docs/research/translation-models.md`
+both are kept on the device after the first time. With the language set to Detect, the source language is the one
+the speech model heard (below); for transcripts saved before it said, it's guessed from the words. `src/mt.ts` is the engine, `src/translation.ts` the page's side; `docs/research/translation-models.md`
 compares the alternatives.
 
 ## Speakers
