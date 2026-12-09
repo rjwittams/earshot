@@ -4,7 +4,7 @@ import { openModels, Speech, Voice } from "./engine.ts";
 import type { Models, Where } from "./engine.ts";
 import { keepInView } from "./popup.ts";
 import { LANGUAGES, storedModels, deleteStoredModel, modelDownload, modelSize, fetchModel, fetchCached, VOICE_KEY } from "./modelstore.ts";
-import { ask, track, progressLine, StorePanel, fmtBytes, onStoreChange, storeChanged, type Group, type Item, type Need } from "./downloads.ts";
+import { ask, askFirst, track, progressLine, StorePanel, fmtBytes, onStoreChange, storeChanged, type Group, type Item, type Need } from "./downloads.ts";
 import { loadRegistry, pickEntry, entryBytes, directionDir, fileUrl, fileKey, REGISTRY, RUNTIME_WASM, RUNTIME_HASH, RUNTIME_BYTES, type Registry } from "./mt.ts";
 import type { ChunkTiming, DecoderDevice, Device, Manifest } from "./asr.ts";
 import { SAMPLE_RATE } from "./features.ts";
@@ -142,10 +142,12 @@ $<HTMLInputElement>("skipPauses").onchange = () => {
 };
 /** Measure a recording's loudness, and find its pauses from that. */
 function measure(a: Float32Array | null) {
-  if (!a) { skipper.setCuts([]); $("pausesSaved").textContent = ""; return; }
+  if (!a) { skipper.setCuts([]); overview.setPauses([]); tview.setPauses([]); $("pausesSaved").textContent = ""; return; }
   loudness.fromAudio(a, SAMPLE_RATE);
   const { cuts } = findPauses(loudness.env, loudness.step);
   skipper.setCuts(cuts);
+  overview.setPauses(cuts);
+  tview.setPauses(cuts);
   const saved = timeSaved(cuts), m = Math.round(saved / 60);
   $("pausesSaved").textContent = saved < 1 ? "" : `${m >= 1 ? `${m} min` : `${Math.round(saved)} s`} shorter`;
   $("pausesSaved").title = `${cuts.length} pauses shortened, ${Math.round((100 * saved) / (a.length / SAMPLE_RATE))}% of the recording`;
@@ -367,14 +369,22 @@ function labelSpeakers(segs: SpeakerSegment[], audioOf: AudioOf) {
   return labelling;
 }
 const audioOfClip = (a: Float32Array): AudioOf => (t0, t1) => a.subarray(Math.floor(t0 * SAMPLE_RATE), Math.floor(t1 * SAMPLE_RATE));
-$<HTMLInputElement>("spk").checked = localStorage.getItem("speakers") === "1";
+$<HTMLInputElement>("spk").checked = localStorage.getItem("speakers") !== "0"; // on unless turned off
+/** Speakers is on but its model isn't stored and wasn't asked for yet: it's asked for when transcribing starts
+ * (with the speech model, the first time), not as the page opens. */
+let voicePending = false;
+/** Transcribing is starting: ask for the voice model now if it's waiting to be asked for (without holding up the start). */
+function voiceOnStart() { if (voicePending) { voicePending = false; setSpeakers(true); } }
 $("spk").onchange = () => { optsSummary(); setSpeakers($<HTMLInputElement>("spk").checked); };
-async function setSpeakers(on: boolean) {
-  localStorage.setItem("speakers", on ? "1" : "0");
+/** how: "user" (the checkbox: ask now), "startup" (as the page opens: ask when transcribing starts), "asked" (agreed to). */
+async function setSpeakers(on: boolean, how: "user" | "startup" | "asked" = "user") {
+  if (how !== "startup") localStorage.setItem("speakers", on ? "1" : "0");
+  voicePending = false;
   if (!on) { speakers = null; tview.refresh(); voicesReadout(); return; }
   if (!voiceModel) {
     const url = new URL(voiceUrl(), location.href).href;
-    if (!(await storedModels({ v: url })).v) {
+    if (how !== "asked" && askFirst() && !(await storedModels({ v: url })).v) {
+      if (how === "startup") { voicePending = true; return; }
       const label = $("spk").closest("label") as HTMLElement, opts = $("opts").querySelector("summary") as HTMLElement;
       const ok = await ask(label, opts, "Download the voice model?", "Telling speakers apart needs a small voice model (WeSpeaker ResNet34), from Hugging Face.",
         [{ name: "Voice model", bytes: VOICE_BYTES }]);
@@ -460,14 +470,16 @@ $("engineName").textContent = modelName(choice.model);
 // or a podcast episode (or "Download now"). Nothing else on the page changes, so nothing moves.
 /** Runs then once the model is ready, downloading it first if need be. */
 function withModel(then: () => void) {
-  if (asr) return then();
+  if (asr) { voiceOnStart(); return then(); }
   afterLoad = then;
-  if (modelWait !== "click") return; // loading already, or still checking: then runs once it's ready
-  const name = modelName(choice.model);
-  ask($("start"), null, `Download ${name}?`, "Transcribing needs the speech model. It runs on this device, so it downloads once, from Hugging Face.",
-    [{ name: `${name} speech model`, bytes: modelBytes }]).then((ok) => {
-    if (!ok) afterLoad = null;
-    else if (modelWait === "click") loadModel();
+  if (modelWait !== "click") return voiceOnStart(); // loading already, or still checking: then runs once it's ready
+  // the first time: one card for the speech model and (with speakers on) the voice model
+  const name = modelName(choice.model), voice = voicePending;
+  ask($("start"), null, `Download ${name}?`, `Transcribing needs the speech model${voice ? ", and telling speakers apart a small voice model" : ""}. They run on this device, so they download once, from Hugging Face.`,
+    [{ name: `${name} speech model`, bytes: modelBytes }, ...(voice ? [{ name: "Voice model (Tell speakers apart)", bytes: VOICE_BYTES }] : [])]).then((ok) => {
+    if (!ok) { afterLoad = null; return; }
+    if (voice && voicePending) setSpeakers(true, "asked");
+    if (modelWait === "click") loadModel();
   });
 }
 /** Where the models run: a worker, or the page (?models-in=page|worker to choose). Started on first use. */
@@ -684,6 +696,7 @@ $("start").onclick = () => {
       : () => { wantFrom = 0; startMedia(); });
   }
   if (live) return toggleLive();
+  voiceOnStart();
   if (source === "mic") return toggleLive(); // starts the microphone synchronously inside the click (iOS)
   if (source === "tab") return toggleLive(null, { tab: true });
   wantFrom = 0; // a new run starts at the beginning
@@ -1506,4 +1519,4 @@ $("benchCopy").onclick = async () => {
 voicesReadout();
 setSource(source);
 optsSummary();
-if ($<HTMLInputElement>("spk").checked) setSpeakers(true);
+if ($<HTMLInputElement>("spk").checked) setSpeakers(true, "startup");

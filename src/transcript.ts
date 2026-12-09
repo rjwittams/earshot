@@ -191,6 +191,9 @@ export class TranscriptView {
   laidOut?: number;
   W = 0;
   stripH = 0;
+  /** the pauses Skip pauses would shorten ([from, to] s, in order), shaded in the waveform strips */
+  pauses: [number, number][] = [];
+  setPauses(p: [number, number][]) { this.pauses = p; this.paintAll(true); }
   lineH = 0;
   wave = false;
   noSpace = false;
@@ -882,6 +885,18 @@ export class TranscriptView {
         if (hi > lo) { const x0 = xAt(p, lo), x1 = xAt(p, hi); g.fillRect(Math.min(x0, x1), top, Math.abs(x1 - x0), H - top); }
       }
     }
+    // the pauses that Skip pauses shortens: a shaded band, with a line along the foot
+    for (const [pa, pb] of this.pauses) {
+      if (pb < a || pa > b) continue;
+      for (const p of xs) {
+        const lo = Math.max(pa, Math.min(p.t0, p.t1)), hi = Math.min(pb, Math.max(p.t0, p.t1));
+        if (hi <= lo) continue;
+        const x0 = Math.min(xAt(p, lo), xAt(p, hi)), w = Math.max(1, Math.abs(xAt(p, hi) - xAt(p, lo)));
+        g.fillStyle = C.rule; g.globalAlpha = 0.6; g.fillRect(x0, top, w, H - top);
+        g.fillStyle = C.muted; g.globalAlpha = 0.8; g.fillRect(x0, H - 2, w, 2);
+      }
+    }
+    g.globalAlpha = 1;
     g.fillStyle = C.rule;
     for (const p of xs) g.fillRect(p.x0, mid - 0.5, p.x1 - p.x0, 1);
     const core = (t: number) => !time || (t >= row.t0 && t < row.t1);

@@ -87,6 +87,9 @@ export class Overview {
   }
 
   /** What has been transcribed: spans [start, end, colour or null, tentative]; done: the stretches transcribed (null: all). */
+  /** The pauses Skip pauses shortens ([from, to] s): marked along the foot of the waveform. */
+  pauses: [number, number][] = [];
+  setPauses(p: [number, number][]) { this.pauses = p; this.draw(); }
   setTranscript(spans: CoverSpan[], done: [number, number][] | null = null) { this.spans = spans; this.done = done; this.draw(); }
   /** Redrawn only when the playhead moves a pixel (on an hour, every few seconds), not on every frame. */
   setPlayhead(t: number | null) {
@@ -134,6 +137,10 @@ export class Overview {
       const h = Math.max(0.5, a * half);
       g.fillRect(x, mid - h, 1, h * 2);
     }
+    g.globalAlpha = 1;
+    // the pauses that Skip pauses shortens, as marks along the foot (at least a pixel each)
+    g.fillStyle = C.muted; g.globalAlpha = 0.75;
+    for (const [a, b] of this.pauses) g.fillRect(Math.floor(a * sec), H - LABEL_H - 3, Math.max(1, (b - a) * sec), 2);
     g.globalAlpha = 1;
     if (this.view) { // the outline of the part in view
       const x0 = Math.max(0, this.view[0] * sec), x1 = Math.min(W, Math.max(x0 + 3, this.view[1] * sec));

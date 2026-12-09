@@ -225,7 +225,8 @@ within one sentence of the audio.
 
 Everything the page downloads is handled one way (`src/downloads.ts`). Nothing downloads until something needs it:
 the first Transcribe for the speech model (Nano is 286 MB with the fp16 encoder, 310 MB on GPUs without 16-bit
-shaders), Tell speakers apart for the voice model (27 MB), a language under Translate for its translation models
+shaders), Tell speakers apart for the voice model (27 MB; it's on by default, so the first Transcribe asks for both
+in one card), a language under Translate for its translation models
 (15–50 MB for each direction to or from English, plus a 5 MB runtime once). Then a card beside the control says what it will download and how
 big, with Download, Always download (later downloads don't ask; "On this device" can turn asking back on) and Cancel.
 Every download shows on one progress line under the header, and a failed one says which host it couldn't reach.
@@ -261,7 +262,8 @@ last MB) and per model, language and clean or verbatim. Opening the same audio a
 with a button to transcribe it again, and a run that was interrupted carries on with the chunks it hadn't done.
 Speakers aren't kept; they're labelled again from the audio. The last 40 transcripts are kept.
 
-"Skip pauses" shortens long silences as a recording plays (`src/silence.ts`). The pauses are found once, from the
+"Skip pauses" shortens long silences as a recording plays (`src/silence.ts`). The parts it shortens are marked along the
+foot of the overview waveform and shaded in the transcript's waveform strips. The pauses are found once, from the
 10 ms loudness the waveforms already use, with a threshold set from the recording's own noise floor (8 dB above it,
 at least 12 dB below speech, between −55 and −32 dBFS). A pause of 0.3 s or more keeps 0.1 s after speech, 0.07 s
 before it and a fifth of the rest, up to 0.4 s in all; what's left plays at four times the speed, or, past 1.5 s, is

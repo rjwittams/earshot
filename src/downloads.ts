@@ -135,10 +135,13 @@ export interface Item {
 export interface Group { name: string; color: string; items: Item[]; note?: string }
 
 const BLOCK = 4e6; // one square: 4 MB
+const FOLD_OVER = 3; // more items than this not stored, in one kind, fold away
 
 /** The "On this device" dialog: what's stored, by kind, as squares and as a list with Delete. */
 export class StorePanel {
   groups: Group[] = [];
+  /** kinds whose folded list was opened (kept open across refreshes) */
+  unfolded = new Set<string>();
   dlg: HTMLDialogElement;
   load: () => Promise<Group[]>;
   constructor(dlg: HTMLDialogElement, load: () => Promise<Group[]>) {
@@ -198,7 +201,17 @@ export class StorePanel {
     list.replaceChildren(...this.groups.map((g) => {
       const box = el("div", "store-group");
       box.append(el("h3", "", g.name));
-      for (const i of g.items) box.append(this.row(i));
+      // what's stored stays in sight; a long list of what isn't (the translation languages) folds away
+      const off = g.items.filter((i) => !i.stored), fold = off.length > FOLD_OVER;
+      for (const i of g.items) if (!fold || i.stored) box.append(this.row(i));
+      if (fold) {
+        const more = el("details", "store-more"), sum = el("summary", "", `${off.length} more you can download`);
+        sum.append(el("span", "sub", ` ${fmtBytes(Math.min(...off.map((i) => i.bytes)))} to ${fmtBytes(Math.max(...off.map((i) => i.bytes)))} each`));
+        more.append(sum, ...off.map((i) => this.row(i)));
+        more.open = this.unfolded.has(g.name);
+        more.ontoggle = () => { if (more.open) this.unfolded.add(g.name); else this.unfolded.delete(g.name); };
+        box.append(more);
+      }
       if (g.note) box.append(el("p", "store-note", g.note));
       return box;
     }));
