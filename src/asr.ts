@@ -5,6 +5,8 @@ import { Tokenizer } from "./tokenizer.ts";
 import { CtcTokenizer, alignmentTargets, ctcFrames, timeWords } from "./align.ts";
 import { GpuDecoder } from "./gpu_decoder.ts";
 import { exclusive } from "./ortlock.ts";
+import { guardedChunk } from "./guard.ts";
+export { guardedChunk, hasLoop, quietMiddle } from "./guard.ts";
 import type { ChunkResult, ChunkTranscriber, Segment, TranscribeOptions, Word } from "./types.ts";
 import { CACHE_NAME, fetchCached, pickFiles, pruneStore, storeName } from "./modelstore.ts";
 import type { DecoderDevice, Device, EncoderFile, Manifest, ProgressFn } from "./modelstore.ts";
@@ -42,6 +44,8 @@ export interface TranscriberResult extends ChunkResult {
   tokens: number[];
   timing: ChunkTiming;
   alignmentError?: string | null;
+  /** the decoder ran to its length limit without ending the text */
+  capped?: boolean;
 }
 
 /** A transcribed chunk of long audio, times in seconds from the audio's start. */
@@ -95,6 +99,8 @@ export function splitAudio(audio: Float32Array): { start: number; audio: Float32
 }
 
 export class Transcriber implements ChunkTranscriber {
+  /** whether the last decode ran to the length limit */
+  capped = false;
   /** where the encoder (and alignment) run */
   device!: Device;
   decoderDevice!: DecoderDevice;
@@ -269,6 +275,7 @@ export class Transcriber implements ChunkTranscriber {
       } finally {
         crossK.dispose?.(); crossV.dispose?.();
       }
+      this.capped = prompt.length + out.length >= Math.min(MAX_LENGTH, this.gpuDecoder.maxp) - 1;
       return this.finish(out, timing, t0, { frames, feats, enc, timestamps, language });
     }
     // fused decoder (build_decoder.py): per-layer caches, sequence lengths passed in
@@ -317,6 +324,7 @@ export class Transcriber implements ChunkTranscriber {
       for (const t of Object.values(cache)) t.dispose?.();
       crossK.dispose?.(); crossV.dispose?.();
     }
+    this.capped = prompt.length + out.length >= MAX_LENGTH;
     return this.finish(out, timing, t0, { frames, feats, enc, timestamps, language });
   }
 
@@ -327,7 +335,7 @@ export class Transcriber implements ChunkTranscriber {
     const [heard, out] = language ? [null, all] : this.heard(all);
     language = language ?? heard;
     const text = this.tokenizer.decode(out).trim();
-    const result: TranscriberResult = { text, tokens: out, timing, language: language ?? undefined };
+    const result: TranscriberResult = { text, tokens: out, timing, language: language ?? undefined, capped: this.capped };
     if (timestamps) {
       const ta = performance.now();
       try {
@@ -372,7 +380,7 @@ export class Transcriber implements ChunkTranscriber {
       const end = start + chunk.audio.length / SAMPLE_RATE;
       const [chars, secs] = segments.reduce(([c, d], x) => [c + x.text.length, d + x.end - x.start], [0, 0]);
       const rate = secs > 5 && chars ? chars / secs : 14; // characters a second
-      const r = await this.transcribeChunk(chunk.audio, {
+      const r = await guardedChunk((a, o) => this.transcribeChunk(a, o), chunk.audio, {
         // the partial text has no timings yet: give it the span it likely covers at the pace heard so far, so
         // it doesn't spread over the whole chunk and then shrink back as tokens arrive
         language, mode, timestamps, onToken: (text) => onToken?.(segments, { start, end: Math.min(end, start + text.length / rate), text }),
