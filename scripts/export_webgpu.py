@@ -1,4 +1,4 @@
-"""Pack the 4-bit decoder for the hand-written WebGPU runtime (app/gpu_decoder.js).
+"""Pack the 4-bit decoder for the custom WebGPU runtime (app/gpu_decoder.js).
 
 Reads the quantized tensors straight out of <variant>/decoder.onnx (the fused build_decoder.py graph, after
 quantize.py and fix_gather.py), so the weights are bit-identical to what ONNX Runtime runs. Each 4-bit matrix is

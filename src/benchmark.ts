@@ -30,7 +30,7 @@ export async function runBenchmark(asr: Speech, audio: Float32Array,
   { compareOrt = false, runs = 3, onStatus }: { compareOrt?: boolean; runs?: number; onStatus?: (msg: string) => void } = {}): Promise<BenchResult[]> {
   const seconds = audio.length / 16000;
   const configs: { name: string; ort: boolean; load?: boolean }[] = [];
-  if (asr.info.customDecoder) configs.push({ name: "hand-written WebGPU decoder", ort: false });
+  if (asr.info.customDecoder) configs.push({ name: "custom WebGPU decoder", ort: false });
   else configs.push({ name: `ONNX Runtime decoder (${asr.info.decoderDevice})`, ort: true });
   if (compareOrt && asr.info.customDecoder) configs.push({ name: "ONNX Runtime decoder (WebGPU)", ort: true, load: true });
 

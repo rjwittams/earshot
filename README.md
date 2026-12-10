@@ -26,11 +26,11 @@ GitHub Actions and publishes `site/` to the [Hugging Face Space](https://hugging
 (it needs an `HF_TOKEN` repository secret with write access to the Space).
 
 Open http://127.0.0.1:8790/. The engine button at the top right picks the model (Nano, or Transcribe 2.0
-if its files are built), the device (WebGPU or WebAssembly), the decoder (hand-written WebGPU or ONNX
+if its files are built), the device (WebGPU or WebAssembly), the decoder (custom WebGPU or ONNX
 Runtime's) and the encoder precision. It shows which models are stored on the device and can remove them.
 The choice lives in the URL, so it can be linked: `?model=q4-b64` (smallest, slower encoder), `?model=q4-b32`,
 `?model=q4-traced` (the original traced decoder; these three only from a local build), `?model=large-q4`, `?decoder=webgpu` (ONNX Runtime's decoder
-instead of the hand-written one), `?decoder=wasm`, `?device=wasm` (CPU only), `?encoder=fp32`.
+instead of the custom one), `?decoder=wasm`, `?device=wasm` (CPU only), `?encoder=fp32`.
 
 The models run in a worker, so transcribing never holds up the page's drawing, playback or scrolling. Where a
 worker can't use WebGPU but the page can, they run on the page instead (the model status says so);
@@ -59,7 +59,7 @@ PYTHONPATH=scripts uv run python scripts/build_decoder.py onnx/fp32/decoder_fuse
 uv run python scripts/quantize.py onnx/q4 4 4 32/64 asym         # 4-bit asym: encoder block 32, rest block 64
 uv run python scripts/fix_gather.py onnx/q4/decoder.onnx         # portable embedding lookup
 uv run python scripts/fuse_rmsnorm.py onnx/q4/encoder.onnx onnx/q4/encoder-fp16.onnx fp16  # fp16 encoder
-uv run python scripts/export_webgpu.py onnx/q4                   # decoder.bin for the hand-written decoder
+uv run python scripts/export_webgpu.py onnx/q4                   # decoder.bin for the custom decoder
 uv run python scripts/externalize.py onnx/q4                     # weights into <name>.onnx.data (browser memory)
 uv run python scripts/manifest.py onnx/q4                        # sizes + sha256; browser re-downloads on change
 PYTHONPATH=scripts uv run python scripts/export_assets.py        # mel filters, vocab, test fixtures
@@ -121,7 +121,7 @@ download them again.
   nodes instead of 1042, with token-for-token identical output on the 28 clips. Used for the WASM fallback and
   `?decoder=webgpu`.
 - `src/gpu_decoder.ts`: on WebGPU the decoder doesn't use ONNX Runtime at all. Profiling the ORT step showed the
-  GPU busy for ~3 ms of each ~6-17 ms token; the rest was per-node CPU work. The hand-written decoder is seven
+  GPU busy for ~3 ms of each ~6-17 ms token; the rest was per-node CPU work. The custom decoder is seven
   WGSL kernels (4-bit GEMV, RMSNorm, per-head norm + RoPE + KV-cache write, attention, SiLU, embedding,
   argmax) recorded as one compute pass of 60 dispatches per token, reading the encoder's cross K/V straight
   from ORT's GPU buffers. Argmax runs on the GPU and the next token is queued before the previous one is read
@@ -178,7 +178,7 @@ it), which is why the default mixes block sizes.
 |---|---|---|---|
 | first version (block 64 encoder, traced decoder in ORT) | ~1.5 s | ~18 ms/token | ~2.9 s |
 | ORT fused decoder (`?decoder=webgpu`) | ~0.4 s | ~6 ms/token | ~1.1 s |
-| block 32 encoder, hand-written decoder | ~0.4 s | ~2 ms/token | ~0.7-1.0 s (25-39x real time) |
+| block 32 encoder, custom decoder | ~0.4 s | ~2 ms/token | ~0.7-1.0 s (25-39x real time) |
 | + fp16 encoder | ~0.2 s | ~1.5 ms/token | ~0.5 s (~50x real time) |
 | + sparse mel / real FFT features (108 -> 18 ms) | ~0.2 s | ~1.5 ms/token | ~0.37 s (~70x real time) |
 | **default: + CTC over the transcript's labels only (timestamps 74 -> 18 ms)** | **~0.2 s** | **~1.5 ms/token** | **~0.31 s (~83x real time)** |

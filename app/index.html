@@ -580,7 +580,7 @@
 
   <footer>
     Speech recognition by <a href="https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano">Cohere Transcribe 2</a> (Apache 2.0),
-    run with ONNX Runtime Web and a hand-written WebGPU decoder; voice prints by
+    run with ONNX Runtime Web and a custom WebGPU decoder; voice prints by
     <a href="https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM">WeSpeaker</a> (CC BY 4.0); translation by
     Mozilla's <a href="https://github.com/mozilla/translations">Firefox Translations</a> models and
     <a href="https://github.com/browsermt/bergamot-translator">Bergamot</a> (MPL 2.0).
@@ -598,7 +598,7 @@
       <label class="opt"><input type="radio" name="device" value="wasm"><b>The CPU (WebAssembly)</b><span></span><span class="why">Works everywhere, roughly 10 to 30 times slower.</span></label>
     </fieldset>
     <fieldset id="fsDecoder"><legend>Decoder</legend>
-      <label class="opt"><input type="radio" name="decoder" value="custom"><b>Hand-written WebGPU</b><span></span><span class="why">Writes each word with a few dozen GPU dispatches. About three times faster.</span></label>
+      <label class="opt"><input type="radio" name="decoder" value="custom"><b>Custom WebGPU</b><span></span><span class="why">Writes each word with a few dozen GPU dispatches. About three times faster.</span></label>
       <label class="opt"><input type="radio" name="decoder" value="webgpu"><b>ONNX Runtime</b><span></span><span class="why">The standard graph runtime, for comparison.</span></label>
     </fieldset>
     <fieldset id="fsEncoder"><legend>Encoder precision</legend>

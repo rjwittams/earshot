@@ -3,7 +3,7 @@
 usage: quantize.py <out_dir> <enc_bits> <dec_bits> [block_size | enc_block/dec_block] [algo]
 bits: 4 or 8 for MatMulNBits, 0 to leave fp32.
 block: e.g. 64, or 32/64 for a block-32 encoder (ORT WebGPU runs it ~4x faster) with block-64 decoder and
-alignment heads (smaller; the hand-written WebGPU decoder doesn't care).
+alignment heads (smaller; the custom WebGPU decoder doesn't care).
 algo: sym (default), asym, hqq, kquant
 """
 

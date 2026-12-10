@@ -1,6 +1,6 @@
 // What the models hold and how busy they are, counted where they run (the page, or the model worker). Import
 // this before anything creates a GPU device or WebAssembly module: it wraps createBuffer/destroy and WebAssembly
-// instantiation to count what ONNX Runtime and the hand-written decoder hold.
+// instantiation to count what ONNX Runtime and the custom decoder hold.
 
 /** What WebAssembly.instantiate(Streaming) resolve to: { module, instance }, or an Instance. */
 type Instantiated = { instance?: WebAssembly.Instance; exports?: WebAssembly.Exports };

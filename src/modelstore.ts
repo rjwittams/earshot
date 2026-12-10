@@ -7,7 +7,7 @@ export const CACHE_NAME = "cohere-transcribe-web-v1";
 export const VOICE_KEY = "wespeaker-resnet34-LM";
 
 export type Device = "webgpu" | "wasm";
-/** Where the decoder runs: an ONNX Runtime session on a device, or the hand-written WebGPU decoder. */
+/** Where the decoder runs: an ONNX Runtime session on a device, or the custom WebGPU decoder. */
 export type DecoderDevice = Device | "custom";
 export type EncoderFile = "encoder-fp16.onnx" | "encoder.onnx";
 /** Bytes downloaded so far and in all (0 when unknown). */
@@ -63,7 +63,7 @@ export async function storedModels(dirs: Record<string, string>): Promise<Record
   return out;
 }
 
-/** Which of a model's files a device loads: the hand-written decoder on WebGPU (if the model has one), and the fp16
+/** Which of a model's files a device loads: the custom decoder on WebGPU (if the model has one), and the fp16
  * encoder where WebGPU has shader-f16 (~1.7x faster, same accuracy on the test clips), fp32 otherwise. encoder
  * "fp16" or "fp32" forces one (fp16 still needs shader-f16). */
 export function pickFiles(manifest: Manifest, webgpu: GPUAdapter | null, decoderDevice: DecoderDevice | null, encoder: "fp16" | "fp32" | null) {

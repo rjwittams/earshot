@@ -113,7 +113,7 @@ export class Transcriber implements ChunkTranscriber {
   source!: string;
   /** whether the browser agreed not to evict the stored model */
   persisted!: boolean | undefined;
-  /** why the fp16 encoder or the hand-written decoder failed (and a fallback is used) */
+  /** why the fp16 encoder or the custom decoder failed (and a fallback is used) */
   encoderError?: string;
   decoderError?: string;
   /** ms to fetch the model files, and to create the sessions */
@@ -126,7 +126,7 @@ export class Transcriber implements ChunkTranscriber {
   decoder?: ort.InferenceSession;
   align!: ort.InferenceSession;
   gpuDecoder?: GpuDecoder;
-  /** for the benchmark: decode with ONNX Runtime's decoder even when the hand-written one is loaded */
+  /** for the benchmark: decode with ONNX Runtime's decoder even when the custom one is loaded */
   useOrtDecoder?: boolean;
   loadOrtDecoder!: (onProgress?: ProgressFn) => Promise<ort.InferenceSession>;
 
@@ -145,7 +145,7 @@ export class Transcriber implements ChunkTranscriber {
 
     // ask the browser not to evict the stored model under storage pressure (Safari may say no)
     t.persisted = await navigator.storage?.persist?.().catch(() => false);
-    // decoder: ONNX Runtime session, or the hand-written WebGPU runtime (?decoder=custom) with its own weight file
+    // decoder: ONNX Runtime session, or the custom WebGPU runtime (?decoder=custom) with its own weight file
     // ("custom" is the default on WebGPU; ?decoder=webgpu picks ONNX Runtime's)
     const manifest: Manifest = await (await fetch(`${dir}manifest.json`, { cache: "no-store" })).json();
     t.manifest = manifest;
@@ -219,7 +219,7 @@ export class Transcriber implements ChunkTranscriber {
     t.align = await session("align.onnx", bufs, opts(t.device, []));
     bufs = null; // the weights live on the GPU (or in ONNX Runtime) now
     t.initMs = performance.now() - t0;
-    // for the benchmark: ONNX Runtime's decoder alongside the hand-written one (downloaded once on demand)
+    // for the benchmark: ONNX Runtime's decoder alongside the custom one (downloaded once on demand)
     t.loadOrtDecoder = async (onProgress) => {
       if (t.decoder) return t.decoder;
       t.decoder = await loadSession("decoder.onnx", opts(t.device, kvOuts), onProgress);
@@ -283,7 +283,7 @@ export class Transcriber implements ChunkTranscriber {
       return this.finish(out, timing, t0, { frames, feats, enc, timestamps, language });
     }
     // fused decoder (build_decoder.py): per-layer caches, sequence lengths passed in
-    const decoder = this.decoder!; // loaded whenever the hand-written decoder isn't used
+    const decoder = this.decoder!; // loaded whenever the custom decoder isn't used
     const fused = decoder.inputNames.includes("past_k_0");
     // cache sizes from the decoder's own input shapes: past_k_<i> [1, kv heads, past, head dim] (fused) or
     // past_k [layers, kv heads, past, head dim] (traced); cross_k gives the layer count

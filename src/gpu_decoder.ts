@@ -1,4 +1,4 @@
-// Hand-written WebGPU decoder for Cohere Transcribe 2 Nano: one command buffer of ~60 dispatches per token.
+// Custom WebGPU decoder for Cohere Transcribe 2 Nano: one command buffer of ~60 dispatches per token.
 //
 // ONNX Runtime spends most of a decoder step on per-node CPU work (shape handling, allocation, bind groups),
 // not on the GPU. Here the whole step is pre-planned: weights, KV caches and bind groups are created once,

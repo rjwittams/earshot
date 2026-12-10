@@ -14,7 +14,7 @@ export interface SpeechInfo {
   device: Device;
   decoderDevice: DecoderDevice;
   encoderFile: EncoderFile;
-  /** the hand-written WebGPU decoder is in use */
+  /** the custom WebGPU decoder is in use */
   customDecoder: boolean;
   manifest: Manifest;
   source: string;
@@ -65,7 +65,7 @@ export class ModelHost {
 
   transcribeChunk(audio: Float32Array, o?: ChunkOptions): Promise<TranscriberResult> { return this.speech!.transcribeChunk(audio, o); }
 
-  /** For the benchmark: decode with ONNX Runtime's decoder (loaded with loadOrtDecoder) instead of the hand-written one. */
+  /** For the benchmark: decode with ONNX Runtime's decoder (loaded with loadOrtDecoder) instead of the custom one. */
   useOrtDecoder(on: boolean): void { this.speech!.useOrtDecoder = on; }
   async loadOrtDecoder(onProgress?: (got: number, total: number) => void): Promise<void> { await this.speech!.loadOrtDecoder(onProgress); }
 
