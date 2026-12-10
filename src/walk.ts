@@ -228,6 +228,7 @@ export class Walk {
       <div class="wk-who"><h4>${esc(sp.partName(id))}${c.note ? ` <small>${esc(c.note)}</small>` : ""}</h4><span class="wk-stat">${talk < 60 ? "under a minute" : `${Math.round(talk / 60)} min`}, ${mine.length} ${mine.length === 1 ? "turn" : "turns"}</span></div>
       <div class="wk-lane" role="img" aria-label="Where ${esc(sp.nameOf(id))} talks in the recording">${all.filter((t) => t.id !== id).map((t) => lane(t, true)).join("")}${mine.map((t) => lane(t, false)).join("")}<span class="wk-ph"></span></div>
       <div class="wk-lanecap"><span>0:00</span><span>${clock(dur)}</span></div>
+      ${playable ? "" : `<p class="wk-hint">Clips play once the transcription stops.</p>`}
       <ul class="wk-clips">${clips.map((t, k) => `<li class="wk-clip${this.moving === k ? " moving" : ""}">${playable ? `<button type="button" class="wk-play" aria-label="Play the clip at ${clock(t.start)}" data-play="${k}">${PLAY}</button>` : "<span></span>"}<span><q>${esc(clipText(t))}</q><span class="wk-t">${clock(t.start)}</span></span><button type="button" class="btn quiet small" data-move="${k}" title="Someone else said this: move it to them">Not them</button></li>`).join("")}</ul>
       ${mine.length > clips.length ? `<div class="wk-foot"><button type="button" class="btn small" data-another>Another clip</button></div>` : ""}
       ${lower}

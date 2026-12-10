@@ -302,8 +302,8 @@ function nameChip(b: HTMLButtonElement, id: number) {
 let clipEnd = Infinity;
 const walk = new Walk({
   speakers: () => speakers,
-  segments: () => segments,
-  duration: () => (audio ? audio.length / 16000 : player.duration || 0),
+  segments: () => whoSegments(),
+  duration: () => (live ? live.total / 16000 : audio ? audio.length / 16000 : player.duration || 0),
   canPlay: () => !!player.src && !live,
   play: (t0, t1) => {
     if (!player.src || live) return false;
@@ -323,6 +323,8 @@ const walk = new Walk({
 });
 player.addEventListener("pause", () => (clipEnd = Infinity));
 $("whoBtn").onclick = () => walk.open();
+/** The committed sentences, during a live run too (where clips can't play yet: the player or microphone is busy). */
+const whoSegments = () => (live ? live.finals : segments);
 /** The Who's who button: there once a transcript has speakers, saying how many are named. */
 let whoTimer = 0;
 function whoReadout() { // (after the words settle: it visits every word, and renders come often while transcribing)
@@ -331,7 +333,7 @@ function whoReadout() { // (after the words settle: it visits every word, and re
 }
 function whoNow() {
   const b = $("whoBtn"), sp = speakers;
-  const ids = sp && !live ? new Set(segments.flatMap((s) => (s.words || []).flatMap((w) => (w.speaker != null && !w.tent ? [w.speaker] : [])))) : new Set<number>();
+  const ids = sp ? new Set(whoSegments().flatMap((s) => (s.words || []).flatMap((w) => (w.speaker != null && !w.tent ? [w.speaker] : [])))) : new Set<number>();
   b.hidden = ids.size === 0;
   if (!sp || b.hidden) return;
   const people = new Set([...ids].map((i) => sp.who(i))), named = [...people].filter((i) => sp.named(i) && !sp.clusters[i].auto).length;
@@ -612,7 +614,7 @@ function loadModel() {
   const sources: Record<string, string> = { opfs: "from this device", cache: "from the browser cache", network: "from the network" };
   const from = sources[t.source] || t.source;
   const notes = [];
-  if (t.decoderError) notes.push(`the hand-written decoder failed (${t.decoderError}), so ONNX Runtime's is used`);
+  if (t.decoderError) notes.push(`the custom decoder failed (${t.decoderError}), so ONNX Runtime's is used`);
   if (t.encoderError) notes.push(`the fp16 encoder failed (${t.encoderError}), so fp32 is used`);
   if (!t.persisted) notes.push("the browser may clear the stored model if space runs low");
   $("modelStatus").textContent = `${modelName(choice.model)} is ready on ${where}${s.where === "page" ? " (on the page's own thread: the page may stutter while it works)" : ""}, loaded ${from} in ${secs} s.` + (notes.length ? ` Note: ${notes.join("; ")}.` : "");
@@ -1194,7 +1196,7 @@ function render(done: Segment[], partial?: Segment) {
 }
 function renderLive(finals: Segment[], tentative: string, session: LiveSession, pending: Segment[] | undefined) {
   shown = { live: true, finals, tentative, session, pending };
-  $("whoBtn").hidden = true;
+  whoReadout();
   const p: Segment[] = pending?.length ? pending : tentative ? [{ text: tentative, ...pendingSpan(session, finals) }] : [];
   setEmpty(!finals.length && !p.length);
   tview.update(finals, p);
@@ -1243,6 +1245,7 @@ async function toggleLive(demoClip?: Float32Array | null, { tab = false, meta = 
     tview.live(false);
     tview.clear();
     render(segments);
+    if (walk.dlg.open) walk.render(); // its clips can play now
     const wasMedia = session.media;
     if (!wasMedia) {
       const n = MEDIA.filter((m) => m.kind === "recording").length + 1;
@@ -1592,7 +1595,7 @@ $("benchRun").onclick = async () => {
     const results = await runBenchmark(model, clip, { compareOrt: $<HTMLInputElement>("benchOrt").checked, onStatus: status });
     const info = await deviceInfo(model);
     $("benchTable").innerHTML = "<tr><th>Decoder</th><th>× real time</th><th>Total</th><th>ms per token</th></tr>" +
-      results.map((r) => `<tr><td>${r.name.replace(/ decoder.*$/, "").replace("hand-written WebGPU", "Hand-written")}</td><td>${r.realtime.toFixed(1)}</td><td>${ms(r.total)}</td><td>${r.msPerToken.toFixed(1)}</td></tr>`).join("");
+      results.map((r) => `<tr><td>${r.name.replace(/ decoder.*$/, "").replace("custom WebGPU", "Custom")}</td><td>${r.realtime.toFixed(1)}</td><td>${ms(r.total)}</td><td>${r.msPerToken.toFixed(1)}</td></tr>`).join("");
     $("benchTable").hidden = false;
     $("benchInfo").textContent = `${(clip.length / SAMPLE_RATE).toFixed(1)} s clip, ${results[0].tokens} tokens. ${info}`;
     benchText = formatResults(results, info, clip.length / SAMPLE_RATE);
