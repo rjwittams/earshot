@@ -202,6 +202,22 @@
   .spk.voice { border-style: dashed; }
   /* Who's who (walk.ts) */
   dialog.walk { width: min(640px, calc(100vw - 16px)); max-height: calc(100vh - 32px); box-sizing: border-box; padding: 18px 20px; overflow: auto; }
+  dialog.walk.wide { width: min(960px, calc(100vw - 16px)); }
+  .walk header .btn[aria-pressed=true] { border-color: var(--tape); }
+  .vm-wrap { display: grid; grid-template-columns: minmax(0, 1fr) 210px; gap: 14px; }
+  @media (max-width: 680px) { .vm-wrap { grid-template-columns: 1fr; } }
+  .vm-map { width: 100%; aspect-ratio: 4 / 3; display: block; background: var(--card); border: 1px solid var(--rule); border-radius: 10px; cursor: crosshair; touch-action: none; }
+  .vm-hover { min-height: 2.8em; font-size: 13.5px; color: var(--graphite); margin-top: 8px; }
+  .vm-hover q { color: var(--ink); }
+  .vm-ask { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 13.5px; }
+  .vm-ask[hidden] { display: none; }
+  .vm-legend { display: grid; gap: 2px; align-content: start; max-height: 60vh; overflow-y: auto; }
+  .vm-legend h5 { margin: 4px 0 4px; font-size: 12px; color: var(--graphite); font-weight: 500; }
+  .vm-li { display: grid; grid-template-columns: 12px 1fr auto; gap: 8px; align-items: baseline; font-size: 13.5px; padding: 3px 6px; padding-left: calc(6px + var(--d) * 14px); }
+  .vm-li i { width: 10px; height: 10px; border-radius: 50%; align-self: center; }
+  .vm-li span small { color: var(--graphite); font-size: 12px; }
+  .vm-li > small { color: var(--graphite); font-variant-numeric: tabular-nums; }
+  .vm-none { color: var(--graphite); font-size: 14px; }
   .walk .primary { background: var(--tape); color: var(--on-tape); border-color: var(--tape); font-weight: 600; }
   .walk header { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
   .walk header h3 { margin: 0; font-size: 18px; font-variation-settings: "CASL" .6; margin-right: auto; }

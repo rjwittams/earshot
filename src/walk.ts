@@ -6,6 +6,7 @@
 // Everything applies at once and can be undone (× in the tree); the card only reads and writes through Speakers.
 
 import { Speakers, type Suggestion } from "./speakers.ts";
+import { VoiceMap } from "./voicemap.ts";
 import type { Segment, Word } from "./types.ts";
 
 export interface WalkHost {
@@ -50,6 +51,9 @@ export class Walk {
   dragging: number | null = null;
   note = "";
   raf = 0;
+  /** stepping through the speakers, or the map of every phrase's voice (voicemap.ts) */
+  view: "steps" | "map" = "steps";
+  map: VoiceMap | null = null;
 
   constructor(host: WalkHost) {
     this.host = host;
@@ -59,7 +63,7 @@ export class Walk {
     document.body.append(this.dlg);
     this.dlg.addEventListener("click", (e) => this.click(e));
     this.dlg.addEventListener("keydown", (e) => this.key(e));
-    this.dlg.addEventListener("close", () => this.stop());
+    this.dlg.addEventListener("close", () => { this.stop(); this.map?.unmount(); });
     this.dlg.addEventListener("change", (e) => { // a part's note
       const el = e.target as HTMLInputElement;
       if (el.dataset.note == null) return;
@@ -183,6 +187,9 @@ export class Walk {
 
   render() {
     this.stop();
+    this.map?.unmount();
+    this.dlg.classList.toggle("wide", this.view === "map");
+    if (this.view === "map") return this.renderMap();
     const sp = this.sp, steps = this.steps();
     if (!steps.includes(this.at)) this.at = steps[0] ?? 0;
     const id = this.at, c = sp.clusters[id], all = this.turns(), dur = this.host.duration() || Math.max(1, ...all.map((t) => t.end));
@@ -220,7 +227,7 @@ export class Walk {
     const playable = this.host.canPlay();
     this.dlg.style.setProperty("--c", `var(--spk${this.hue(id)})`);
     this.dlg.innerHTML = `
-      <header><h3>Who's who</h3><button type="button" class="btn quiet small" data-close>Done for now</button></header>
+      ${this.header()}
       <nav class="wk-steps" aria-label="Speakers">${this.tree(steps)}</nav>
       <p class="wk-hint">Drag a speaker onto another for the same person, or someone doing a voice.</p>
       ${this.guesses(steps)}
@@ -332,10 +339,29 @@ export class Walk {
     this.next(`Took ${took.length}: ${took.join("; ")}.${left ? ` ${left} left to go through.` : ""}`);
   }
 
+  header() {
+    const map = this.view === "map";
+    return `<header><h3>Who's who</h3><button type="button" class="btn small" data-view aria-pressed="${map}" title="${map ? "Go through the speakers one at a time" : "Every phrase as a dot, placed by how its voice sounds"}">${map ? "One at a time" : "Map"}</button><button type="button" class="btn quiet small" data-close>Done for now</button></header>`;
+  }
+  renderMap() {
+    this.dlg.innerHTML = `${this.header()}<div class="vm"></div>`;
+    this.map = new VoiceMap({
+      speakers: () => this.sp,
+      segments: () => this.host.segments(),
+      hue: (i) => this.hue(i),
+      canPlay: () => this.host.canPlay(),
+      play: (t0, t1) => this.host.play(t0, t1),
+      stop: () => this.host.stop(),
+      changed: () => this.host.changed(),
+    }, this.dlg.querySelector(".vm")!);
+    this.map.mount();
+  }
+
   click(e: MouseEvent) {
     const t = (e.target as Element).closest<HTMLElement>("button");
     if (!t) return;
     const d = t.dataset, sp = this.sp;
+    if ("view" in d) { this.view = this.view === "map" ? "steps" : "map"; this.reset(); this.note = ""; this.render(); this.dlg.querySelector<HTMLElement>("[data-view]")?.focus(); return; }
     if (d.go) { this.at = +d.go; this.reset(); this.note = ""; this.render(); this.dlg.querySelector<HTMLElement>(".wk-chip[aria-current]")?.focus(); }
     else if (d.play) this.play(+d.play);
     else if (d.move) { this.moving = +d.move; this.render(); }
