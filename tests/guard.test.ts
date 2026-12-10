@@ -2,15 +2,37 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-const { hasLoop, quietMiddle, guardedChunk } = await import("../src/guard.ts");
+const { hasLoop, quietMiddle, guardedChunk, repeatingTail, trimTail, TRIM_BAR } = await import("../src/guard.ts");
 const SR = 16000;
 const tone = (s: number) => Float32Array.from({ length: s * SR }, (_, i) => 0.3 * Math.sin(i / 7));
 
 test("loops are told from ordinary repetition", () => {
   assert.ok(hasLoop("Thank you. Thank you. Thank you. Thank you. Thank you. Thank you."));
-  assert.ok(hasLoop("and then we went and then we went and then we went and then we went home"));
   assert.ok(!hasLoop("No, no, no, I said the other one. The red one, not the blue one, the red one."));
+  // a filler that's frequent but not back to back isn't a loop
+  assert.ok(!hasLoop("you know it was, you know, fine, you know, and then you know we left"));
   assert.ok(!hasLoop("short"));
+});
+
+test("a decode stops on a block repeating at its end, with enough copies for its length", () => {
+  const rep = (block: number[], n: number, head: number[] = [7, 8, 9]) => [...head, ...Array.from({ length: n }, () => block).flat()];
+  assert.equal(repeatingTail(rep([5], 63)), 0); // a token 63 times: emphasis, perhaps
+  assert.equal(repeatingTail(rep([5], 64)), 1);
+  assert.equal(repeatingTail(rep([1, 2, 3], 7)), 0);
+  assert.equal(repeatingTail(rep([1, 2, 3], 22)), 3); // 3-token block: 64 tokens' worth
+  const long = Array.from({ length: 40 }, (_, i) => 100 + i);
+  assert.equal(repeatingTail(rep(long, 4)), 0);
+  assert.equal(repeatingTail(rep(long, 5)), 40); // a 40-token sentence: 192 tokens' worth
+  const longer = Array.from({ length: 60 }, (_, i) => 100 + i);
+  assert.equal(repeatingTail(rep(longer, 4)), 60); // 48 tokens or more: 4 copies
+  const ids = rep([1, 2, 3], 30);
+  assert.ok(trimTail(ids));
+  assert.deepEqual(ids, [7, 8, 9, 1, 2, 3]); // one copy kept
+  // at the length limit, less is enough: three copies of 32 tokens or more
+  const capped = rep(Array.from({ length: 12 }, (_, i) => i), 3);
+  assert.ok(!trimTail([...capped]));
+  assert.ok(trimTail(capped, TRIM_BAR));
+  assert.equal(capped.length, 3 + 12);
 });
 
 test("the cut goes in the quietest spot near the middle", () => {

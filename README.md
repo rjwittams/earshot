@@ -130,9 +130,13 @@ download them again.
 - Feature extraction (pre-emphasis, STFT, slaney mel, per-bin normalisation), the tokenizer decode, prompt
   construction and >35 s chunking at quiet points are in plain TypeScript (`src/features.ts`, `src/tokenizer.ts`, `src/asr.ts`).
 - Each chunk of a long recording is guarded (`src/guard.ts`, after
-  [cohere-metal](https://github.com/BradleyFarquharson/cohere-metal)): silent chunks (peak under -60 dB) aren't
-  decoded, and a decode that loops (a short phrase over and over) or runs to the 512-token limit is done again as
-  two halves split at the quietest point near the middle, at most twice. Live mode doesn't use it yet.
+  [cohere-metal](https://github.com/BradleyFarquharson/cohere-metal) and
+  [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp)): silent chunks (peak under -60 dB) aren't
+  decoded. The decoders stop as soon as a block of tokens repeats verbatim at the end, with as many copies as its
+  length calls for (a single token 64 times, up to 27 tokens 8 times, 48 or more 4 times), so emphatic or sung
+  repetition survives; the repeats are dropped. A decode that stops on a loop or runs to the 512-token limit is then
+  done again as two halves split at the quietest point near the middle, at most twice; one still at the limit after
+  that loses a repeating tail of 3 copies or more. Live mode doesn't use the halving yet.
 
 Each .onnx file ships as a small graph plus `<name>.onnx.data` with the weights. ONNX Runtime Web uploads external
 weights straight to the GPU; weights inside the .onnx are copied through its WebAssembly heap, which grew to

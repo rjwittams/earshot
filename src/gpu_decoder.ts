@@ -11,6 +11,7 @@
 // Weights come from decoder.bin (scripts/export_webgpu.py): the same 4-bit values ONNX Runtime uses, stored as
 // q [N, K/2] bytes (low nibble first) with per-block (32 or 64) f32 scale and min (value = q * scale + min).
 // The numpy twin of this file is scripts/ref_decoder.py.
+import { trimTail } from "./guard.ts";
 
 const WG = 256;
 const MAXT = 2048; // max keys per attention (decoder positions, or encoder frames of a 35 s chunk)
@@ -281,6 +282,8 @@ export class GpuDecoder {
   device!: GPUDevice;
   cfg!: DecoderConfig;
   maxp!: number;
+  /** whether the last decode stopped on a loop (guard.ts) */
+  looped = false;
   W!: Record<string, QuantWeight | GPUBuffer>;
   B!: Buffers;
   P!: Pipelines;
@@ -448,6 +451,7 @@ export class GpuDecoder {
     // two batches in flight: the next one is queued while this one's tokens are read back. The first token comes
     // from the prompt's last step; steps after the end token skip their work.
     const out: number[] = [];
+    this.looped = false;
     const K = Math.max(1, this.batch);
     const batches: [number, number][] = []; // [first token position, end] of each batch queued
     let next = 0, idx = 0;
@@ -465,7 +469,8 @@ export class GpuDecoder {
       idx = 1 - idx;
       const stop = toks.indexOf(eos);
       for (const t of stop < 0 ? toks : toks.subarray(0, stop)) out.push(t);
-      if (stop >= 0 || next >= end && !batches.length) {
+      this.looped = stop < 0 && trimTail(out); // stuck repeating: stop now, one copy kept
+      if (stop >= 0 || this.looped || next >= end && !batches.length) {
         for (const [c, d] of batches) await this.read(idx, c, d); // let the queued batch finish
         break;
       }

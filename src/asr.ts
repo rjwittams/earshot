@@ -5,7 +5,7 @@ import { Tokenizer } from "./tokenizer.ts";
 import { CtcTokenizer, alignmentTargets, ctcFrames, timeWords } from "./align.ts";
 import { GpuDecoder } from "./gpu_decoder.ts";
 import { exclusive } from "./ortlock.ts";
-import { guardedChunk } from "./guard.ts";
+import { guardedChunk, trimTail, TRIM_BAR } from "./guard.ts";
 export { guardedChunk, hasLoop, quietMiddle } from "./guard.ts";
 import type { ChunkResult, ChunkTranscriber, Segment, TranscribeOptions, Word } from "./types.ts";
 import { CACHE_NAME, fetchCached, pickFiles, pruneStore, storeName } from "./modelstore.ts";
@@ -46,6 +46,8 @@ export interface TranscriberResult extends ChunkResult {
   alignmentError?: string | null;
   /** the decoder ran to its length limit without ending the text */
   capped?: boolean;
+  /** the decoder stopped early, stuck repeating itself (the repeats dropped) */
+  looped?: boolean;
 }
 
 /** A transcribed chunk of long audio, times in seconds from the audio's start. */
@@ -99,8 +101,9 @@ export function splitAudio(audio: Float32Array): { start: number; audio: Float32
 }
 
 export class Transcriber implements ChunkTranscriber {
-  /** whether the last decode ran to the length limit */
+  /** whether the last decode ran to the length limit, or stopped on a loop */
   capped = false;
+  looped = false;
   /** where the encoder (and alignment) run */
   device!: Device;
   decoderDevice!: DecoderDevice;
@@ -275,7 +278,8 @@ export class Transcriber implements ChunkTranscriber {
       } finally {
         crossK.dispose?.(); crossV.dispose?.();
       }
-      this.capped = prompt.length + out.length >= Math.min(MAX_LENGTH, this.gpuDecoder.maxp) - 1;
+      this.looped = this.gpuDecoder.looped;
+      this.capped = !this.looped && prompt.length + out.length >= Math.min(MAX_LENGTH, this.gpuDecoder.maxp) - 1;
       return this.finish(out, timing, t0, { frames, feats, enc, timestamps, language });
     }
     // fused decoder (build_decoder.py): per-layer caches, sequence lengths passed in
@@ -296,6 +300,7 @@ export class Transcriber implements ChunkTranscriber {
       : { past_k: empty([LAYERS, KV_HEADS, 0, HEAD_DIM]), past_v: empty([LAYERS, KV_HEADS, 0, HEAD_DIM]) };
     let ids = prompt;
     let past = 0;
+    this.looped = false;
     const out: number[] = [];
     try {
       while (prompt.length + out.length < MAX_LENGTH) {
@@ -317,6 +322,7 @@ export class Transcriber implements ChunkTranscriber {
         r.logits.dispose?.();
         if (best === EOS) break;
         out.push(best);
+        if (out.length % 8 === 0 && trimTail(out)) { this.looped = true; break; }
         ids = [best];
         onToken?.(this.tokenizer.decode(out));
       }
@@ -324,7 +330,7 @@ export class Transcriber implements ChunkTranscriber {
       for (const t of Object.values(cache)) t.dispose?.();
       crossK.dispose?.(); crossV.dispose?.();
     }
-    this.capped = prompt.length + out.length >= MAX_LENGTH;
+    this.capped = !this.looped && prompt.length + out.length >= MAX_LENGTH;
     return this.finish(out, timing, t0, { frames, feats, enc, timestamps, language });
   }
 
@@ -332,10 +338,11 @@ export class Transcriber implements ChunkTranscriber {
   async finish(all: number[], timing: ChunkTiming, t0: number, { frames, feats, enc, timestamps, language }: FinishInputs): Promise<TranscriberResult> {
     timing.decoder = performance.now() - t0;
     timing.tokens = all.length;
+    if (this.capped) trimTail(all, TRIM_BAR); // ran to the limit: a repeating tail is dropped
     const [heard, out] = language ? [null, all] : this.heard(all);
     language = language ?? heard;
     const text = this.tokenizer.decode(out).trim();
-    const result: TranscriberResult = { text, tokens: out, timing, language: language ?? undefined, capped: this.capped };
+    const result: TranscriberResult = { text, tokens: out, timing, language: language ?? undefined, capped: this.capped, looped: this.looped };
     if (timestamps) {
       const ta = performance.now();
       try {
