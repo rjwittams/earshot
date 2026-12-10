@@ -742,7 +742,9 @@ export class TranscriptView {
     // what they show and where, so an update touches only the ones that changed
     const [lo, hi] = this.near ?? this.band(), ver = this.spk?.version?.() ?? 0, next = new Map<string, HTMLElement>();
     for (const i of items as (Deco & DecoFields)[]) {
-      if (i.y + (i.h ?? 60) < lo || i.y > hi) continue;
+      // every page's scroll stop, though: one appearing mid-scroll is a new snap point, and Safari snaps on to it
+      // (which brings the next one into reach, and so on, a page a frame, until follow() pulls it back)
+      if (i.kind !== "page" && (i.y + (i.h ?? 60) < lo || i.y > hi)) continue;
       let key = `${i.kind}${i.speaker ?? ""}${i.guess ? "?" : ""}${i.tent ? "~" : ""}${i.cont ? "c" : ""}@${(i.x ?? 0) | 0},${i.y | 0},${(i.w ?? 0) | 0},${(i.h ?? 0) | 0},${i.start ?? i.from ?? ""}|${W}|${this.opts.pace}`;
       if (i.kind === "head" || i.kind === "chip") key += `|${ver}`; // they show speakers' names
       if (i.kind === "tr") key += `|${(i as Tr).text}`;
