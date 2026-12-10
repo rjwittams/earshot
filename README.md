@@ -335,13 +335,18 @@ speakers here who sound close). A clip that's someone else's moves to them with 
 another asks which it is:
 
 - **Same person**: one voice split in two. Their words are shown as that person's, and the print is saved as one
-  more of theirs.
+  more of theirs. In the card the parts are numbered, "Tom · 2", and can carry a note ("on the phone").
 - **Doing a voice** (an impression, a character, a quote read in an accent), optionally naming the character. Their
   words are shown as that person's, in their colour, dotted-underlined, labelled "Tom as a commentator". The print
   is saved apart, as Tom doing that voice (localStorage `voice-acts`), never mixed into Tom's own, so a later
   recording recognises it as Tom doing it, not as Tom, nor as whoever is imitated.
 
 Both can be undone (× in the card's list of speakers), and the voices people do are listed under Voices, with Forget.
+
+Above the steps, **Best guesses** lists each speaker not yet decided with their closest suggestion, and Take the
+clear ones accepts those that are well ahead of the next suggestion (by 0.15 or more, and at least 0.3 similar):
+how far ahead decides, not the score alone, so 0.45 against 0.12 is taken and 0.55 against 0.51 is left to go
+through one at a time. A speaker named here is compared with their saved prints as well as with their voice here.
 
 In live mode a sentence is labelled once it is committed (after a 1 s pause, or 20 s), which can leave the labels
 well behind the words. So the transcript also guesses early: each finished phrase of the sentence still being spoken

@@ -213,3 +213,40 @@ test("a speaker put under another brings the speakers under it along", async () 
   a.putUnder(2, 1, "same"); // under a voice of its own: refused
   assert.equal(a.clusters[2].under, undefined);
 });
+
+test("a best guess is clear by how far it's ahead of the next, not by its score", async () => {
+  // Alice saved; Toby saved, sounding a little like her
+  const s = session([ALICE_MIC]);
+  await s.label(segs(1), audioOf);
+  s.rename(0, "Alice");
+  const t = session([axis(0, 3, 0.7)]);
+  await t.label(segs(1), audioOf);
+  t.rename(0, "Toby");
+  const a = session([axis(0, 1, 0.5)]); // Alice 0.71, Toby 0.28: clear
+  await a.label(segs(1), audioOf);
+  const g = a.bestGuess(0)!;
+  assert.equal(g.top.name, "Alice");
+  assert.ok(g.clear, `${g.top.sim} vs ${g.next?.sim}`);
+  const b = session([axis(0, 3, 0.45)]); // Toby 0.89, but Alice 0.77: higher, yet too close to call
+  await b.label(segs(1), audioOf);
+  const h = b.bestGuess(0)!;
+  assert.equal(h.top.name, "Toby");
+  assert.ok(!h.clear, `${h.top.sim} vs ${h.next?.sim}`);
+});
+
+test("parts of one person are numbered after them and carry a note", async () => {
+  const a = session([ALICE_MIC, BOB, axis(0, 1, 0.85), axis(0, 2, 0.85)]);
+  await a.label(segs(4), audioOf);
+  a.rename(0, "Alice");
+  a.putUnder(3, 0, "same");
+  a.putUnder(2, 0, "same");
+  assert.equal(a.partName(0), "Alice");
+  assert.equal(a.partName(2), "Alice · 2");
+  assert.equal(a.partName(3), "Alice · 3");
+  assert.equal(a.nameOf(3), "Alice"); // in the transcript, just her
+  a.setNote(2, " on the phone ");
+  assert.equal(a.clusters[2].note, "on the phone");
+  a.ownSpeaker(2);
+  assert.equal(a.clusters[2].note, null);
+  assert.equal(a.partName(3), "Alice · 2");
+});

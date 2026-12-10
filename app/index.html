@@ -221,6 +221,24 @@
   .wk-chip[aria-current=step] { border-color: var(--c); color: var(--ink); background: color-mix(in srgb, var(--c) 10%, var(--card)); }
   .wk-chip.done::after { content: "✓"; color: var(--c); font-weight: 700; }
   .wk-hint { font-size: 12px; color: var(--graphite); margin: 0 0 12px; }
+  .wk-guess { margin: 0 0 14px; }
+  .wk-ghead { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 6px; }
+  .wk-ghead h4 { margin: 0 auto 0 0; font-size: 14px; }
+  .wk-ghead span { font-size: 12.5px; color: var(--graphite); }
+  .wk-acc { display: grid; gap: 4px; max-height: 196px; overflow-y: auto; }
+  .wk-r { font: inherit; font-size: 13.5px; color: var(--ink); text-align: left; cursor: pointer; display: grid; grid-template-columns: 1fr 110px 92px; gap: 10px; align-items: center; padding: 5px 10px; border: 1px solid var(--rule); border-radius: 8px; background: var(--card); }
+  .wk-r:hover { border-color: var(--graphite); }
+  .wk-r.doubt { border-style: dashed; }
+  .wk-rw { display: flex; gap: 6px; align-items: baseline; min-width: 0; }
+  .wk-rw span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .wk-rw span[aria-hidden] { color: var(--graphite); }
+  .wk-bar { height: 8px; background: var(--paper); border-radius: 4px; position: relative; overflow: hidden; }
+  .wk-bar b { position: absolute; inset: 0 auto 0 0; background: var(--c); border-radius: 4px; }
+  .wk-bar s { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--graphite); opacity: .6; }
+  .wk-why { color: var(--graphite); font-size: 12px; text-align: right; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  @media (max-width: 560px) { .wk-r { grid-template-columns: 1fr 70px; } .wk-why { display: none; } }
+  .wk-note { font: inherit; font-size: 12.5px; border: 1px solid var(--rule); border-radius: 6px; padding: 1px 6px; background: var(--card); color: var(--ink); width: 130px; }
+  .wk-who h4 small { font-size: 14px; color: var(--graphite); font-weight: 400; }
   .wk-ask { border: 1px solid var(--tape); background: var(--tape-soft); border-radius: 10px; padding: 10px 12px; margin: 0 0 12px; font-size: 14px; }
   .wk-ask h4 { margin: 0 0 8px; font-size: 14.5px; }
   .wk-two { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }

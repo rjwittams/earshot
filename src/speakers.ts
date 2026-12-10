@@ -53,6 +53,8 @@ export interface Cluster {
   under?: number | null;
   as?: "same" | "voice" | null;
   character?: string | null;
+  /** for a part (under someone as "same"): how it differs, as the user put it ("on the phone") */
+  note?: string | null;
 }
 
 /** Who was who in one recording, kept with its transcript (store.ts) so it reopens as it was left. */
@@ -85,6 +87,8 @@ export type AudioOf = (t0: number, t1: number) => Float32Array;
 /** Cosine similarity of two unit-length prints. */
 export const cosine = (a: ArrayLike<number>, b: ArrayLike<number>) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; };
 
+/** A best guess is clear when it's this far ahead of the next one, and at least SUGGEST similar. */
+export const CLEAR = 0.15, SUGGEST = 0.3;
 const JOIN = 0.42, NAMED = 0.5, SAME = 0.7, MAX_PRINTS = 5, MIN_PHRASE_S = 1.0, SHORT_PHRASE_S = 0.6, PAUSE_S = 0.4;
 const STORE = "voices", ACTS = "voice-acts";
 const newKey = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
@@ -209,18 +213,20 @@ export class Speakers {
   personOf(id: number) { let c, n = 0; while ((c = this.clusters[id])?.under != null && n++ < 50) id = c.under; return id; }
   /** Who a speaker sounds closest to: saved voices (not one named here already) and other speakers of this
    * recording, most similar first, at least `min` similar. */
-  suggest(id: number, min = 0.3): Suggestion[] {
+  suggest(id: number, min = SUGGEST): Suggestion[] {
     const c = this.clusters[id];
     if (!c || c.n === 0) return [];
-    const p = unit(c.sum), out: Suggestion[] = [];
-    for (const v of Speakers.saved()) {
+    const p = unit(c.sum), out: Suggestion[] = [], saved = Speakers.saved();
+    for (const v of saved) {
       if (this.clusters.some((o, i) => i !== id && o.merged == null && o.name === v.name && o.n > 0)) continue; // they're here: suggested as themselves
       const sim = Math.max(...v.prints.map((x) => cosine(p, x.print)));
       if (sim >= min) out.push({ name: v.name, sim });
     }
     this.clusters.forEach((o, i) => {
       if (i === id || o.n === 0 || o.merged != null || o.under != null || this.personOf(i) === id) return;
-      const sim = cosine(p, unit(o.sum));
+      // someone named here: as close as to them here or to any saved print of theirs
+      const v = o.name ? saved.find((x) => x.name === o.name) : null;
+      const sim = Math.max(cosine(p, unit(o.sum)), ...(v ? v.prints.map((x) => cosine(p, x.print)) : []));
       if (sim >= min) out.push({ id: i, sim });
     });
     return out.sort((a, b) => b.sim - a.sim);
@@ -229,6 +235,33 @@ export class Speakers {
   likeness(id: number) {
     const c = this.clusters[id], v = c?.name ? Speakers.saved().find((x) => x.name === c.name) : null;
     return v && c.n > 0 ? Math.max(...v.prints.map((x) => cosine(unit(c.sum), x.print))) : null;
+  }
+  /** A speaker's best suggestion, the one after it, and whether the best is clear: decided by how far it's ahead
+   * (0.45 against 0.12 is clear; 0.55 against 0.51 isn't), not by the score alone. */
+  bestGuess(id: number): { top: Suggestion; next: Suggestion | null; clear: boolean } | null {
+    const s = this.suggest(id, -1);
+    if (!s.length || s[0].sim < SUGGEST) return null;
+    const next = s[1] ?? null;
+    return { top: s[0], next, clear: s[0].sim - Math.max(0, next?.sim ?? 0) >= CLEAR };
+  }
+  /** Which part of their person a speaker is: 1 for the person, then 2, 3… for the speakers split off from them
+   * as the same person (in the order they were first heard). */
+  partNo(id: number) {
+    const p = this.who(id);
+    if (p === id) return 1;
+    return 2 + this.clusters.flatMap((c, i) => (i !== p && c.merged == null && c.as === "same" && c.under != null && this.who(i) === p ? [i] : [])).indexOf(id);
+  }
+  /** A part's own label where parts are told apart: "Tom · 2" (a speaker's name otherwise). */
+  partName(id: number) {
+    const c = this.clusters[id];
+    return c?.under != null && c.as === "same" ? `${this.nameOf(id)} · ${this.partNo(id)}` : this.nameOf(id);
+  }
+  /** Note how a part differs ("on the phone"). */
+  setNote(id: number, note: string) {
+    const c = this.clusters[id];
+    if (!c || c.as !== "same") return;
+    c.note = note.trim() || null;
+    this.version++;
   }
   /** Speakers put directly under this one. */
   kids(id: number) { return this.clusters.flatMap((c, i) => (c.under === id && c.merged == null ? [i] : [])); }
@@ -242,7 +275,7 @@ export class Speakers {
     if (this.clusters[to].as === "voice" && this.clusters[to].under != null) to = this.clusters[to].under!; // a voice of a voice: the person doing it
     if (c.name && !c.auto && !c.seeded) Speakers.dropPrint(c.key); // named as someone of their own before
     for (const k of this.kids(id)) this.clusters[k].under = to;
-    Object.assign(c, { under: to, as, character: as === "voice" ? character.trim() : null, name: null, auto: false });
+    Object.assign(c, { under: to, as, character: as === "voice" ? character.trim() : null, note: null, name: null, auto: false });
     this.saveUnder(to);
     this.version++;
   }
@@ -251,7 +284,7 @@ export class Speakers {
     const c = this.clusters[id];
     if (!c || c.under == null) return;
     Speakers.dropPrint(c.key);
-    Object.assign(c, { under: null, as: null, character: null, name: null, auto: false, key: undefined });
+    Object.assign(c, { under: null, as: null, character: null, note: null, name: null, auto: false, key: undefined });
     this.version++;
   }
   /** Save the prints of the speakers under `id` with `id`'s name: one more of theirs, or apart as a voice they do.

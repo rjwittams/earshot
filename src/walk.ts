@@ -5,7 +5,7 @@
 // dragged onto each other, which asks which of the two it is. A clip that's someone else's moves to whoever said it.
 // Everything applies at once and can be undone (× in the tree); the card only reads and writes through Speakers.
 
-import { Speakers } from "./speakers.ts";
+import { Speakers, type Suggestion } from "./speakers.ts";
 import type { Segment, Word } from "./types.ts";
 
 export interface WalkHost {
@@ -60,6 +60,12 @@ export class Walk {
     this.dlg.addEventListener("click", (e) => this.click(e));
     this.dlg.addEventListener("keydown", (e) => this.key(e));
     this.dlg.addEventListener("close", () => this.stop());
+    this.dlg.addEventListener("change", (e) => { // a part's note
+      const el = e.target as HTMLInputElement;
+      if (el.dataset.note == null) return;
+      this.sp.setNote(+el.dataset.note, el.value);
+      this.host.changed();
+    });
     this.dlg.addEventListener("dragstart", (e) => {
       const c = (e.target as Element).closest<HTMLElement>("[data-drag]");
       if (!c) return;
@@ -160,9 +166,10 @@ export class Walk {
   }
   tree(steps: number[]) {
     const sp = this.sp;
-    const kidLabel = (k: number) => { const c = sp.clusters[k]; return c.as === "voice" ? `as ${c.character || "a voice"}` : `Speaker ${k + 1}, same person`; };
+    const kidLabel = (k: number) => { const c = sp.clusters[k]; return c.as === "voice" ? `as ${c.character || "a voice"}` : sp.partName(k); };
+    const note = (k: number) => sp.clusters[k].as === "same" ? `<input class="wk-note" data-note="${k}" value="${esc(sp.clusters[k].note || "")}" placeholder="how it differs" autocomplete="off" aria-label="Note for ${esc(sp.partName(k))}, such as on the phone">` : "";
     const kids = (g: number): string => sp.kids(g).filter((k) => steps.includes(k) || sp.kids(k).length).map((k) =>
-      `<span class="wk-kid ${sp.clusters[k].as}">${this.chip(k, kidLabel(k))}<button type="button" class="wk-x" data-own="${k}" title="On their own again" aria-label="Undo: Speaker ${k + 1} on their own again">×</button></span>${kids(k)}`).join("");
+      `<span class="wk-kid ${sp.clusters[k].as}">${this.chip(k, kidLabel(k))}${note(k)}<button type="button" class="wk-x" data-own="${k}" title="On their own again" aria-label="Undo: ${esc(kidLabel(k))} on their own again">×</button></span>${kids(k)}`).join("");
     return steps.filter((i) => sp.clusters[i].under == null).map((g) => `<div class="wk-grp" data-drop="${g}">${this.chip(g, sp.nameOf(g))}${kids(g)}</div>`).join("");
   }
   dropAsk() {
@@ -216,8 +223,9 @@ export class Walk {
       <header><h3>Who's who</h3><button type="button" class="btn quiet small" data-close>Done for now</button></header>
       <nav class="wk-steps" aria-label="Speakers">${this.tree(steps)}</nav>
       <p class="wk-hint">Drag a speaker onto another for the same person, or someone doing a voice.</p>
+      ${this.guesses(steps)}
       ${this.dropAsk()}
-      <div class="wk-who"><h4>${esc(sp.nameOf(id))}</h4><span class="wk-stat">${talk < 60 ? "under a minute" : `${Math.round(talk / 60)} min`}, ${mine.length} ${mine.length === 1 ? "turn" : "turns"}</span></div>
+      <div class="wk-who"><h4>${esc(sp.partName(id))}${c.note ? ` <small>${esc(c.note)}</small>` : ""}</h4><span class="wk-stat">${talk < 60 ? "under a minute" : `${Math.round(talk / 60)} min`}, ${mine.length} ${mine.length === 1 ? "turn" : "turns"}</span></div>
       <div class="wk-lane" role="img" aria-label="Where ${esc(sp.nameOf(id))} talks in the recording">${all.filter((t) => t.id !== id).map((t) => lane(t, true)).join("")}${mine.map((t) => lane(t, false)).join("")}<span class="wk-ph"></span></div>
       <div class="wk-lanecap"><span>0:00</span><span>${clock(dur)}</span></div>
       <ul class="wk-clips">${clips.map((t, k) => `<li class="wk-clip${this.moving === k ? " moving" : ""}">${playable ? `<button type="button" class="wk-play" aria-label="Play the clip at ${clock(t.start)}" data-play="${k}">${PLAY}</button>` : "<span></span>"}<span><q>${esc(clipText(t))}</q><span class="wk-t">${clock(t.start)}</span></span><button type="button" class="btn quiet small" data-move="${k}" title="Someone else said this: move it to them">Not them</button></li>`).join("")}</ul>
@@ -232,8 +240,8 @@ export class Walk {
     const sp = this.sp;
     const rows = steps.map((i) => {
       const c = sp.clusters[i];
-      const what = c.under != null ? (c.as === "voice" ? `${esc(sp.nameOf(sp.personOf(i)))} doing a voice: its own print, kept apart` : `the same person as ${esc(sp.nameOf(sp.who(i)))}`) : c.seeded ? "known from the start" : "named";
-      return `<dt><span class="wk-tag" style="--c:var(--spk${this.hue(i)})">${esc(c.under != null && c.as === "same" ? `Speaker ${i + 1}` : sp.nameOf(i))}</span></dt><dd>${what}</dd>`;
+      const what = c.under != null ? (c.as === "voice" ? `${esc(sp.nameOf(sp.personOf(i)))} doing a voice: its own print, kept apart` : `${esc(sp.nameOf(sp.who(i)))} too${c.note ? `, ${esc(c.note)}` : ""}: one more print of their voice`) : c.seeded ? "known from the start" : "named";
+      return `<dt><span class="wk-tag" style="--c:var(--spk${this.hue(i)})">${esc(sp.partName(i))}</span></dt><dd>${what}</dd>`;
     }).join("");
     const voices = Speakers.saved().length, acts = Speakers.acts().length;
     return `<div class="wk-sum"><h4>Everyone's sorted</h4><dl>${rows}</dl>
@@ -255,12 +263,22 @@ export class Walk {
   name(n: string) {
     n = n.trim();
     if (!n) { this.dlg.querySelector<HTMLInputElement>("#wkName")?.focus(); return; }
-    const sp = this.sp, id = this.at, fresh = !Speakers.saved().some((v) => v.name === n);
+    this.next(this.naming(this.at, n));
+  }
+  /** Names speaker `id` (merging into whoever has that name here already); what happened, to say. */
+  naming(id: number, n: string) {
+    const sp = this.sp, fresh = !Speakers.saved().some((v) => v.name === n);
     const to = sp.rename(id, n);
-    if (to !== id) { this.host.relabel(id, to); this.at = to; }
-    this.next(to !== id ? `${n} again: merged with the ${n} already here.` : fresh ? `${n} saved as a new voice on this device.` : `${n}: this recording's print added to their saved voice.`);
+    if (to !== id) { this.host.relabel(id, to); if (this.at === id) this.at = to; }
+    return to !== id ? `${n} again: merged with the ${n} already here.` : fresh ? `${n} saved as a new voice on this device.` : `${n}: this recording's print added to their saved voice.`;
   }
   under(from: number, to: number, as: "same" | "voice", character = "") {
+    const said = this.putting(from, to, as, character);
+    if (said == null) { this.say("They can't go under a voice of their own."); return; }
+    this.next(said);
+  }
+  /** Puts one speaker under another (see Speakers.putUnder); what happened, or null if it couldn't be done. */
+  putting(from: number, to: number, as: "same" | "voice", character = ""): string | null {
     const sp = this.sp;
     if (as === "same") { // one person: the one with a name stays on top, else the one who talks more
       const a = sp.clusters[from], b = sp.clusters[sp.who(to)];
@@ -269,10 +287,48 @@ export class Walk {
     }
     const was = sp.nameOf(from);
     sp.putUnder(from, to, as, character);
-    if (sp.clusters[from].under == null) { this.say("They can't go under a voice of their own."); return; }
+    if (sp.clusters[from].under == null) return null;
     this.at = from;
     const p = sp.nameOf(sp.personOf(from));
-    this.next(as === "same" ? `${was} is ${p}: one person, split in two.` : `${was} is ${p} doing a voice${character.trim() ? `, as ${character.trim()}` : ""}. Kept apart from ${p}'s own voice.`);
+    return as === "same" ? `${was} is ${p} too: ${sp.partName(from)}.` : `${was} is ${p} doing a voice${character.trim() ? `, as ${character.trim()}` : ""}. Kept apart from ${p}'s own voice.`;
+  }
+
+  /** The best guess for each speaker not decided yet, and how clear it is (Speakers.bestGuess). */
+  guessRows(steps: number[]) {
+    const sp = this.sp;
+    return steps.filter((i) => sp.clusters[i].under == null && !this.decided(i))
+      .flatMap((i) => { const g = sp.bestGuess(i); return g ? [{ i, g }] : []; });
+  }
+  guessName(s: Suggestion) { return s.id != null ? `Same as ${this.sp.nameOf(s.id)}` : s.name; }
+  guesses(steps: number[]) {
+    const rows = this.guessRows(steps);
+    if (!rows.length) return "";
+    const n = rows.filter((r) => r.g.clear).length, pct = (x: number) => Math.round(100 * Math.max(0, Math.min(1, x)));
+    return `<section class="wk-guess" aria-label="Best guesses"><div class="wk-ghead"><h4>Best guesses</h4>${n
+      ? `<button type="button" class="btn primary small" data-takeclear>Take the ${n === 1 ? "clear one" : `${n} clear ones`}</button>`
+      : `<span>None clear yet: go through them one at a time.</span>`}</div>
+      <div class="wk-acc">${rows.map(({ i, g }) => {
+        const next = g.next?.sim ?? 0, nm = this.guessName(g.top);
+        return `<button type="button" class="wk-r${g.clear ? "" : " doubt"}" data-go="${i}" style="--c:var(--spk${this.hue(g.top.id ?? i)})">
+          <span class="wk-rw"><b>${esc(this.sp.clusters[i].auto ? `Speaker ${i + 1}` : this.sp.partName(i))}</b><span aria-hidden="true">→</span><span>${esc(nm)}</span></span>
+          <span class="wk-bar" title="${esc(nm)} ${g.top.sim.toFixed(2)}; next ${esc(g.next ? this.guessName(g.next) : "anyone")} ${next.toFixed(2)}"><b style="width:${pct(g.top.sim)}%"></b><s style="left:${pct(next)}%"></s></span>
+          <span class="wk-why">${g.clear ? `+${(g.top.sim - Math.max(0, next)).toFixed(2)}` : `vs ${esc(g.next ? (g.next.id != null ? this.sp.nameOf(g.next.id) : g.next.name) : "")}`}</span></button>`;
+      }).join("")}</div></section>`;
+  }
+  /** Takes every clear best guess: named, or put under the speaker they sound the same as. */
+  takeClear() {
+    const sp = this.sp, took: string[] = [];
+    for (const i of this.steps()) {
+      const c = sp.clusters[i];
+      if (!c || c.merged != null || c.under != null || this.decided(i)) continue;
+      const g = sp.bestGuess(i); // asked again: taking one can change the next
+      if (!g?.clear) continue;
+      const was = c.auto ? `Speaker ${i + 1}` : sp.partName(i);
+      if (g.top.id != null) { if (this.putting(i, g.top.id, "same") != null) took.push(`${was} is ${sp.nameOf(sp.who(i))}`); }
+      else { this.naming(i, g.top.name); took.push(`${was} is ${g.top.name}`); }
+    }
+    const steps = this.steps(), left = steps.filter((i) => !this.decided(i)).length;
+    this.next(`Took ${took.length}: ${took.join("; ")}.${left ? ` ${left} left to go through.` : ""}`);
   }
 
   click(e: MouseEvent) {
@@ -291,6 +347,7 @@ export class Walk {
       this.render();
     }
     else if ("another" in d) this.another();
+    else if ("takeclear" in d) this.takeClear();
     else if ("confirm" in d) this.name(sp.clusters[this.at].name || "");
     else if ("keep" in d) { const c = sp.clusters[this.at]; c.auto = false; sp.version++; this.next(`${sp.nameOf(this.at)}: kept.`); }
     else if ("reject" in d) { this.mode = "rejected"; this.render(); this.dlg.querySelector<HTMLInputElement>("#wkName")?.focus(); }
@@ -315,7 +372,7 @@ export class Walk {
   key(e: KeyboardEvent) {
     const el = e.target as HTMLElement;
     if (el.matches("input")) {
-      if (e.key === "Enter") { e.preventDefault(); if (el.id === "wkChr") this.dlg.querySelector<HTMLElement>('[data-rel="voice"]')?.click(); else this.name((el as HTMLInputElement).value); }
+      if (e.key === "Enter") { e.preventDefault(); if (el.dataset.note != null) el.blur(); else if (el.id === "wkChr") this.dlg.querySelector<HTMLElement>('[data-rel="voice"]')?.click(); else this.name((el as HTMLInputElement).value); }
       return;
     }
     if (e.key === " " && !el.matches("button")) { e.preventDefault(); this.play(this.playingClip == null ? 0 : (this.playingClip + 1) % (this.shown.get(this.at)?.length || 1)); }
