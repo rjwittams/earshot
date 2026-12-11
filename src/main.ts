@@ -256,7 +256,7 @@ function chip(id: number) {
   b.style.setProperty("--c", `var(--spk${speakers!.personOf(id) % 6})`);
   b.textContent = speakers!.nameOf(id);
   b.title = speakers!.named(id) ? "Who's this? (rename)" : "Who's this?";
-  b.onclick = (e) => { e.stopPropagation(); if (live || !player.src) nameChip(b, id); else walk.open(id); };
+  b.onclick = (e) => { e.stopPropagation(); if (!walk.open(id)) nameChip(b, id); };
   return b;
 }
 /** Names a speaker in a field laid over their chip. The view rebuilds its chips whenever it lays out (new words,
@@ -324,7 +324,7 @@ const walk = new Walk({
 player.addEventListener("pause", () => (clipEnd = Infinity));
 $("whoBtn").onclick = () => walk.open();
 /** The committed sentences, during a live run too (where clips can't play yet: the player or microphone is busy). */
-const whoSegments = () => (live ? live.finals : segments);
+const whoSegments = () => (live ? live.finals : busy && !shown.live && shown.done.length > segments.length ? shown.done : segments);
 /** The Who's who button: there once a transcript has speakers, saying how many are named. */
 let whoTimer = 0;
 function whoReadout() { // (after the words settle: it visits every word, and renders come often while transcribing)

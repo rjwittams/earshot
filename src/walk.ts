@@ -34,6 +34,7 @@ const PLAY = '<svg viewBox="0 0 14 14" aria-hidden="true"><path d="M3 1.5v11l9-5
 const STOP = '<svg viewBox="0 0 14 14" aria-hidden="true"><rect x="3" y="3" width="8" height="8" fill="currentColor"/></svg>';
 const CLIP_S = 10, CLIPS = 3;
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 const span = (s: number) => (s < 60 ? `${Math.max(1, Math.round(s))} s` : `${Math.round(s / 60)} min`);
 
 export class Walk {
@@ -105,15 +106,16 @@ export class Walk {
 
   /** Opens the card, with speaker `id` selected (else the first guess to check). */
   open(id?: number) {
-    if (!this.host.speakers()) return;
+    if (!this.host.speakers()) return false;
     this.layout();
     const cards = this.cols.flatMap((c) => c.cards);
-    if (!cards.length) return;
+    if (!cards.length) return false;
     this.sel = id != null && cards.some((k) => k.id === id) ? id : (cards.find((k) => k.guess) ?? cards[0]).id;
     this.note = "";
     this.render();
     if (!this.dlg.open) this.dlg.showModal();
     this.focusSel();
+    return true;
   }
 
   /** Every turn, in order. */
@@ -184,7 +186,30 @@ export class Walk {
       <span class="wb-nm">Speaker ${k.id + 1}</span><span class="wb-acts">${acts}</span>
       <span class="wb-meta">${span(info.talk.get(k.id) || 0)}, ${turns} ${turns === 1 ? "turn" : "turns"}</span>
       ${tag ? `<span class="wb-tag">${tag}</span>` : ""}${sim}
-      ${quote ? `<q>${esc(quote)}</q>` : ""}</div>`;
+      ${k.id === this.sel ? this.more(k.id, info.all) : quote ? `<q>${esc(quote)}</q>` : ""}</div>`;
+  }
+  /** The selected speaker, opened out: where they talk in the recording, and a few clips to play. */
+  more(id: number, all: Turn[]) {
+    const dur = this.host.duration() || Math.max(1, ...all.map((t) => t.end)), playable = this.host.canPlay();
+    const mine = all.filter((t) => t.id === id), clips = this.clips(id, all);
+    const bar = (t: Turn, other: boolean) => `<b${other ? ' class="other"' : ""} style="left:${(100 * t.start) / dur}%;width:${Math.max(0.4, (100 * (t.end - t.start)) / dur)}%"></b>`;
+    const text = (t: Turn) => { const ws = t.words.filter((w) => w.start < t.start + CLIP_S); return ws.map((w) => w.text.trim()).join(" ") + (ws.length < t.words.length ? "…" : ""); };
+    return `<div class="wb-more">
+      <div class="wb-lane" role="img" aria-label="Where Speaker ${id + 1} talks in the recording">${all.filter((t) => t.id !== id).map((t) => bar(t, true)).join("")}${mine.map((t) => bar(t, false)).join("")}<span class="wb-ph"></span></div>
+      <ul class="wb-clips">${clips.map((t, k) => `<li>${playable ? `<button type="button" class="wb-cplay${this.playingId === id && this.playingClip === k ? " on" : ""}" data-clip="${k}" aria-label="Play the clip at ${clock(t.start)}">${PLAY}</button>` : ""}<q>${esc(text(t))}</q><small>${clock(t.start)}</small></li>`).join("")}</ul>
+      ${mine.length > clips.length ? `<button type="button" class="wb-another" data-another>Another clip</button>` : ""}
+    </div>`;
+  }
+  another() {
+    const id = this.sel;
+    if (id == null) return;
+    const mine = this.turns().filter((t) => t.id === id), shown = this.shown.get(id) || [];
+    const left = mine.filter((t) => !shown.some((x) => x.start === t.start));
+    if (!left.length) return;
+    shown.push(left[Math.floor(Math.random() * left.length)]);
+    if (shown.length > CLIPS) shown.shift();
+    this.render();
+    this.play(id, shown.length - 1);
   }
   column(col: Column, n: number, info: Parameters<Walk["card"]>[2], playable: boolean) {
     const name = this.colName(col), sure = col.cards.filter((k) => !k.guess), guesses = col.cards.filter((k) => k.guess);
@@ -351,7 +376,9 @@ export class Walk {
     }
     const d = t.dataset, sp = this.sp;
     if ("view" in d) { this.view = this.view === "map" ? "board" : "map"; this.note = ""; this.render(); this.dlg.querySelector<HTMLElement>("[data-view]")?.focus(); }
-    else if (d.play) { this.sel = +d.play; this.markSel(); this.play(+d.play, 0, true); }
+    else if (d.play) { const id = +d.play; if (this.sel !== id) { this.sel = id; this.render(); } this.play(id, 0, true); }
+    else if (d.clip && this.sel != null) this.play(this.sel, +d.clip, true, +d.clip);
+    else if ("another" in d) this.another();
     else if (d.yes) { const said = this.confirm(+d.yes); this.nextGuess(+d.yes); this.done(said ?? ""); }
     else if (d.no) { this.sel = +d.no; this.reject(+d.no); }
     else if (d.as) {
@@ -372,7 +399,7 @@ export class Walk {
     const next = [...before.slice(from + 1), ...before.slice(0, from)].find((k) => guesses.has(k.id));
     this.sel = next?.id ?? id;
   }
-  select(id: number) { this.sel = id; this.markSel(); this.focusSel(); }
+  select(id: number) { if (this.sel === id) return; this.sel = id; this.render(); this.focusSel(); }
   markSel() { for (const c of this.dlg.querySelectorAll<HTMLElement>(".wb-card")) { const on = +c.dataset.card! === this.sel; c.classList.toggle("sel", on); c.tabIndex = on ? 0 : -1; } }
   key(e: KeyboardEvent) {
     const el = e.target as HTMLElement;
@@ -396,10 +423,10 @@ export class Walk {
   }
 
   /** Plays clip `k` of speaker `id` (the button toggles: stop if it's playing). */
-  play(id: number, k: number, toggle = false) {
-    const was = this.playingId;
+  play(id: number, k: number, toggle = false, clip?: number) {
+    const was = this.playingId, wasClip = this.playingClip;
     this.stop();
-    if (toggle && was === id) return;
+    if (toggle && was === id && (clip == null || wasClip === clip)) return;
     const clips = this.shown.get(id) || this.clips(id, this.turns());
     if (!clips.length) return;
     k %= clips.length;
@@ -409,15 +436,22 @@ export class Walk {
     this.playingClip = k;
     const b = this.dlg.querySelector(`[data-play="${id}"]`);
     if (b) { b.classList.add("on"); b.innerHTML = STOP; }
-    const q = this.dlg.querySelector(`[data-card="${id}"] q`);
-    if (q) q.textContent = t.words.filter((w) => w.start < t.start + CLIP_S).map((w) => w.text.trim()).join(" ");
-    const tick = () => { if (this.host.playing() == null) { this.stop(); return; } this.raf = requestAnimationFrame(tick); };
+    const cb = this.dlg.querySelector(`[data-card="${id}"] [data-clip="${k}"]`);
+    if (cb) { cb.classList.add("on"); cb.innerHTML = STOP; }
+    const ph = this.dlg.querySelector<HTMLElement>(`[data-card="${id}"] .wb-ph`), dur = this.host.duration() || 1;
+    const tick = () => {
+      const now = this.host.playing();
+      if (now == null) { this.stop(); return; }
+      if (ph) { ph.style.display = "block"; ph.style.left = `${(100 * now) / dur}%`; }
+      this.raf = requestAnimationFrame(tick);
+    };
     tick();
   }
   stop() {
     cancelAnimationFrame(this.raf);
     if (this.playingId != null) this.host.stop();
     this.playingId = null;
-    for (const p of this.dlg.querySelectorAll(".wb-play.on")) { p.classList.remove("on"); p.innerHTML = PLAY; }
+    for (const p of this.dlg.querySelectorAll(".wb-play.on, .wb-cplay.on")) { p.classList.remove("on"); p.innerHTML = PLAY; }
+    for (const p of this.dlg.querySelectorAll<HTMLElement>(".wb-ph")) p.style.display = "none";
   }
 }
