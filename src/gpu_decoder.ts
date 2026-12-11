@@ -151,23 +151,27 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) d
   }
 }`;
 
-// one query position, one workgroup per query head, D = 128 threads
+// one query position, one workgroup per query head, D = 128 threads. K and V are read four floats at a time (every
+// row starts at a multiple of D), and the weighted sum of V goes 32 threads across a row by 4 slices of the keys,
+// merged at the end, so each thread reads along a row rather than down a column (from nanoattention's co_dec_attn;
+// docs/research/nanoattention.md)
 const ATTN = /* wgsl */ `${STATE}
 struct P { T: u32, usePos: u32, rep: u32, headStride: u32, base: u32, scale: f32 }
 @group(0) @binding(0) var<storage, read> q: array<f32>;
-@group(0) @binding(1) var<storage, read> K: array<f32>;
-@group(0) @binding(2) var<storage, read> V: array<f32>;
+@group(0) @binding(1) var<storage, read> K: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read> V: array<vec4<f32>>;
 @group(0) @binding(3) var<storage, read_write> o: array<f32>;
 @group(0) @binding(4) var<uniform> p: P;
 @group(0) @binding(5) var<storage, read> st: S;
 var<workgroup> qs: array<vec4<f32>, 32>;
 var<workgroup> sc: array<f32, ${MAXT}>;
 var<workgroup> part: array<f32, 128>;
+var<workgroup> acc: array<vec4<f32>, 128>;
 @compute @workgroup_size(128)
 fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) d: u32) {
   let h = wg.x;
   let T = select(select(p.T, st.pos + 1u, p.usePos == 1u), 0u, st.done != 0u); // nothing to do after the end
-  let kb = p.base + (h / p.rep) * p.headStride;
+  let kb = (p.base + (h / p.rep) * p.headStride) / 4u;
   if (d < 32u) {
     let b = h * 128u + d * 4u;
     qs[d] = vec4<f32>(q[b], q[b + 1u], q[b + 2u], q[b + 3u]);
@@ -175,12 +179,10 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) d
   workgroupBarrier();
   var m = -3.0e38;
   for (var j = d; j < T; j += 128u) {
-    let kr = kb + j * 128u;
-    var s = 0.0;
-    for (var i = 0u; i < 32u; i++) {
-      s += dot(qs[i], vec4<f32>(K[kr + i * 4u], K[kr + i * 4u + 1u], K[kr + i * 4u + 2u], K[kr + i * 4u + 3u]));
-    }
-    s *= p.scale;
+    let kr = kb + j * 32u;
+    var v = vec4<f32>(0.0);
+    for (var i = 0u; i < 32u; i++) { v += qs[i] * K[kr + i]; }
+    let s = (v.x + v.y + v.z + v.w) * p.scale;
     sc[j] = s;
     m = max(m, s);
   }
@@ -205,9 +207,16 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) d
     workgroupBarrier();
   }
   let total = part[0];
-  var acc = 0.0;
-  for (var j = 0u; j < T; j++) { acc += sc[j] * V[kb + j * 128u + d]; }
-  o[h * 128u + d] = acc / total;
+  let lane = d & 31u;
+  var a = vec4<f32>(0.0);
+  for (var j = d >> 5u; j < T; j += 4u) { a += sc[j] * V[kb + j * 32u + lane]; }
+  acc[d] = a;
+  workgroupBarrier();
+  if (d < 32u) {
+    let r = (acc[d] + acc[d + 32u] + acc[d + 64u] + acc[d + 96u]) / total;
+    let b = h * 128u + d * 4u;
+    o[b] = r.x; o[b + 1u] = r.y; o[b + 2u] = r.z; o[b + 3u] = r.w;
+  }
 }`;
 
 const SILU = /* wgsl */ `

@@ -181,7 +181,8 @@ it), which is why the default mixes block sizes.
 | block 32 encoder, custom decoder | ~0.4 s | ~2 ms/token | ~0.7-1.0 s (25-39x real time) |
 | + fp16 encoder | ~0.2 s | ~1.5 ms/token | ~0.5 s (~50x real time) |
 | + sparse mel / real FFT features (108 -> 18 ms) | ~0.2 s | ~1.5 ms/token | ~0.37 s (~70x real time) |
-| **default: + CTC over the transcript's labels only (timestamps 74 -> 18 ms)** | **~0.2 s** | **~1.5 ms/token** | **~0.31 s (~83x real time)** |
+| + CTC over the transcript's labels only (timestamps 74 -> 18 ms) | ~0.2 s | ~1.5 ms/token | ~0.31 s (~83x real time) |
+| **default: + attention reading K/V four at a time, keys split four ways ([notes](docs/research/nanoattention.md))** | **~0.2 s** | **~1.2 ms/token** | **~0.29 s (~87x real time)** |
 
 Live mode updates take ~0.2 s median.
 
