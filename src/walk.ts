@@ -1,11 +1,12 @@
-// Who's who: one card that steps through the speakers of a recording, biggest first (docs/mockups/voices.html).
-// Each step shows where the speaker talks across the recording and a few short clips of them to play, then asks who
-// they are: confirm the name a saved voice gave them, type one, pick a suggestion (a saved voice, or another
-// speaker here who sounds close: the same person), or say they're someone doing a voice. Speakers can also be
-// dragged onto each other, which asks which of the two it is. A clip that's someone else's moves to whoever said it.
-// Everything applies at once and can be undone (× in the tree); the card only reads and writes through Speakers.
+// Who's who: a board with a column per person (docs/mockups/board.html, laid out by board.ts). Known people on
+// top: named here, or a saved voice someone sounds like. Under each, the speakers that are them for sure, then the
+// ones that only sound like them (dashed, with how close), to play and confirm or reject. Not known yet below:
+// speakers that sound alike start in one column. Drag a speaker to the column it belongs in, or a column's name
+// onto another to make them one person; type a name on an unknown column to move it up. Everything applies at once
+// and reads and writes through Speakers; the Map view (voicemap.ts) shows every phrase's voice instead.
 
-import { Speakers, type Suggestion } from "./speakers.ts";
+import { Speakers } from "./speakers.ts";
+import { place, type Card, type Column } from "./board.ts";
 import { VoiceMap } from "./voicemap.ts";
 import type { Segment, Word } from "./types.ts";
 
@@ -33,87 +34,87 @@ const PLAY = '<svg viewBox="0 0 14 14" aria-hidden="true"><path d="M3 1.5v11l9-5
 const STOP = '<svg viewBox="0 0 14 14" aria-hidden="true"><rect x="3" y="3" width="8" height="8" fill="currentColor"/></svg>';
 const CLIP_S = 10, CLIPS = 3;
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+const span = (s: number) => (s < 60 ? `${Math.max(1, Math.round(s))} s` : `${Math.round(s / 60)} min`);
 
 export class Walk {
   dlg: HTMLDialogElement;
   host: WalkHost;
-  at = 0;
-  /** the turns behind each clip shown, per speaker */
+  /** the speaker selected (keys act on it) */
+  sel: number | null = null;
+  /** the board as last drawn */
+  cols: Column[] = [];
+  /** the turns behind each speaker's clips */
   shown = new Map<number, Turn[]>();
-  /** a drop (or Doing a voice…) waiting for which of the two it is */
-  asking: { from: number; to: number } | null = null;
-  /** what the step's lower half shows instead of naming */
-  mode: "name" | "voiceof" | "rejected" | null = null;
-  /** the clip whose owner is being picked (Not them) */
-  moving: number | null = null;
-  playingClip: number | null = null;
-  dragging: number | null = null;
+  playingId: number | null = null;
+  playingClip = 0;
+  dragging: { card: number } | { col: string } | null = null;
   note = "";
   raf = 0;
-  /** stepping through the speakers, or the map of every phrase's voice (voicemap.ts) */
-  view: "steps" | "map" = "steps";
+  /** the board, or the map of every phrase's voice (voicemap.ts) */
+  view: "board" | "map" = "board";
   map: VoiceMap | null = null;
 
   constructor(host: WalkHost) {
     this.host = host;
     this.dlg = document.createElement("dialog");
-    this.dlg.className = "walk";
+    this.dlg.className = "walk wide";
     this.dlg.setAttribute("aria-label", "Who's who");
     document.body.append(this.dlg);
     this.dlg.addEventListener("click", (e) => this.click(e));
     this.dlg.addEventListener("keydown", (e) => this.key(e));
     this.dlg.addEventListener("close", () => { this.stop(); this.map?.unmount(); });
-    this.dlg.addEventListener("change", (e) => { // a part's note
-      const el = e.target as HTMLInputElement;
-      if (el.dataset.note == null) return;
-      this.sp.setNote(+el.dataset.note, el.value);
-      this.host.changed();
+    this.dlg.addEventListener("change", (e) => this.change(e.target as HTMLInputElement));
+    // a field inside something draggable can't be clicked into or selected in (Safari, Firefox): not draggable meanwhile
+    this.dlg.addEventListener("pointerdown", (e) => {
+      const i = (e.target as Element).closest("input"), d = i?.closest<HTMLElement>("[draggable]");
+      if (d) { d.draggable = false; i!.addEventListener("blur", () => (d.draggable = true), { once: true }); }
     });
     this.dlg.addEventListener("dragstart", (e) => {
-      const c = (e.target as Element).closest<HTMLElement>("[data-drag]");
-      if (!c) return;
-      this.dragging = +c.dataset.drag!;
-      e.dataTransfer!.setData("text/plain", c.textContent || "");
+      const el = e.target as Element, h = el.closest?.<HTMLElement>("[data-head]"), c = el.closest?.<HTMLElement>("[data-card]");
+      this.dragging = h ? { col: h.dataset.head! } : c ? { card: +c.dataset.card! } : null;
+      if (!this.dragging) return;
+      (h ?? c)!.classList.add("dragging");
+      e.dataTransfer!.setData("text/plain", (h ?? c)!.textContent?.trim() || "");
       e.dataTransfer!.effectAllowed = "move";
     });
     this.dlg.addEventListener("dragover", (e) => {
-      const g = (e.target as Element).closest<HTMLElement>("[data-drop]");
-      if (!g || this.dragging == null || +g.dataset.drop! === this.dragging) return;
+      const col = (e.target as Element).closest<HTMLElement>("[data-col]");
+      if (!col || !this.dragging) return;
       e.preventDefault();
-      for (const x of this.dlg.querySelectorAll(".wk-grp.over")) if (x !== g) x.classList.remove("over");
-      g.classList.add("over");
+      const at = "col" in this.dragging ? col.querySelector(".wb-head") ?? col : col;
+      for (const x of this.dlg.querySelectorAll(".over")) if (x !== at) x.classList.remove("over");
+      at.classList.add("over");
     });
     this.dlg.addEventListener("dragleave", (e) => {
-      const g = (e.target as Element).closest<HTMLElement>("[data-drop]");
-      if (g && !g.contains(e.relatedTarget as Node)) g.classList.remove("over");
+      const col = (e.target as Element).closest<HTMLElement>("[data-col]");
+      if (col && !col.contains(e.relatedTarget as Node)) for (const x of col.querySelectorAll(".over")) x.classList.remove("over"), col.classList.remove("over");
     });
     this.dlg.addEventListener("drop", (e) => {
-      const g = (e.target as Element).closest<HTMLElement>("[data-drop]");
-      if (!g || this.dragging == null) return;
+      const el = (e.target as Element).closest<HTMLElement>("[data-col]"), d = this.dragging;
+      if (!el || !d) return;
       e.preventDefault();
-      const to = +g.dataset.drop!;
-      if (to !== this.dragging) { this.asking = { from: this.dragging, to }; this.at = this.dragging; this.render(); this.dlg.querySelector<HTMLInputElement>("#wkChr")?.focus(); }
       this.dragging = null;
+      const to = el.dataset.col!;
+      if ("card" in d) this.moveTo(d.card, to);
+      else this.merge(d.col, to);
     });
-    this.dlg.addEventListener("dragend", () => { this.dragging = null; for (const x of this.dlg.querySelectorAll(".wk-grp.over")) x.classList.remove("over"); });
+    this.dlg.addEventListener("dragend", () => { this.dragging = null; for (const x of this.dlg.querySelectorAll(".over, .dragging")) x.classList.remove("over", "dragging"); });
   }
 
   get sp() { return this.host.speakers()!; }
 
-  /** Opens the card, at speaker `id` (else the first not yet decided). */
+  /** Opens the card, with speaker `id` selected (else the first guess to check). */
   open(id?: number) {
     if (!this.host.speakers()) return;
-    const steps = this.steps();
-    if (!steps.length) return;
-    this.at = id != null && steps.includes(id) ? id : steps.find((i) => !this.decided(i)) ?? steps[0];
-    this.reset();
+    this.layout();
+    const cards = this.cols.flatMap((c) => c.cards);
+    if (!cards.length) return;
+    this.sel = id != null && cards.some((k) => k.id === id) ? id : (cards.find((k) => k.guess) ?? cards[0]).id;
     this.note = "";
     this.render();
     if (!this.dlg.open) this.dlg.showModal();
-    this.dlg.querySelector<HTMLElement>(".wk-chip[aria-current]")?.focus();
+    this.focusSel();
   }
-  reset() { this.asking = null; this.mode = null; this.moving = null; this.stop(); }
 
   /** Every turn, in order. */
   turns(): Turn[] {
@@ -126,19 +127,7 @@ export class Walk {
     }
     return out;
   }
-  /** The speakers to step through: anyone with words (or with someone under them), most talk first. */
-  steps() {
-    const talk = new Map<number, number>();
-    for (const t of this.turns()) talk.set(t.id, (talk.get(t.id) || 0) + t.end - t.start);
-    const sp = this.sp;
-    return sp.clusters.flatMap((c, i) => (c.merged == null && (talk.has(i) || sp.kids(i).length) ? [i] : []))
-      .sort((a, b) => (talk.get(b) || 0) - (talk.get(a) || 0));
-  }
-  /** Whether someone said who a speaker is (a name recognised from a saved voice still wants confirming). */
-  decided(i: number) { const c = this.sp.clusters[i]; return !!c && !c.auto && (!!c.name || c.under != null || !!c.seeded); }
-  hue(i: number) { return this.sp.personOf(i) % 6; }
-
-  /** The clips for a speaker: their longest turn, their first, then others at random (Another clip). */
+  /** The clips for a speaker: their longest turn, their first, then one at random. */
   clips(id: number, all: Turn[]) {
     const mine = all.filter((t) => t.id === id);
     let shown = (this.shown.get(id) || []).filter((t) => mine.some((m) => m.start === t.start));
@@ -151,204 +140,104 @@ export class Walk {
       const left = mine.filter((t) => !shown.some((s) => s.start === t.start));
       shown.push(left[Math.floor(Math.random() * left.length)]);
     }
-    // fresh copies (the words may have moved since)
-    shown = shown.map((t) => mine.find((m) => m.start === t.start)!).filter(Boolean);
+    shown = shown.map((t) => mine.find((m) => m.start === t.start)!).filter(Boolean); // fresh copies (words move)
     this.shown.set(id, shown);
     return shown;
   }
-  another() {
-    const id = this.at, mine = this.turns().filter((t) => t.id === id), shown = this.shown.get(id) || [];
-    const left = mine.filter((t) => !shown.some((s) => s.start === t.start));
-    if (!left.length) { this.say("That's every turn they have."); return; }
-    shown.push(left[Math.floor(Math.random() * left.length)]);
-    if (shown.length > CLIPS) shown.shift();
-    this.render();
-  }
 
-  chip(i: number, label: string) {
-    return `<button type="button" class="wk-chip${this.decided(i) ? " done" : ""}" style="--c:var(--spk${this.hue(i)})"${i === this.at ? ' aria-current="step"' : ""} data-go="${i}" draggable="true" data-drag="${i}"><i></i>${esc(label)}</button>`;
+  layout() {
+    const talk = new Map<number, number>(), turns = new Map<number, number>(), all = this.turns();
+    for (const t of all) { talk.set(t.id, (talk.get(t.id) || 0) + t.end - t.start); turns.set(t.id, (turns.get(t.id) || 0) + 1); }
+    this.cols = place(this.sp, talk);
+    return { talk, turns, all };
   }
-  tree(steps: number[]) {
-    const sp = this.sp;
-    const kidLabel = (k: number) => { const c = sp.clusters[k]; return c.as === "voice" ? `as ${c.character || "a voice"}` : sp.partName(k); };
-    const note = (k: number) => sp.clusters[k].as === "same" ? `<input class="wk-note" data-note="${k}" value="${esc(sp.clusters[k].note || "")}" placeholder="how it differs" autocomplete="off" aria-label="Note for ${esc(sp.partName(k))}, such as on the phone">` : "";
-    const kids = (g: number): string => sp.kids(g).filter((k) => steps.includes(k) || sp.kids(k).length).map((k) =>
-      `<span class="wk-kid ${sp.clusters[k].as}">${this.chip(k, kidLabel(k))}${note(k)}<button type="button" class="wk-x" data-own="${k}" title="On their own again" aria-label="Undo: ${esc(kidLabel(k))} on their own again">×</button></span>${kids(k)}`).join("");
-    return steps.filter((i) => sp.clusters[i].under == null).map((g) => `<div class="wk-grp" data-drop="${g}">${this.chip(g, sp.nameOf(g))}${kids(g)}</div>`).join("");
+  colName(c: Column) {
+    if (c.name) return c.name;
+    const k = this.cols.filter((x) => !x.known).indexOf(c);
+    return `Unknown ${k < 26 ? String.fromCharCode(65 + k) : k + 1}`;
   }
-  dropAsk() {
-    if (!this.asking) return "";
-    const sp = this.sp, { from, to } = this.asking, a = esc(sp.nameOf(from)), b = esc(sp.nameOf(sp.who(to)));
-    return `<div class="wk-ask" role="group" aria-label="${a}, under ${b}"><h4>${a}, under ${b}:</h4><div class="wk-two">
-      <div class="wk-pick"><button type="button" class="btn small" data-rel="same">Same person</button><p>One voice split in two. Recognised as ${b} from now on; the print joins ${b}'s voice.</p></div>
-      <div class="wk-pick"><label>${b} doing a voice, as <input id="wkChr" placeholder="who or what (optional)" autocomplete="off"></label><button type="button" class="btn small" data-rel="voice">Doing a voice</button><p>Words go to ${b}, marked as a voice. The print is kept apart, never mixed into ${b}'s own.</p></div>
-    </div><div class="wk-foot"><button type="button" class="btn quiet small" data-cancel>Cancel</button></div></div>`;
+  colOf(id: number) { return this.cols.find((c) => c.cards.some((k) => k.id === id)); }
+  cardOf(id: number) { return this.colOf(id)?.cards.find((k) => k.id === id); }
+
+  card(k: Card, col: Column, info: { talk: Map<number, number>; turns: Map<number, number>; all: Turn[] }, playable: boolean) {
+    const sp = this.sp, c = sp.clusters[k.id], who = this.colName(col);
+    const first = this.clips(k.id, info.all)[0];
+    const quote = first ? first.words.filter((w) => w.start < first.start + CLIP_S).map((w) => w.text.trim()).join(" ") : "";
+    const doubt = k.guess && k.sim != null && !k.clear;
+    const on = this.playingId === k.id;
+    let tag = "";
+    if (c.under != null) {
+      tag = c.as === "voice"
+        ? `<input data-chr="${k.id}" value="${esc(c.character || "")}" placeholder="${esc(who)} doing a voice: who?" aria-label="Who ${esc(who)} is doing" title="${esc(who)} doing a voice, kept apart from their own">`
+        : `<input data-note="${k.id}" value="${esc(c.note || "")}" placeholder="How it differs (on the phone)" aria-label="How Speaker ${k.id + 1} differs, such as on the phone">`;
+      if (!k.guess) tag += `<button type="button" class="wb-swap" data-as="${k.id}" title="${c.as === "voice" ? `Their own voice, another way (phone, mic)` : `${esc(who)} doing someone else's voice: kept apart from their own`}">${c.as === "voice" ? "own voice" : "a voice?"}</button>`;
+    }
+    const acts = k.guess
+      ? `<button type="button" class="yes" data-yes="${k.id}" title="Yes, it's ${esc(who)} (Enter)" aria-label="Yes, Speaker ${k.id + 1} is ${esc(who)}">✓</button><button type="button" class="no" data-no="${k.id}" title="Not ${esc(who)} (Backspace)" aria-label="No, Speaker ${k.id + 1} isn't ${esc(who)}">✕</button>`
+      : "";
+    const sim = k.guess && k.sim != null
+      ? `<span class="wb-sim" title="${k.sim.toFixed(2)} like ${esc(who)}${k.nextName ? `; next, ${esc(k.nextName)} ${(k.next ?? 0).toFixed(2)}` : ""}"><span class="wb-bar"><b style="width:${Math.round(100 * Math.max(0, Math.min(1, k.sim)))}%"></b></span>${k.sim.toFixed(2)}${doubt && k.nextName ? `, ${esc(k.nextName)} ${(k.next ?? 0).toFixed(2)}` : ""}</span>`
+      : "";
+    const turns = info.turns.get(k.id) || 0;
+    return `<div class="wb-card${k.guess ? " guess" : ""}${doubt ? " doubt" : ""}${k.id === this.sel ? " sel" : ""}" draggable="true" data-card="${k.id}" tabindex="${k.id === this.sel ? 0 : -1}" aria-label="Speaker ${k.id + 1}${k.guess ? `, sounds like ${esc(who)}` : ""}">
+      ${playable ? `<button type="button" class="wb-play${on ? " on" : ""}" data-play="${k.id}" aria-label="${on ? "Stop" : `Play Speaker ${k.id + 1}`}">${on ? STOP : PLAY}</button>` : "<span></span>"}
+      <span class="wb-nm">Speaker ${k.id + 1}</span><span class="wb-acts">${acts}</span>
+      <span class="wb-meta">${span(info.talk.get(k.id) || 0)}, ${turns} ${turns === 1 ? "turn" : "turns"}</span>
+      ${tag ? `<span class="wb-tag">${tag}</span>` : ""}${sim}
+      ${quote ? `<q>${esc(quote)}</q>` : ""}</div>`;
+  }
+  column(col: Column, n: number, info: Parameters<Walk["card"]>[2], playable: boolean) {
+    const name = this.colName(col), sure = col.cards.filter((k) => !k.guess), guesses = col.cards.filter((k) => k.guess);
+    const nameEl = !col.known
+      ? `<input class="wb-name" data-name="${col.key}" placeholder="${esc(name)}: who is it?" aria-label="Name ${esc(name)}" list="voiceNames" autocomplete="off">`
+      : col.head != null
+        ? `<input class="wb-name known" data-name="${col.key}" value="${esc(name)}" aria-label="Rename ${esc(name)}" autocomplete="off">`
+        : `<b>${esc(name)}</b>`;
+    const why = [col.why, col.talk ? span(col.talk) : ""].filter(Boolean).join(", ");
+    return `<section class="wb-col" data-col="${col.key}" style="--c:var(--spk${col.hue})" aria-label="${esc(name)}">
+      <div class="wb-head" draggable="true" data-head="${col.key}" title="Drag onto another column: they're the same person">
+        ${nameEl}${n < 9 ? `<kbd title="Press ${n + 1} to move the selected speaker here">${n + 1}</kbd>` : ""}
+        ${why ? `<small>${esc(why)}</small>` : ""}</div>
+      ${sure.map((k) => this.card(k, col, info, playable)).join("")}
+      ${guesses.length ? `<p class="wb-sub">Sounds like ${esc(name)}</p>${guesses.map((k) => this.card(k, col, info, playable)).join("")}` : ""}
+    </section>`;
   }
 
   render() {
     this.stop();
     this.map?.unmount();
-    this.dlg.classList.toggle("wide", this.view === "map");
     if (this.view === "map") return this.renderMap();
-    const sp = this.sp, steps = this.steps();
-    if (!steps.includes(this.at)) this.at = steps[0] ?? 0;
-    const id = this.at, c = sp.clusters[id], all = this.turns(), dur = this.host.duration() || Math.max(1, ...all.map((t) => t.end));
-    const mine = all.filter((t) => t.id === id), talk = mine.reduce((s, t) => s + t.end - t.start, 0);
-    const clips = this.clips(id, all);
-    const lane = (t: Turn, other: boolean) => `<b class="${other ? "other" : ""}" style="left:${(100 * t.start) / dur}%;width:${Math.max(0.3, (100 * (t.end - t.start)) / dur)}%"></b>`;
-    const clipText = (t: Turn) => { const ws = t.words.filter((w) => w.start < t.start + CLIP_S); return ws.map((w) => w.text.trim()).join(" ") + (ws.length < t.words.length ? "…" : ""); };
-    const others = steps.filter((i) => i !== id);
-    let lower: string;
-    if (this.moving != null) {
-      lower = `<div class="wk-sug"><p class="wk-q">Whose is that clip?</p><div class="wk-opts">${others.filter((i) => sp.who(i) !== sp.who(id)).map((i) => `<button type="button" class="wk-opt" data-moveto="${i}" style="border-color:var(--spk${this.hue(i)})">${esc(sp.nameOf(i))}</button>`).join("")}
-        <button type="button" class="btn quiet small" data-cancel>Cancel</button></div></div>`;
-    } else if (c.auto && c.name && c.under == null && this.mode !== "rejected") {
-      const sim = sp.likeness(id);
-      lower = `<div class="wk-recog">Recognised as <b>${esc(c.name)}</b> from a saved voice${sim != null ? ` (${sim.toFixed(2)} similar)` : ""}.</div>
-        <div class="wk-foot"><button type="button" class="btn primary" data-confirm>That's ${esc(c.name)}</button><button type="button" class="btn" data-reject>It's someone else</button>
-        <span class="wk-keys"><span><kbd>Enter</kbd> yes</span><span><kbd>→</kbd> skip</span></span></div>`;
-    } else if (c.under != null && this.mode !== "rejected") {
-      const p = esc(sp.nameOf(sp.personOf(id)));
-      lower = `<div class="wk-recog">${c.as === "voice" ? `<b>${p}</b> doing a voice${c.character ? `, as ${esc(c.character)}` : ""}` : `The same person as <b>${p}</b>`}${c.auto ? ", recognised from a saved voice" : ""}.</div>
-        <div class="wk-foot">${c.auto ? `<button type="button" class="btn primary" data-keep>That's right</button>` : ""}<button type="button" class="btn" data-own="${id}">On their own again</button>
-        <button type="button" class="btn quiet" data-skip>Next</button></div>`;
-    } else if (this.mode === "voiceof") {
-      lower = `<div class="wk-sug"><p class="wk-q">Whose voice is it?</p><div class="wk-opts">${others.filter((i) => sp.clusters[i].under == null && sp.personOf(i) !== id).map((i) => `<button type="button" class="wk-opt" data-voiceof="${i}" style="border-color:var(--spk${this.hue(i)})">${esc(sp.nameOf(i))}</button>`).join("")}
-        <button type="button" class="btn quiet small" data-cancel>Cancel</button></div></div>`;
-    } else {
-      const sug = sp.suggest(id).slice(0, 4);
-      lower = `<div class="wk-sug"><label for="wkName">Who is this?</label>
-        <div class="wk-namebox"><input id="wkName" autocomplete="off" placeholder="A name" value="${c.name && !c.auto ? esc(c.name) : ""}" list="voiceNames"><button type="button" class="btn primary" data-save>Name</button></div>
-        <div class="wk-opts">${sug.map((s, k) => `<button type="button" class="wk-opt" data-sug="${k}">${s.id != null ? `Same as ${esc(sp.nameOf(s.id))}` : esc(s.name!)}<small>${s.sim.toFixed(2)}, ${s.id != null ? "this recording" : "saved voice"}</small><kbd>${k + 1}</kbd></button>`).join("")}
-          <button type="button" class="wk-opt voice" data-voice>Doing a voice…</button></div></div>
-        <div class="wk-foot"><button type="button" class="btn quiet" data-skip>Skip</button><span class="wk-keys"><span><kbd>Space</kbd> play</span>${sug.length ? `<span><kbd>1</kbd>–<kbd>${sug.length}</kbd> pick</span>` : ""}<span><kbd>→</kbd> skip</span></span></div>`;
-      this.sugs = sug;
-    }
-    const playable = this.host.canPlay();
-    this.dlg.style.setProperty("--c", `var(--spk${this.hue(id)})`);
+    const info = this.layout(), playable = this.host.canPlay(), cols = this.cols;
+    const cards = cols.flatMap((c) => c.cards);
+    if (this.sel == null || !cards.some((k) => k.id === this.sel)) this.sel = cards[0]?.id ?? null;
+    const known = cols.filter((c) => c.known), unknown = cols.filter((c) => !c.known);
+    const toCheck = cards.filter((k) => k.guess).length, clear = cards.filter((k) => k.guess && k.clear).length;
+    const keyOf = (c: Column) => cols.indexOf(c);
+    const voices = Speakers.saved().length;
+    const names = new Set([...Speakers.saved().map((v) => v.name), ...this.sp.clusters.map((c) => (c.merged == null && c.under == null ? c.name : null))].filter((n): n is string => !!n));
+    document.getElementById("voiceNames")?.replaceChildren(...[...names].map((n) => new Option(n)));
     this.dlg.innerHTML = `
-      ${this.header()}
-      <nav class="wk-steps" aria-label="Speakers">${this.tree(steps)}</nav>
-      <p class="wk-hint">Drag a speaker onto another for the same person, or someone doing a voice.</p>
-      ${this.guesses(steps)}
-      ${this.dropAsk()}
-      <div class="wk-who"><h4>${esc(sp.partName(id))}${c.note ? ` <small>${esc(c.note)}</small>` : ""}</h4><span class="wk-stat">${talk < 60 ? "under a minute" : `${Math.round(talk / 60)} min`}, ${mine.length} ${mine.length === 1 ? "turn" : "turns"}</span></div>
-      <div class="wk-lane" role="img" aria-label="Where ${esc(sp.nameOf(id))} talks in the recording">${all.filter((t) => t.id !== id).map((t) => lane(t, true)).join("")}${mine.map((t) => lane(t, false)).join("")}<span class="wk-ph"></span></div>
-      <div class="wk-lanecap"><span>0:00</span><span>${clock(dur)}</span></div>
-      ${playable ? "" : `<p class="wk-hint">Clips play once the transcription stops.</p>`}
-      <ul class="wk-clips">${clips.map((t, k) => `<li class="wk-clip${this.moving === k ? " moving" : ""}">${playable ? `<button type="button" class="wk-play" aria-label="Play the clip at ${clock(t.start)}" data-play="${k}">${PLAY}</button>` : "<span></span>"}<span><q>${esc(clipText(t))}</q><span class="wk-t">${clock(t.start)}</span></span><button type="button" class="btn quiet small" data-move="${k}" title="Someone else said this: move it to them">Not them</button></li>`).join("")}</ul>
-      ${mine.length > clips.length ? `<div class="wk-foot"><button type="button" class="btn small" data-another>Another clip</button></div>` : ""}
-      ${lower}
-      ${steps.every((i) => this.decided(i)) ? this.summary(steps) : ""}
-      <p class="wk-toast" role="status">${esc(this.note)}</p>`;
-  }
-  sugs: ReturnType<Speakers["suggest"]> = [];
-
-  summary(steps: number[]) {
-    const sp = this.sp;
-    const rows = steps.map((i) => {
-      const c = sp.clusters[i];
-      const what = c.under != null ? (c.as === "voice" ? `${esc(sp.nameOf(sp.personOf(i)))} doing a voice: its own print, kept apart` : `${esc(sp.nameOf(sp.who(i)))} too${c.note ? `, ${esc(c.note)}` : ""}: one more print of their voice`) : c.seeded ? "known from the start" : "named";
-      return `<dt><span class="wk-tag" style="--c:var(--spk${this.hue(i)})">${esc(sp.partName(i))}</span></dt><dd>${what}</dd>`;
-    }).join("");
-    const voices = Speakers.saved().length, acts = Speakers.acts().length;
-    return `<div class="wk-sum"><h4>Everyone's sorted</h4><dl>${rows}</dl>
-      <p>Saved on this device: ${voices} named ${voices === 1 ? "voice" : "voices"}${acts ? ` and ${acts} ${acts === 1 ? "voice someone does" : "voices people do"}, kept apart from their own` : ""}. Change or forget them in Options, under Voices.</p></div>`;
+      ${this.header(`${known.length} known, ${unknown.length} not yet${toCheck ? `, ${toCheck} ${toCheck === 1 ? "guess" : "guesses"} to check` : ""}`,
+        clear ? `<button type="button" class="btn primary small" data-clear>Confirm the ${clear === 1 ? "clear one" : `${clear} clear ones`}</button>` : "")}
+      <p class="wb-say" role="status">${esc(this.note)}</p>
+      ${playable ? "" : '<p class="wk-hint">Clips play once the transcription stops.</p>'}
+      ${known.length ? `<div class="wb-band"><h4>Known</h4><div class="wb-cols">${known.map((c) => this.column(c, keyOf(c), info, playable)).join("")}</div></div>` : ""}
+      <div class="wb-band"><h4>Not known yet${unknown.length ? " <small>Name a column to move it up.</small>" : ""}</h4><div class="wb-cols">${unknown.map((c) => this.column(c, keyOf(c), info, playable)).join("")}
+        <section class="wb-col wb-new" data-col="new">Drop a speaker here for someone else</section></div></div>
+      <div class="wb-keys"><span><kbd>←</kbd><kbd>→</kbd><kbd>↑</kbd><kbd>↓</kbd> choose</span><span><kbd>Space</kbd> play</span><span><kbd>Enter</kbd> confirm</span><span><kbd>⌫</kbd> not them</span><span><kbd>1</kbd>–<kbd>9</kbd> move to that column</span></div>
+      <p class="wb-foot">Names are kept on this device as voices (${voices} so far), so they're recognised next time. Forget them in Options, under Voices.</p>`;
   }
 
-  say(note: string) { this.note = note; const t = this.dlg.querySelector(".wk-toast"); if (t) t.textContent = note; }
-  /** After a decision: saved, redrawn, and on to the next speaker not decided yet. */
-  next(note: string) {
-    this.host.changed();
-    this.reset();
-    const steps = this.steps(), from = Math.max(0, steps.indexOf(this.at));
-    const order = [...steps.slice(from + 1), ...steps.slice(0, from + 1)];
-    this.at = order.find((i) => !this.decided(i)) ?? this.at;
-    this.note = steps.every((i) => this.decided(i)) ? `${note} That's everyone.` : note;
-    this.render();
-    (this.dlg.querySelector<HTMLElement>("#wkName") || this.dlg.querySelector<HTMLElement>("[data-confirm]") || this.dlg.querySelector<HTMLElement>(".wk-chip[aria-current]"))?.focus();
-  }
-  name(n: string) {
-    n = n.trim();
-    if (!n) { this.dlg.querySelector<HTMLInputElement>("#wkName")?.focus(); return; }
-    this.next(this.naming(this.at, n));
-  }
-  /** Names speaker `id` (merging into whoever has that name here already); what happened, to say. */
-  naming(id: number, n: string) {
-    const sp = this.sp, fresh = !Speakers.saved().some((v) => v.name === n);
-    const to = sp.rename(id, n);
-    if (to !== id) { this.host.relabel(id, to); if (this.at === id) this.at = to; }
-    return to !== id ? `${n} again: merged with the ${n} already here.` : fresh ? `${n} saved as a new voice on this device.` : `${n}: this recording's print added to their saved voice.`;
-  }
-  under(from: number, to: number, as: "same" | "voice", character = "") {
-    const said = this.putting(from, to, as, character);
-    if (said == null) { this.say("They can't go under a voice of their own."); return; }
-    this.next(said);
-  }
-  /** Puts one speaker under another (see Speakers.putUnder); what happened, or null if it couldn't be done. */
-  putting(from: number, to: number, as: "same" | "voice", character = ""): string | null {
-    const sp = this.sp;
-    if (as === "same") { // one person: the one with a name stays on top, else the one who talks more
-      const a = sp.clusters[from], b = sp.clusters[sp.who(to)];
-      const named = (c: typeof a) => !!c.name && c.under == null;
-      if (named(a) !== named(b) ? named(a) : a.n > b.n) [from, to] = [sp.who(to), from];
-    }
-    const was = sp.nameOf(from);
-    sp.putUnder(from, to, as, character);
-    if (sp.clusters[from].under == null) return null;
-    this.at = from;
-    const p = sp.nameOf(sp.personOf(from));
-    return as === "same" ? `${was} is ${p} too: ${sp.partName(from)}.` : `${was} is ${p} doing a voice${character.trim() ? `, as ${character.trim()}` : ""}. Kept apart from ${p}'s own voice.`;
-  }
-
-  /** The best guess for each speaker not decided yet, and how clear it is (Speakers.bestGuess). */
-  guessRows(steps: number[]) {
-    const sp = this.sp;
-    return steps.filter((i) => sp.clusters[i].under == null && !this.decided(i))
-      .flatMap((i) => { const g = sp.bestGuess(i); return g ? [{ i, g }] : []; });
-  }
-  guessName(s: Suggestion) { return s.id != null ? `Same as ${this.sp.nameOf(s.id)}` : s.name; }
-  guesses(steps: number[]) {
-    const rows = this.guessRows(steps);
-    if (!rows.length) return "";
-    const n = rows.filter((r) => r.g.clear).length, pct = (x: number) => Math.round(100 * Math.max(0, Math.min(1, x)));
-    return `<section class="wk-guess" aria-label="Best guesses"><div class="wk-ghead"><h4>Best guesses</h4>${n
-      ? `<button type="button" class="btn primary small" data-takeclear>Take the ${n === 1 ? "clear one" : `${n} clear ones`}</button>`
-      : `<span>None clear yet: go through them one at a time.</span>`}</div>
-      <div class="wk-acc">${rows.map(({ i, g }) => {
-        const next = g.next?.sim ?? 0, nm = this.guessName(g.top);
-        return `<button type="button" class="wk-r${g.clear ? "" : " doubt"}" data-go="${i}" style="--c:var(--spk${this.hue(g.top.id ?? i)})">
-          <span class="wk-rw"><b>${esc(this.sp.clusters[i].auto ? `Speaker ${i + 1}` : this.sp.partName(i))}</b><span aria-hidden="true">→</span><span>${esc(nm)}</span></span>
-          <span class="wk-bar" title="${esc(nm)} ${g.top.sim.toFixed(2)}; next ${esc(g.next ? this.guessName(g.next) : "anyone")} ${next.toFixed(2)}"><b style="width:${pct(g.top.sim)}%"></b><s style="left:${pct(next)}%"></s></span>
-          <span class="wk-why">${g.clear ? `+${(g.top.sim - Math.max(0, next)).toFixed(2)}` : `vs ${esc(g.next ? (g.next.id != null ? this.sp.nameOf(g.next.id) : g.next.name) : "")}`}</span></button>`;
-      }).join("")}</div></section>`;
-  }
-  /** Takes every clear best guess: named, or put under the speaker they sound the same as. */
-  takeClear() {
-    const sp = this.sp, took: string[] = [];
-    for (const i of this.steps()) {
-      const c = sp.clusters[i];
-      if (!c || c.merged != null || c.under != null || this.decided(i)) continue;
-      const g = sp.bestGuess(i); // asked again: taking one can change the next
-      if (!g?.clear) continue;
-      const was = c.auto ? `Speaker ${i + 1}` : sp.partName(i);
-      if (g.top.id != null) { if (this.putting(i, g.top.id, "same") != null) took.push(`${was} is ${sp.nameOf(sp.who(i))}`); }
-      else { this.naming(i, g.top.name); took.push(`${was} is ${g.top.name}`); }
-    }
-    const steps = this.steps(), left = steps.filter((i) => !this.decided(i)).length;
-    this.next(`Took ${took.length}: ${took.join("; ")}.${left ? ` ${left} left to go through.` : ""}`);
-  }
-
-  header() {
+  header(sum = "", extra = "") {
     const map = this.view === "map";
-    return `<header><h3>Who's who</h3><button type="button" class="btn small" data-view aria-pressed="${map}" title="${map ? "Go through the speakers one at a time" : "Every phrase as a dot, placed by how its voice sounds"}">${map ? "One at a time" : "Map"}</button><button type="button" class="btn quiet small" data-close>Done for now</button></header>`;
+    return `<header><h3>Who's who</h3>${sum ? `<span class="wb-sum">${esc(sum)}</span>` : '<span class="wb-sum"></span>'}${extra}<button type="button" class="btn small" data-view aria-pressed="${map}" title="${map ? "Back to a column per person" : "Every phrase as a dot, placed by how its voice sounds"}">${map ? "Board" : "Map"}</button><button type="button" class="btn quiet small" data-close>Done for now</button></header>`;
   }
   renderMap() {
     this.dlg.innerHTML = `${this.header()}<div class="vm"></div>`;
     this.map = new VoiceMap({
       speakers: () => this.sp,
       segments: () => this.host.segments(),
-      hue: (i) => this.hue(i),
+      hue: (i) => this.sp.personOf(i) % 6,
       canPlay: () => this.host.canPlay(),
       play: (t0, t1) => this.host.play(t0, t1),
       stop: () => this.host.stop(),
@@ -357,81 +246,178 @@ export class Walk {
     this.map.mount();
   }
 
-  click(e: MouseEvent) {
-    const t = (e.target as Element).closest<HTMLElement>("button");
-    if (!t) return;
-    const d = t.dataset, sp = this.sp;
-    if ("view" in d) { this.view = this.view === "map" ? "steps" : "map"; this.reset(); this.note = ""; this.render(); this.dlg.querySelector<HTMLElement>("[data-view]")?.focus(); return; }
-    if (d.go) { this.at = +d.go; this.reset(); this.note = ""; this.render(); this.dlg.querySelector<HTMLElement>(".wk-chip[aria-current]")?.focus(); }
-    else if (d.play) this.play(+d.play);
-    else if (d.move) { this.moving = +d.move; this.render(); }
-    else if (d.moveto) {
-      const turn = this.shown.get(this.at)?.[this.moving!], to = +d.moveto;
-      if (turn) for (const w of turn.words) w.speaker = to;
-      this.moving = null;
-      this.host.changed();
-      this.say(`Moved to ${sp.nameOf(to)}.`);
-      this.render();
-    }
-    else if ("another" in d) this.another();
-    else if ("takeclear" in d) this.takeClear();
-    else if ("confirm" in d) this.name(sp.clusters[this.at].name || "");
-    else if ("keep" in d) { const c = sp.clusters[this.at]; c.auto = false; sp.version++; this.next(`${sp.nameOf(this.at)}: kept.`); }
-    else if ("reject" in d) { this.mode = "rejected"; this.render(); this.dlg.querySelector<HTMLInputElement>("#wkName")?.focus(); }
-    else if ("save" in d) this.name(this.dlg.querySelector<HTMLInputElement>("#wkName")!.value);
-    else if (d.sug) {
-      const s = this.sugs[+d.sug];
-      if (s?.id != null) this.under(this.at, s.id, "same");
-      else if (s) this.name(s.name);
-    }
-    else if ("voice" in d) { this.mode = "voiceof"; this.render(); }
-    else if (d.voiceof) { this.asking = { from: this.at, to: +d.voiceof }; this.mode = null; this.render(); this.dlg.querySelector<HTMLInputElement>("#wkChr")?.focus(); }
-    else if (d.rel && this.asking) {
-      const { from, to } = this.asking, chr = this.dlg.querySelector<HTMLInputElement>("#wkChr")?.value || "";
-      this.asking = null;
-      this.under(from, to, d.rel as "same" | "voice", d.rel === "voice" ? chr : "");
-    }
-    else if ("cancel" in d) { this.reset(); this.render(); }
-    else if (d.own) { const k = +d.own; sp.ownSpeaker(k); this.host.changed(); this.at = k; this.reset(); this.note = `Speaker ${k + 1} is on their own again.`; this.render(); }
-    else if ("skip" in d) { const steps = this.steps(); this.at = steps[(steps.indexOf(this.at) + 1) % steps.length]; this.reset(); this.note = ""; this.render(); }
-    else if ("close" in d) this.dlg.close();
+  /** After a decision: kept, redrawn, said. */
+  done(note: string) {
+    this.host.changed();
+    this.note = note;
+    const focus = this.dlg.contains(document.activeElement) && (document.activeElement as HTMLElement).matches(".wb-card, .wb-card button");
+    this.render();
+    if (focus) this.focusSel();
   }
-  key(e: KeyboardEvent) {
-    const el = e.target as HTMLElement;
-    if (el.matches("input")) {
-      if (e.key === "Enter") { e.preventDefault(); if (el.dataset.note != null) el.blur(); else if (el.id === "wkChr") this.dlg.querySelector<HTMLElement>('[data-rel="voice"]')?.click(); else this.name((el as HTMLInputElement).value); }
-      return;
+  focusSel() { this.dlg.querySelector<HTMLElement>(".wb-card.sel")?.focus(); }
+
+  /** Names speaker `id` (merging into whoever has that name here already); what happened, to say. */
+  naming(id: number, n: string) {
+    const sp = this.sp, fresh = !Speakers.saved().some((v) => v.name === n);
+    const to = sp.rename(id, n);
+    if (to !== id) { this.host.relabel(id, to); if (this.sel === id) this.sel = to; }
+    return to !== id ? `${n} again: merged with the ${n} already here.` : fresh ? `${n} saved as a new voice on this device.` : `${n}: this recording's print added to their saved voice.`;
+  }
+  /** Puts one speaker under another as the same person (the one with a name stays on top, else the one who talks
+   * more); whether it could be done. */
+  putting(from: number, to: number) {
+    const sp = this.sp, a = sp.clusters[from], b = sp.clusters[sp.who(to)];
+    const named = (c: typeof a) => !!c.name && !c.auto && c.under == null;
+    if (b && (named(a) !== named(b) ? named(a) : a.n > b.n && !named(b))) [from, to] = [sp.who(to), from];
+    sp.putUnder(from, to, "same");
+    return sp.clusters[from].under != null;
+  }
+  label(id: number) { return `Speaker ${id + 1}`; }
+
+  confirm(id: number) {
+    const k = this.cardOf(id), col = this.colOf(id), sp = this.sp;
+    if (!k?.guess || !col) return null;
+    const c = sp.clusters[id], who = this.colName(col);
+    if (c.under != null) { c.auto = false; sp.version++; return `${this.label(id)} is ${who}.`; }
+    if (k.to?.name && col.head == null) { const said = this.naming(id, k.to.name); return `${this.label(id)} is ${k.to.name}. ${said}`; }
+    if (col.head != null && this.putting(id, col.head)) return `${this.label(id)} is ${who}.`;
+    return null;
+  }
+  reject(id: number) {
+    const k = this.cardOf(id), col = this.colOf(id), sp = this.sp;
+    if (!k?.guess || !col) return;
+    const who = this.colName(col);
+    if (sp.clusters[id].under != null) { const p = sp.personOf(id); sp.ownSpeaker(id); sp.reject(id, { id: p }); }
+    else sp.reject(id, k.to ?? {});
+    this.layout();
+    const now = this.colOf(id), card = this.cardOf(id);
+    this.done(`${this.label(id)} isn't ${who}.${now && card?.guess ? ` Next closest: ${this.colName(now)}.` : " On their own for now."}`);
+  }
+  /** Speaker `id` is whoever column `key` is ("new": someone else, on their own). */
+  moveTo(id: number, key: string) {
+    const sp = this.sp, from = this.colOf(id);
+    this.sel = id;
+    if (key === "new") { sp.alone(id); return this.done(`${this.label(id)} is on their own.`); }
+    const col = this.cols.find((c) => c.key === key);
+    if (!col) return;
+    if (from === col) { const k = this.cardOf(id); if (k?.guess) this.done(this.confirm(id) ?? ""); return; }
+    if (col.head == null) { const said = this.naming(id, col.name!); return this.done(`${this.label(id)} is ${col.name}. ${said}`); }
+    if (col.head === id) return;
+    if (sp.clusters[id].under != null) sp.ownSpeaker(id);
+    this.done(this.putting(id, col.head) ? `${this.label(id)} is ${this.colName(col)}.` : "They can't go under a voice of their own.");
+  }
+  /** Columns `a` and `b` are one person. */
+  merge(a: string, b: string) {
+    if (a === b || b === "new") return;
+    const A = this.cols.find((c) => c.key === a), B = this.cols.find((c) => c.key === b);
+    if (!A || !B) return;
+    const an = this.colName(A), bn = this.colName(B);
+    if (A.head != null && B.head != null) return this.done(this.putting(A.head, B.head) ? `${an} and ${bn} are one person.` : "");
+    const named = A.head == null ? A : B, other = named === A ? B : A;
+    if (other.head == null || this.sp.named(other.head)) return this.done(`Both have names already: drag the speakers across one at a time.`);
+    const said = this.naming(other.head, named.name!);
+    this.done(`${this.colName(other)} is ${named.name}. ${said}`);
+  }
+  confirmClear() {
+    const took: string[] = [];
+    for (let guard = 0; guard < 200; guard++) { // one at a time, laid out again after each: taking one can change the next
+      this.layout();
+      const k = this.cols.flatMap((c) => c.cards).find((x) => x.guess && x.clear);
+      if (!k) break;
+      const who = this.colName(this.colOf(k.id)!);
+      if (this.confirm(k.id) == null) break;
+      took.push(`${this.label(k.id)} as ${who}`);
     }
-    if (e.key === " " && !el.matches("button")) { e.preventDefault(); this.play(this.playingClip == null ? 0 : (this.playingClip + 1) % (this.shown.get(this.at)?.length || 1)); }
-    else if (e.key === "ArrowRight") { e.preventDefault(); this.dlg.querySelector<HTMLElement>("[data-skip]")?.click(); this.dlg.querySelector<HTMLElement>(".wk-chip[aria-current]")?.focus(); }
-    else if (e.key === "Enter" && this.dlg.querySelector("[data-confirm]") && !el.matches("button")) { e.preventDefault(); this.dlg.querySelector<HTMLElement>("[data-confirm]")!.click(); }
-    else if (/^[1-4]$/.test(e.key)) this.dlg.querySelector<HTMLElement>(`[data-sug="${+e.key - 1}"]`)?.click();
+    this.done(took.length ? `Confirmed ${took.join(", ")}.` : "");
   }
 
-  play(k: number) {
-    const was = this.playingClip;
+  change(el: HTMLInputElement) {
+    const sp = this.sp, d = el.dataset;
+    if (d.note != null) { sp.setNote(+d.note, el.value); this.host.changed(); return; }
+    if (d.chr != null) { const c = sp.clusters[+d.chr]; if (c?.under != null) { sp.putUnder(+d.chr, c.under, "voice", el.value); this.host.changed(); } return; }
+    if (d.name != null) {
+      const col = this.cols.find((c) => c.key === d.name), n = el.value.trim();
+      if (!col || col.head == null || !n || n === col.name) return;
+      const was = this.colName(col), said = this.naming(col.head, n);
+      this.done(col.known ? `${was} is ${n} now. ${said}` : `${was} is ${n}. ${said}`);
+    }
+  }
+  click(e: MouseEvent) {
+    const t = (e.target as Element).closest<HTMLElement>("button");
+    if (!t) {
+      const c = (e.target as Element).closest<HTMLElement>(".wb-card");
+      if (c && !(e.target as Element).closest("input")) { this.select(+c.dataset.card!); }
+      return;
+    }
+    const d = t.dataset, sp = this.sp;
+    if ("view" in d) { this.view = this.view === "map" ? "board" : "map"; this.note = ""; this.render(); this.dlg.querySelector<HTMLElement>("[data-view]")?.focus(); }
+    else if (d.play) { this.sel = +d.play; this.markSel(); this.play(+d.play, 0, true); }
+    else if (d.yes) { const said = this.confirm(+d.yes); this.nextGuess(+d.yes); this.done(said ?? ""); }
+    else if (d.no) { this.sel = +d.no; this.reject(+d.no); }
+    else if (d.as) {
+      const id = +d.as, c = sp.clusters[id];
+      if (c?.under == null) return;
+      sp.putUnder(id, sp.personOf(id), c.as === "voice" ? "same" : "voice");
+      this.done(c.as === "voice" ? `${this.label(id)} is ${sp.nameOf(id)} doing a voice. Kept apart from their own.` : `${this.label(id)} is ${sp.nameOf(id)}'s own voice.`);
+    }
+    else if ("clear" in d) this.confirmClear();
+    else if ("close" in d) this.dlg.close();
+  }
+  /** After confirming `id`: select the next guess on the board (in reading order), else stay. */
+  nextGuess(id: number) {
+    const before = this.cols.flatMap((c) => c.cards.map((k) => ({ id: k.id, guess: k.guess })));
+    this.layout();
+    const guesses = new Set(this.cols.flatMap((c) => c.cards.filter((k) => k.guess).map((k) => k.id)));
+    const from = before.findIndex((k) => k.id === id);
+    const next = [...before.slice(from + 1), ...before.slice(0, from)].find((k) => guesses.has(k.id));
+    this.sel = next?.id ?? id;
+  }
+  select(id: number) { this.sel = id; this.markSel(); this.focusSel(); }
+  markSel() { for (const c of this.dlg.querySelectorAll<HTMLElement>(".wb-card")) { const on = +c.dataset.card! === this.sel; c.classList.toggle("sel", on); c.tabIndex = on ? 0 : -1; } }
+  key(e: KeyboardEvent) {
+    const el = e.target as HTMLElement;
+    if (el.matches("input")) { if (e.key === "Enter") { e.preventDefault(); el.blur(); } return; }
+    if (this.view !== "board" || this.sel == null || e.metaKey || e.ctrlKey || e.altKey) return;
+    const id = this.sel, col = this.colOf(id);
+    if (!col) return;
+    const ci = this.cols.indexOf(col), ri = col.cards.findIndex((k) => k.id === id);
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") { const k = col.cards[ri + (e.key === "ArrowDown" ? 1 : -1)]; if (k) this.select(k.id); }
+    else if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+      const step = e.key === "ArrowRight" ? 1 : -1;
+      for (let c = ci + step; c >= 0 && c < this.cols.length; c += step) { const k = this.cols[c].cards[Math.min(ri, this.cols[c].cards.length - 1)]; if (k) { this.select(k.id); break; } }
+    }
+    else if (e.key === " ") this.play(id, this.playingId === id ? this.playingClip + 1 : 0);
+    else if (e.key === "Enter") { if (this.cardOf(id)?.guess) { const said = this.confirm(id); this.nextGuess(id); this.done(said ?? ""); } }
+    else if (e.key === "Backspace" || e.key === "Delete") this.reject(id);
+    else if (/^[1-9]$/.test(e.key)) { const to = this.cols[+e.key - 1]; if (to) this.moveTo(id, to.key); }
+    else return;
+    e.preventDefault();
+    if (!this.dlg.contains(document.activeElement) || document.activeElement === this.dlg || (document.activeElement as HTMLElement).matches(".wb-card, .wb-card button")) this.focusSel();
+  }
+
+  /** Plays clip `k` of speaker `id` (the button toggles: stop if it's playing). */
+  play(id: number, k: number, toggle = false) {
+    const was = this.playingId;
     this.stop();
-    if (was === k) return;
-    const t = this.shown.get(this.at)?.[k];
-    if (!t || !this.host.play(Math.max(0, t.start - 0.15), Math.min(t.end, t.start + CLIP_S) + 0.25)) return;
+    if (toggle && was === id) return;
+    const clips = this.shown.get(id) || this.clips(id, this.turns());
+    if (!clips.length) return;
+    k %= clips.length;
+    const t = clips[k];
+    if (!this.host.play(Math.max(0, t.start - 0.15), Math.min(t.end, t.start + CLIP_S) + 0.25)) return;
+    this.playingId = id;
     this.playingClip = k;
-    const b = this.dlg.querySelector(`[data-play="${k}"]`);
+    const b = this.dlg.querySelector(`[data-play="${id}"]`);
     if (b) { b.classList.add("on"); b.innerHTML = STOP; }
-    const ph = this.dlg.querySelector<HTMLElement>(".wk-ph"), dur = this.host.duration() || 1;
-    const tick = () => {
-      const now = this.host.playing();
-      if (now == null) { this.stop(); return; }
-      if (ph) { ph.style.display = "block"; ph.style.left = `${(100 * now) / dur}%`; }
-      this.raf = requestAnimationFrame(tick);
-    };
+    const q = this.dlg.querySelector(`[data-card="${id}"] q`);
+    if (q) q.textContent = t.words.filter((w) => w.start < t.start + CLIP_S).map((w) => w.text.trim()).join(" ");
+    const tick = () => { if (this.host.playing() == null) { this.stop(); return; } this.raf = requestAnimationFrame(tick); };
     tick();
   }
   stop() {
     cancelAnimationFrame(this.raf);
-    if (this.playingClip != null) this.host.stop();
-    this.playingClip = null;
-    for (const p of this.dlg.querySelectorAll(".wk-play.on")) { p.classList.remove("on"); p.innerHTML = PLAY; }
-    const ph = this.dlg.querySelector<HTMLElement>(".wk-ph");
-    if (ph) ph.style.display = "none";
+    if (this.playingId != null) this.host.stop();
+    this.playingId = null;
+    for (const p of this.dlg.querySelectorAll(".wb-play.on")) { p.classList.remove("on"); p.innerHTML = PLAY; }
   }
 }

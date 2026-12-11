@@ -298,7 +298,7 @@ function nameChip(b: HTMLButtonElement, id: number) {
   inp.onkeydown = (e) => { if (e.key === "Enter") finish(true); else if (e.key === "Escape") finish(false); };
   inp.onblur = () => finish(true);
 }
-// Who's who: the card that steps through the speakers (walk.ts), playing clips of each on the player
+// Who's who: a board with a column per person (walk.ts, board.ts), playing clips of each speaker on the player
 let clipEnd = Infinity;
 const walk = new Walk({
   speakers: () => speakers,
@@ -337,7 +337,7 @@ function whoNow() {
   b.hidden = ids.size === 0;
   if (!sp || b.hidden) return;
   const people = new Set([...ids].map((i) => sp.who(i))), named = [...people].filter((i) => sp.named(i) && !sp.clusters[i].auto).length;
-  b.title = `${people.size} ${people.size === 1 ? "speaker" : "speakers"}, ${named} named: go through them, hearing a few clips of each`;
+  b.title = `${people.size} ${people.size === 1 ? "speaker" : "speakers"}, ${named} named: sort them into people, hearing a few clips of each`;
 }
 /** Words said by speaker `from` are now `to` (two speakers named as one person). */
 function relabel(from: number, to: number) {

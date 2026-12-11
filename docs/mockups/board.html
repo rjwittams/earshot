@@ -40,10 +40,10 @@ kbd { font: 500 11.5px/1 var(--font); font-variation-settings: "MONO" 1; border:
 .band > h4 { margin: 0 0 8px; font-size: 13px; font-weight: 500; color: var(--graphite); display: flex; gap: 8px; align-items: baseline }
 .band > h4 small { font-size: 12.5px }
 .cols { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 6px; align-items: flex-start }
-.col { flex: 0 0 236px; background: var(--paper); border: 1px solid var(--rule); border-radius: 12px; padding: 8px; display: flex; flex-direction: column; gap: 6px; border-top: 3px solid var(--c) }
+.col { flex: 0 0 236px; background: var(--paper); border: 1px solid var(--rule); border-radius: 12px; padding: 8px; display: flex; flex-direction: column; gap: 6px }
 .col.over { outline: 2px dashed var(--tape); outline-offset: 2px; background: var(--tape-soft) }
-.col.new { border-style: dashed; border-top-width: 1px; background: none; color: var(--graphite); align-items: center; justify-content: center; min-height: 92px; font-size: 13.5px; text-align: center }
-.head { display: grid; grid-template-columns: 1fr auto; gap: 0 8px; align-items: baseline; padding: 2px 4px 4px; cursor: grab; border-radius: 8px }
+.col.new { border-style: dashed; background: none; color: var(--graphite); align-items: center; justify-content: center; min-height: 92px; font-size: 13.5px; text-align: center }
+.head { display: grid; grid-template-columns: 1fr auto; gap: 0 8px; align-items: baseline; padding: 6px 8px; cursor: grab; border-radius: 8px; background: color-mix(in srgb, var(--c) 13%, var(--card)) }
 .head.over { background: var(--tape-soft); outline: 2px dashed var(--tape) }
 .head b { font-size: 16px; color: var(--c); font-variation-settings: "CASL" .5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .head .t { font-size: 12.5px; color: var(--graphite); font-variant-numeric: tabular-nums }

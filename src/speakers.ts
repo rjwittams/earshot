@@ -55,6 +55,12 @@ export interface Cluster {
   character?: string | null;
   /** for a part (under someone as "same"): how it differs, as the user put it ("on the phone") */
   note?: string | null;
+  /** saved voices the user said this speaker isn't (never recognised or guessed as them again) */
+  not?: string[];
+  /** speakers of this recording the user said this one isn't */
+  apart?: number[];
+  /** the user put them on their own: not guessed as anyone, until named or put under someone */
+  alone?: boolean;
 }
 
 /** Who was who in one recording, kept with its transcript (store.ts) so it reopens as it was left. */
@@ -218,18 +224,44 @@ export class Speakers {
     if (!c || c.n === 0) return [];
     const p = unit(c.sum), out: Suggestion[] = [], saved = Speakers.saved();
     for (const v of saved) {
+      if (c.not?.includes(v.name)) continue;
       if (this.clusters.some((o, i) => i !== id && o.merged == null && o.name === v.name && o.n > 0)) continue; // they're here: suggested as themselves
       const sim = Math.max(...v.prints.map((x) => cosine(p, x.print)));
       if (sim >= min) out.push({ name: v.name, sim });
     }
     this.clusters.forEach((o, i) => {
-      if (i === id || o.n === 0 || o.merged != null || o.under != null || this.personOf(i) === id) return;
+      if (i === id || o.n === 0 || o.merged != null || o.under != null || this.personOf(i) === id || this.isApart(id, i)) return;
       // someone named here: as close as to them here or to any saved print of theirs
       const v = o.name ? saved.find((x) => x.name === o.name) : null;
       const sim = Math.max(cosine(p, unit(o.sum)), ...(v ? v.prints.map((x) => cosine(p, x.print)) : []));
       if (sim >= min) out.push({ id: i, sim });
     });
     return out.sort((a, b) => b.sim - a.sim);
+  }
+  /** Whether the user said these two speakers aren't the same person (either way round, or through a name). */
+  isApart(a: number, b: number) {
+    const ca = this.clusters[a], cb = this.clusters[b];
+    return !!(ca?.apart?.includes(b) || cb?.apart?.includes(a) || (cb?.name && ca?.not?.includes(cb.name)) || (ca?.name && cb?.not?.includes(ca.name)));
+  }
+  /** Say speaker `id` isn't `other` (a speaker here) or `name` (a saved voice): a recognised name comes off. */
+  reject(id: number, other: { id?: number; name?: string }) {
+    const c = this.clusters[id];
+    if (!c) return;
+    if (other.name) {
+      c.not = [...new Set([...(c.not || []), other.name])];
+      if (c.auto && c.name === other.name) { c.name = null; c.auto = false; }
+    }
+    if (other.id != null) c.apart = [...new Set([...(c.apart || []), other.id])];
+    this.version++;
+  }
+  /** Put a speaker on their own: out from under anyone, recognised name off, guessed as no one. */
+  alone(id: number) {
+    const c = this.clusters[id];
+    if (!c) return;
+    if (c.under != null) this.ownSpeaker(id);
+    if (c.auto && c.name) this.reject(id, { name: c.name });
+    c.alone = true;
+    this.version++;
   }
   /** How close a speaker is to their name (the saved voice they were recognised from), or null. */
   likeness(id: number) {
@@ -275,7 +307,7 @@ export class Speakers {
     if (this.clusters[to].as === "voice" && this.clusters[to].under != null) to = this.clusters[to].under!; // a voice of a voice: the person doing it
     if (c.name && !c.auto && !c.seeded) Speakers.dropPrint(c.key); // named as someone of their own before
     for (const k of this.kids(id)) this.clusters[k].under = to;
-    Object.assign(c, { under: to, as, character: as === "voice" ? character.trim() : null, note: null, name: null, auto: false });
+    Object.assign(c, { under: to, as, character: as === "voice" ? character.trim() : null, note: null, name: null, auto: false, alone: false });
     this.saveUnder(to);
     this.version++;
   }
@@ -340,6 +372,7 @@ export class Speakers {
     }
     c.name = name;
     c.auto = false;
+    c.alone = false;
     if (c.n > 0 && !c.seeded) this.remember(c, name);
     this.saveUnder(id);
     this.version++;
@@ -473,16 +506,16 @@ export class Speakers {
    * if a voice someone was heard doing is closer, put them under that person (one already here, else a speaker
    * with no phrases of their own, so the voice has a name to go with). */
   recognise(c: Cluster) {
-    if (c.seeded || (c.name && !c.auto) || (c.under != null && !c.auto)) return;
+    if (c.seeded || c.alone || (c.name && !c.auto) || (c.under != null && !c.auto)) return;
     const p = unit(c.sum);
     let best: string | null = null, act: SavedAct | null = null, bestSim = NAMED;
     for (const v of Speakers.saved()) {
       const sim = Math.max(...v.prints.map((x) => cosine(p, x.print)));
-      if (sim >= bestSim && !this.clusters.some((o) => o !== c && o.n > 0 && o.merged == null && o.under == null && o.name === v.name)) { best = v.name; bestSim = sim; }
+      if (sim >= bestSim && !c.not?.includes(v.name) && !this.clusters.some((o) => o !== c && o.n > 0 && o.merged == null && o.under == null && o.name === v.name)) { best = v.name; bestSim = sim; }
     }
     for (const a of Speakers.acts()) {
       const sim = Math.max(...a.prints.map((x) => cosine(p, x.print)));
-      if (sim >= bestSim && !this.clusters.some((o) => o !== c && o.as === "voice" && o.under != null && this.nameOf(o.under) === a.of && (o.character || "") === a.character)) {
+      if (sim >= bestSim && !c.not?.includes(a.of) && !this.clusters.some((o) => o !== c && o.as === "voice" && o.under != null && this.nameOf(o.under) === a.of && (o.character || "") === a.character)) {
         act = a; best = null; bestSim = sim;
       }
     }
