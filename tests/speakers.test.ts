@@ -1,6 +1,7 @@
 // node --test tests/speakers.test.mjs — saved voices (several prints per name) and merging speakers by name.
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import { reloadVoices } from "../src/voicestore.ts";
 import type { Word } from "../src/types.ts";
 
 const store = new Map<string, string>();
@@ -22,7 +23,7 @@ function session(prints: number[][]) {
 const segs = (n: number): { start: number; end: number; words: Word[] }[] => Array.from({ length: n }, (_, i) => ({ start: i * 3, end: i * 3 + 2, words: [{ text: "hello.", start: i * 3, end: i * 3 + 2 }] }));
 const audioOf = () => new Float32Array(0);
 
-beforeEach(() => store.clear());
+beforeEach(() => { store.clear(); reloadVoices(); });
 
 test("naming someone in a recording that sounds different keeps a second print, and both are recognised", async () => {
   const a = session([ALICE_MIC]);
@@ -301,4 +302,27 @@ test("a few words given to someone new change only their labels; what stays of t
   assert.equal(sp.clusters[0].n, 1);
   assert.ok(cosine(sp.clusters[0].sum, ALICE_TAB) > 0.99); // the print of what stays
   assert.deepEqual(sp.phraseSpans, [0, 1.5]);
+});
+
+test("a name keeps every print that sounds different (no cap), each marked with the show it came from", async () => {
+  // eight conditions, each far enough from the others to be kept apart (cosine < SAME)
+  for (let i = 0; i < 8; i++) {
+    Speakers.show = i < 4 ? "Show A" : null;
+    const s = session([axis(0, 10 + i, 0.6)]);
+    await s.label(segs(1), audioOf);
+    s.rename(0, "Alice");
+  }
+  Speakers.show = null;
+  const prints = Speakers.saved()[0].prints;
+  assert.equal(prints.length, 8);
+  assert.deepEqual(prints.map((p) => p.show ?? null), ["Show A", "Show A", "Show A", "Show A", null, null, null, null]);
+});
+
+test("forgetting everyone leaves nothing saved", async () => {
+  const s = session([ALICE_MIC]);
+  await s.label(segs(1), audioOf);
+  s.rename(0, "Alice");
+  Speakers.forgetAll();
+  reloadVoices();
+  assert.equal(Speakers.saved().length, 0);
 });

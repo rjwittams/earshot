@@ -1,6 +1,7 @@
 // node --test tests/board.test.ts — who's who as a board: which column each speaker sits in, sure or guessed.
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import { reloadVoices } from "../src/voicestore.ts";
 
 const store = new Map<string, string>();
 globalThis.localStorage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => { store.set(k, String(v)); }, removeItem: (k: string) => { store.delete(k); } } as Storage;
@@ -32,7 +33,7 @@ const where = (cols: ReturnType<typeof place>, id: number) => {
   return { key: col.key, guess: col.cards.find((k) => k.id === id)!.guess };
 };
 
-beforeEach(() => store.clear());
+beforeEach(() => { store.clear(); reloadVoices(); });
 
 test("known people come first, saved voices after, then speakers not known yet, alike ones together", () => {
   const { sp, talk } = podcast();

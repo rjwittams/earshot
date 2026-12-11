@@ -24,6 +24,7 @@ import type { ColumnWidths } from "./transcript.ts";
 import { Loudness } from "./loudness.ts";
 import { findPauses, PauseSkipper, timeSaved } from "./silence.ts";
 import { Speakers } from "./speakers.ts";
+import { openVoices, voicesBytes } from "./voicestore.ts";
 import { Walk } from "./walk.ts";
 import { askWho, whoFor } from "./who.ts";
 import type { AudioOf, SeedVoice, SpeakerSegment } from "./speakers.ts";
@@ -485,6 +486,8 @@ function restoreSpeakers(kept: SavedSpeakers, segs: Segment[]) {
 }
 let keptSpeakers: SavedSpeakers | null = null; // what was kept with the transcript on screen, for turning speakers on later
 const audioOfClip = (a: Float32Array): AudioOf => (t0, t1) => a.subarray(Math.floor(t0 * SAMPLE_RATE), Math.floor(t1 * SAMPLE_RATE));
+/** The saved voices, loaded from IndexedDB (moved there from localStorage the first time). */
+const voicesReady = openVoices().then(() => voicesReadout());
 $<HTMLInputElement>("spk").checked = localStorage.getItem("speakers") !== "0"; // on unless turned off
 /** Speakers is on but its model isn't stored and wasn't asked for yet: it's asked for when transcribing starts
  * (with the speech model, the first time), not as the page opens. */
@@ -506,6 +509,7 @@ async function setSpeakers(on: boolean, how: "user" | "startup" | "asked" = "use
     }
     tview.refresh();
   }
+  await voicesReady; // names are recognised from the saved voices
   if (!voiceModel) {
     const url = new URL(voiceUrl(), location.href).href;
     if (how !== "asked" && askFirst() && !(await storedModels({ v: url })).v) {
@@ -822,6 +826,7 @@ $("start").onclick = () => {
   }
   if (live) return toggleLive();
   voiceOnStart();
+  if (source !== "media") Speakers.show = null;
   if (source === "mic") return toggleLive(); // starts the microphone synchronously inside the click (iOS)
   if (source === "tab") return toggleLive(null, { tab: true });
   wantFrom = 0; // a new run starts at the beginning
@@ -841,6 +846,7 @@ async function startMedia() {
   }
   busy = false;
   audioName = (m.name || m.label).replace(/\.[^.]+$/, "") || "audio";
+  Speakers.show = m.episode?.podcast || null;
   if (pace === "live") return toggleLive(got.audio, { meta: got.meta });
   audio = got.audio;
   audioPrint = got.print;
@@ -1509,7 +1515,7 @@ async function storeGroups(): Promise<Group[]> {
   const acts = Speakers.acts();
   if (named.length || acts.length) voices.push({
     id: "named", name: `${named.length} named ${named.length === 1 ? "voice" : "voices"}${acts.length ? `, ${acts.length} done by them` : ""}`, sub: "Voice prints of people you named: biometric data",
-    bytes: (localStorage.getItem("voices") || "").length + (localStorage.getItem("voice-acts") || "").length || 1e3, stored: true, verb: "Forget all",
+    bytes: voicesBytes() || 1e3, stored: true, verb: "Forget all",
     remove: async () => { Speakers.forgetAll(); voicesReadout(); },
   });
   const translation: Item[] = [{

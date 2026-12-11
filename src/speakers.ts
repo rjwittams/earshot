@@ -6,28 +6,27 @@
 // In live mode, phrases of the sentence still being spoken can be guessed early (guess()): each finished phrase is
 // matched to the closest voice heard so far, without changing anyone's voice print; the committed sentence's
 // labelling replaces the guesses.
-// Naming a speaker saves their voice print in this browser (localStorage), so the same voice is recognised by
-// name in later recordings. A name keeps up to MAX_PRINTS prints: naming someone again merges into their closest
-// print if it sounds the same (cosine >= SAME) and otherwise adds one, so a voice heard through different
+// Naming a speaker saves their voice print in this browser (voicestore.ts), so the same voice is recognised by
+// name in later recordings; each print is marked with the show it came from (Speakers.show). A name keeps any
+// number of prints: naming someone again merges into their closest print if it sounds the same (cosine >= SAME) and otherwise adds one, so a voice heard through different
 // microphones, rooms or moods is matched by whichever print is closest, rather than by an average that matches
 // none of them well. Naming a speaker with the name of another speaker in the same recording merges the two.
 // A speaker can also be put under another (under(), from the walkthrough): the same person, whose voice split in two
 // (their words shown as that person's, the print saved as one more of theirs), or that person doing a voice (an
 // impression, a character): their words shown as that person's, marked as a voice, and the print saved apart, as
-// that person doing that voice (localStorage "voice-acts"), never mixed into their own. A voice heard again is
+// that person doing that voice, never mixed into their own. A voice heard again is
 // recognised as that person doing it.
 //
 // Thresholds are cosine similarities measured on VoxConverse (73 recordings, 305 speakers): different speakers
 // in the same recording score above 0.42 about 0.6% of the time; for names across recordings, 0.5 (0.25%).
 
 import type { Segment, VoiceEmbedder, Word } from "./types.ts";
+import { acts as savedActs, saveVoices, voices as savedVoices } from "./voicestore.ts";
 
 /** A saved voice print and how many phrases are behind it; key: the recording-and-speaker it was first saved from. */
-export interface SavedPrint { print: number[]; n: number; key?: string }
-/** A voice saved under a name (localStorage). */
+export interface SavedPrint { print: number[]; n: number; key?: string; show?: string }
+/** A voice saved under a name. */
 export interface SavedVoice { name: string; prints: SavedPrint[] }
-/** A voice saved before names could have several prints. */
-interface OldSavedVoice { name: string; print: number[]; n?: number; prints?: undefined }
 /** A voice someone does, saved apart from their own: `of` doing it, as `character` ("" if not said). */
 export interface SavedAct { of: string; character: string; prints: SavedPrint[] }
 /** A known voice to start from (e.g. bundled with a demo clip). */
@@ -97,8 +96,9 @@ export const cosine = (a: ArrayLike<number>, b: ArrayLike<number>) => { let s = 
 
 /** A best guess is clear when it's this far ahead of the next one, and at least SUGGEST similar. */
 export const CLEAR = 0.15, SUGGEST = 0.3;
-const JOIN = 0.42, NAMED = 0.5, SAME = 0.7, MAX_PRINTS = 5, MIN_PHRASE_S = 1.0, SHORT_PHRASE_S = 0.6, PAUSE_S = 0.4;
-const STORE = "voices", ACTS = "voice-acts";
+const JOIN = 0.42, NAMED = 0.5, SAME = 0.7, MIN_PHRASE_S = 1.0, SHORT_PHRASE_S = 0.6, PAUSE_S = 0.4;
+/** A print saved now, marked with the show it came from. */
+const withShow = (p: SavedPrint): SavedPrint => (Speakers.show ? { ...p, show: Speakers.show } : p);
 const newKey = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 
 export class Speakers {
@@ -142,17 +142,14 @@ export class Speakers {
   }
 
   /** Saved voices: [{ name, prints: [{ print: number[], n }] }] (n: phrases behind the print). */
-  static saved(): SavedVoice[] {
-    let v: (SavedVoice | OldSavedVoice)[];
-    // (JSON.parse(null) is null: nothing saved yet)
-    try { v = JSON.parse(localStorage.getItem(STORE) as string) || []; } catch { v = []; }
-    return v.map((x) => (x.prints ? x : { name: x.name, prints: [{ print: x.print, n: x.n || 1 }] })); // one print, as saved before
-  }
+  static saved(): SavedVoice[] { return savedVoices(); }
+  /** The show being transcribed (a podcast's name), kept with prints saved from it; null: not a show. */
+  static show: string | null = null;
   /** Moves the print saved from one speaker of a recording (by its key) from one name to another (to: null drops
    * it); a name left with no prints is forgotten. */
   static movePrint(from: string, to: string | null, key: string | undefined) {
     if (!key) return; // the naming was weighted into an older print: nothing of its own to move
-    const voices = Speakers.saved(), v = voices.find((x) => x.name === from), p = v?.prints.find((x) => x.key === key);
+    const voices = savedVoices(), v = voices.find((x) => x.name === from), p = v?.prints.find((x) => x.key === key);
     if (!v || !p) return;
     v.prints.splice(v.prints.indexOf(p), 1);
     if (to) {
@@ -160,51 +157,36 @@ export class Speakers {
       if (!t) voices.push((t = { name: to, prints: [] }));
       t.prints.push(p);
     }
-    localStorage.setItem(STORE, JSON.stringify(voices.filter((x) => x.prints.length)));
+    saveVoices();
   }
   /** Renames a saved voice everywhere (into another voice, if that name is saved too), and in this recording. */
   static renameSaved(from: string, to: string) {
     to = to.trim();
     if (!to || to === from) return;
-    const voices = Speakers.saved(), v = voices.find((x) => x.name === from);
+    const voices = savedVoices(), v = voices.find((x) => x.name === from);
     if (!v) return;
     const t = voices.find((x) => x.name === to);
-    if (t) { // the same person: their prints together, the best supported kept
-      t.prints = [...t.prints, ...v.prints].sort((a, b) => b.n - a.n).slice(0, MAX_PRINTS);
-      voices.splice(voices.indexOf(v), 1);
-    } else v.name = to;
-    localStorage.setItem(STORE, JSON.stringify(voices));
-    const acts = Speakers.acts();
-    for (const a of acts) if (a.of === from) {
-      const t = acts.find((b) => b !== a && b.of === to && b.character === a.character);
-      if (t) { t.prints = [...t.prints, ...a.prints].sort((x, y) => y.n - x.n).slice(0, MAX_PRINTS); a.prints = []; } else a.of = to;
+    if (t) { t.prints.push(...v.prints); v.prints = []; } else v.name = to; // the same person: their prints together
+    for (const a of savedActs()) if (a.of === from) {
+      const t = savedActs().find((b) => b !== a && b.of === to && b.character === a.character);
+      if (t) { t.prints.push(...a.prints); a.prints = []; } else a.of = to;
     }
-    Speakers.saveActs(acts);
+    saveVoices();
   }
   /** Forgets a voice, and the voices they were heard doing. */
   static forget(name: string) {
-    localStorage.setItem(STORE, JSON.stringify(Speakers.saved().filter((v) => v.name !== name)));
-    Speakers.saveActs(Speakers.acts().filter((a) => a.of !== name));
+    saveVoices({ voices: savedVoices().filter((v) => v.name !== name), acts: savedActs().filter((a) => a.of !== name) });
   }
   /** Voices people were heard doing, each kept apart from their own. */
-  static acts(): SavedAct[] {
-    try { return JSON.parse(localStorage.getItem(ACTS) as string) || []; } catch { return []; }
-  }
-  static saveActs(acts: SavedAct[]) {
-    const keep = acts.filter((a) => a.prints.length);
-    if (keep.length) localStorage.setItem(ACTS, JSON.stringify(keep)); else localStorage.removeItem(ACTS);
-  }
-  static forgetAct(of: string, character: string) { Speakers.saveActs(Speakers.acts().filter((a) => a.of !== of || a.character !== character)); }
-  static forgetAll() { localStorage.removeItem(STORE); localStorage.removeItem(ACTS); }
+  static acts(): SavedAct[] { return savedActs(); }
+  static saveActs(acts: SavedAct[]) { saveVoices({ acts }); }
+  static forgetAct(of: string, character: string) { Speakers.saveActs(savedActs().filter((a) => a.of !== of || a.character !== character)); }
+  static forgetAll() { saveVoices({ voices: [], acts: [] }); }
   /** Drops the print saved from one speaker of a recording (by its key), wherever it is. */
   static dropPrint(key: string | undefined) {
     if (!key) return;
-    const voices = Speakers.saved();
-    for (const v of voices) v.prints = v.prints.filter((p) => p.key !== key);
-    localStorage.setItem(STORE, JSON.stringify(voices.filter((v) => v.prints.length)));
-    const acts = Speakers.acts();
-    for (const a of acts) a.prints = a.prints.filter((p) => p.key !== key);
-    Speakers.saveActs(acts);
+    for (const v of [...savedVoices(), ...savedActs()]) v.prints = v.prints.filter((p) => p.key !== key);
+    saveVoices();
   }
 
   /** A speaker's name; under someone, theirs ("Tom", or "Tom as a commentator" for a voice Tom does). */
@@ -332,20 +314,17 @@ export class Speakers {
       if (!name || p.seeded || c.n === 0 || (c.auto && c.as === "voice")) continue; // recognised: already saved as it is
       const print = Array.from(unit(c.sum)), key = (c.key = newKey());
       if (c.as === "same") {
-        const voices = Speakers.saved();
+        const voices = savedVoices();
         let v = voices.find((x) => x.name === name);
         if (!v) voices.push((v = { name, prints: [] }));
-        v.prints.push({ print, n: c.n, key });
-        capPrints(v.prints);
-        localStorage.setItem(STORE, JSON.stringify(voices));
+        v.prints.push(withShow({ print, n: c.n, key }));
       } else {
-        const acts = Speakers.acts(), character = c.character || "";
+        const acts = savedActs(), character = c.character || "";
         let a = acts.find((x) => x.of === name && x.character === character);
         if (!a) acts.push((a = { of: name, character, prints: [] }));
-        a.prints.push({ print, n: c.n, key });
-        capPrints(a.prints);
-        Speakers.saveActs(acts);
+        a.prints.push(withShow({ print, n: c.n, key }));
       }
+      saveVoices();
     }
   }
 
@@ -382,7 +361,7 @@ export class Speakers {
   }
   /** Save a named speaker's print: into the closest print of that name if it sounds the same, else as another. */
   remember(c: Cluster, name: string) {
-    const voices = Speakers.saved(), print = Array.from(unit(c.sum));
+    const voices = savedVoices(), print = Array.from(unit(c.sum));
     let v = voices.find((x) => x.name === name);
     if (!v) voices.push((v = { name, prints: [] }));
     const mine = v.prints.find((p) => p.key && p.key === c.key);
@@ -395,11 +374,10 @@ export class Speakers {
         best.n = Math.min(50, best.n + c.n);
       } else {
         c.key = newKey();
-        v.prints.push({ print, n: c.n, key: c.key });
-        capPrints(v.prints);
+        v.prints.push(withShow({ print, n: c.n, key: c.key }));
       }
     }
-    localStorage.setItem(STORE, JSON.stringify(voices));
+    saveVoices();
   }
 
   /** Label the words of `segments` with speakers. audioOf(t0, t1) returns 16 kHz audio for a time range. */
@@ -610,11 +588,6 @@ export function phrases(words: Word[]): Phrase[] {
     cur.end = w.end;
   });
   return out;
-}
-
-/** At most MAX_PRINTS, the least supported dropped. */
-function capPrints(prints: SavedPrint[]) {
-  if (prints.length > MAX_PRINTS) prints.splice(prints.indexOf(prints.reduce((a, b) => (b.n < a.n ? b : a))), 1);
 }
 
 function unit(v: Float32Array | number[]) {

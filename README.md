@@ -329,9 +329,10 @@ more gets a 256-number voice print from WeSpeaker's ResNet34 (`Wespeaker/wespeak
 CC BY 4.0, 26.5 MB, downloaded on first use to `app/models/wespeaker/`) and joins the closest speaker so far
 (cosine >= 0.42) or starts a new one. Shorter phrases take their neighbour's speaker. `src/fbank.ts` is a JS port
 of the Kaldi filterbank WeSpeaker was trained on; it matches torchaudio to 2e-4 and gives the same embedding
-(cosine 1.000). Naming a speaker (click their label) saves their average voice print in localStorage; later
+(cosine 1.000). Naming a speaker (click their label) saves their average voice print on the device
+(IndexedDB, `src/voicestore.ts`, about 1 KB a print; voices saved in localStorage before are moved over); later
 recordings name a speaker whose print is within 0.5 of a saved one. Saved voices are listed under Voices, with Forget.
-A name keeps up to five prints: naming someone again merges into their closest print if it sounds the same
+A name keeps any number of prints, each marked with the podcast it came from: naming someone again merges into their closest print if it sounds the same
 (cosine >= 0.7), and otherwise adds one, so a voice heard through a different microphone, room or mood is matched by
 whichever print is closest instead of by an average that matches none of them well. The name box suggests known
 names; giving a speaker the name of another speaker in the same recording merges the two.
