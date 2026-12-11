@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Earshot: who's who as a board of people (mockup)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Recursive:slnt,wght,CASL,MONO@-15..0,300..900,0..1,0..1&display=swap" rel="stylesheet">
+<style>
+/* Same voice and parts as voices.html and speakers-next.html. */
+:root { color-scheme: light dark;
+  --paper: light-dark(#f1f2f4, #121417); --card: light-dark(#fff, #1a1d21); --ink: light-dark(#202326, #e8eaed);
+  --graphite: light-dark(#5f6670, #9aa1ab); --rule: light-dark(#d9dce1, #2c3036); --tape: light-dark(#2b59c3, #7fa2f0);
+  --tape-soft: light-dark(#e4ebf8, #1f2a40); --on-tape: light-dark(#fff, #0d1424); --ok: light-dark(#15803d, #5fd08a);
+  --spk0: light-dark(#2b59c3, #7fa2f0); --spk1: light-dark(#b45309, #f0a350); --spk2: light-dark(#0f766e, #4fc4b4);
+  --spk3: light-dark(#7c3aed, #b69cf5); --spk4: light-dark(#be185d, #f07fb4); --spk5: light-dark(#4d7c0f, #a3d65c);
+  --font: "Recursive", ui-sans-serif, system-ui, sans-serif; }
+* { box-sizing: border-box; min-width: 0 }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 400 15px/1.5 var(--font) }
+.wrap { max-width: 1240px; margin: 0 auto; padding: clamp(24px, 4vw, 44px) max(3vw, 14px) 64px }
+h1 { font-size: 32px; line-height: 1.1; margin: 0 0 8px; font-variation-settings: "CASL" .6 }
+.intro { color: var(--graphite); max-width: 72ch; margin: 0 0 22px }
+.intro b { color: var(--ink); font-weight: 600 }
+.btn { font: inherit; color: inherit; border: 1px solid var(--rule); background: var(--card); border-radius: 8px; padding: 6px 12px; cursor: pointer; min-height: 34px }
+.btn:hover { border-color: var(--graphite) }
+.btn.primary { background: var(--tape); border-color: var(--tape); color: var(--on-tape); font-weight: 600 }
+.btn.quiet { border-color: transparent; background: none; color: var(--graphite) }
+.btn.small { padding: 2px 10px; min-height: 28px; font-size: 13px }
+:focus-visible { outline: 2px solid var(--tape); outline-offset: 2px }
+kbd { font: 500 11.5px/1 var(--font); font-variation-settings: "MONO" 1; border: 1px solid var(--rule); border-bottom-width: 2px; border-radius: 4px; padding: 2px 5px; background: var(--card); color: var(--graphite) }
+
+/* the card (a dialog in the app) */
+.board { background: var(--card); border: 1px solid var(--rule); border-radius: 14px; padding: 16px 18px 18px; box-shadow: 0 8px 24px rgb(0 0 0 / .08) }
+.board > header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-bottom: 4px }
+.board > header h3 { margin: 0; font-size: 18px; font-variation-settings: "CASL" .6 }
+.board > header .sum { color: var(--graphite); font-size: 13.5px; margin-right: auto }
+.say { min-height: 1.6em; font-size: 13.5px; color: var(--ok); margin: 0 0 6px }
+.band { margin-top: 10px }
+.band > h4 { margin: 0 0 8px; font-size: 13px; font-weight: 500; color: var(--graphite); display: flex; gap: 8px; align-items: baseline }
+.band > h4 small { font-size: 12.5px }
+.cols { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 6px; align-items: flex-start }
+.col { flex: 0 0 236px; background: var(--paper); border: 1px solid var(--rule); border-radius: 12px; padding: 8px; display: flex; flex-direction: column; gap: 6px; border-top: 3px solid var(--c) }
+.col.over { outline: 2px dashed var(--tape); outline-offset: 2px; background: var(--tape-soft) }
+.col.new { border-style: dashed; border-top-width: 1px; background: none; color: var(--graphite); align-items: center; justify-content: center; min-height: 92px; font-size: 13.5px; text-align: center }
+.head { display: grid; grid-template-columns: 1fr auto; gap: 0 8px; align-items: baseline; padding: 2px 4px 4px; cursor: grab; border-radius: 8px }
+.head.over { background: var(--tape-soft); outline: 2px dashed var(--tape) }
+.head b { font-size: 16px; color: var(--c); font-variation-settings: "CASL" .5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.head .t { font-size: 12.5px; color: var(--graphite); font-variant-numeric: tabular-nums }
+.head .why { grid-column: 1 / -1; font-size: 12px; color: var(--graphite) }
+.head input { font: inherit; font-size: 14px; border: 1px solid var(--rule); border-radius: 6px; padding: 3px 7px; background: var(--card); color: var(--ink); width: 100% }
+.sub { font-size: 11.5px; color: var(--graphite); padding: 4px 4px 0; display: flex; justify-content: space-between }
+.spk { background: var(--card); border: 1px solid var(--rule); border-radius: 9px; padding: 6px 8px; display: grid; grid-template-columns: 28px 1fr auto; gap: 2px 8px; align-items: center; cursor: grab; font-size: 13.5px }
+.spk.guess { border-style: dashed }
+.spk.sel { border-color: var(--tape); box-shadow: 0 0 0 1px var(--tape) }
+.spk.dragging { opacity: .4 }
+.spk .play { width: 28px; height: 28px; border-radius: 50%; border: 1px solid var(--rule); background: var(--card); color: var(--ink); cursor: pointer; display: grid; place-items: center; grid-row: span 2; align-self: start }
+.spk .play.on { background: var(--c); border-color: var(--c); color: var(--on-tape) }
+.spk .nm { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.spk .meta { grid-column: 2 / 4; font-size: 12px; color: var(--graphite); font-variant-numeric: tabular-nums; margin-top: -2px }
+.spk .q { grid-column: 2 / 4; font-size: 12.5px; color: var(--graphite); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.spk .acts { display: flex; gap: 2px }
+.spk .acts button { font: inherit; border: 1px solid var(--rule); background: var(--card); color: var(--graphite); border-radius: 6px; width: 26px; height: 24px; cursor: pointer; padding: 0; font-size: 13px }
+.spk .acts .yes:hover { color: var(--ok); border-color: var(--ok) }
+.spk .acts .no:hover { color: var(--ink); border-color: var(--graphite) }
+.spk .sim { grid-column: 2 / 4; display: grid; grid-template-columns: 1fr auto; gap: 6px; align-items: center; font-size: 11.5px; color: var(--graphite); font-variant-numeric: tabular-nums }
+.spk .bar { height: 5px; background: var(--paper); border-radius: 3px; position: relative; overflow: hidden }
+.spk .bar b { position: absolute; inset: 0 auto 0 0; background: var(--c); border-radius: 3px }
+.spk.doubt .bar b { opacity: .45 }
+.keys { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12.5px; color: var(--graphite); margin-top: 12px }
+
+.notes { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px 28px; margin-top: 26px; color: var(--graphite); font-size: 14px }
+.notes h2 { font-size: 15px; color: var(--ink); margin: 0 0 4px; font-variation-settings: "CASL" .5 }
+.notes p { margin: 0 }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Who's who, as a board of people</h1>
+  <p class="intro">Each column is one person. <b>Known</b> people are on top: voices saved on this device that were heard
+    here, and anyone named here. Under each, the speakers already confirmed as them, then the speakers that <i>sound</i>
+    like them (dashed), to play and tick, or reject. <b>Not known yet</b> is below: speakers that sound alike start in one
+    column, everyone else on their own. Drag a speaker to the column it belongs in; drag one column's name onto another
+    to make them one person; type a name on an unknown column to move it up. A made-up podcast: Maya and Tom host,
+    the guest is new, and there's an ad read.</p>
+
+  <div class="board" id="board" aria-label="Who's who"></div>
+
+  <div class="notes">
+    <div><h2>Guesses stay in sight</h2><p>A guess isn't taken out of the list: it sits in the column it's guessed for,
+      dashed, with how close it is. <b>Confirm the clear ones</b> ticks every guess well ahead of the next best; the
+      doubtful ones wait for a listen.</p></div>
+    <div><h2>Building up people</h2><p>Every action adds an edge: this speaker is that person, these two columns are one
+      person. Columns are the groups those edges make. Rejecting a guess takes the speaker to a column of their own.</p></div>
+    <div><h2>Keys</h2><p>Arrows move between speakers (across columns and down), <kbd>Space</kbd> plays a few clips of
+      the one selected, <kbd>Enter</kbd> confirms its guess, <kbd>⌫</kbd> rejects it, <kbd>1</kbd>–<kbd>9</kbd> moves
+      it to that column.</p></div>
+    <div><h2>Still to place</h2><p>Parts (Tom on the phone) and voices someone does stay as they are now: a confirmed
+      speaker's menu says which. A bucket for ads and other not-people comes later.</p></div>
+  </div>
+</div>
+<script>
+// ---- the made-up recording ---------------------------------------------------------------------------------
+// speakers as clustered; who each is placed under (person id) and whether that's confirmed or a guess
+const SPK = [
+  { id: 1, min: 21, turns: 96, q: "Welcome back to Soil and Sky, I'm Maya.", at: "maya", sim: 0.74, ok: false },
+  { id: 2, min: 18, turns: 88, q: "And I'm Tom, and this week we're talking drainage.", at: "tom", sim: 0.71, ok: false },
+  { id: 3, min: 16, turns: 41, q: "So when we bought the place, the bottom field was a pond.", at: "u1", ok: true },
+  { id: 4, min: 1.2, turns: 2, q: "This episode is brought to you by Fieldwise boots.", at: "u2", ok: true },
+  { id: 5, min: 3, turns: 12, q: "Sorry, you're breaking up a bit, can you hear me now?", at: "tom", sim: 0.58, next: 0.31, ok: false },
+  { id: 6, min: 0.8, turns: 5, q: "Mm. Right.", at: "maya", sim: 0.47, next: 0.41, ok: false },
+  { id: 7, min: 2.5, turns: 9, q: "We tried that in the spring and it rained for a week.", at: "u1", sim: 0.62, ok: false },
+  { id: 8, min: 0.6, turns: 3, q: "Ha, exactly.", at: "u3", ok: true },
+];
+// people: known (a saved voice, or named here) and unknown groups
+let PEOPLE = [
+  { pid: "maya", name: "Maya", known: true, c: "--spk0", why: "saved voice" },
+  { pid: "tom", name: "Tom", known: true, c: "--spk1", why: "saved voice" },
+  { pid: "u1", name: null, known: false, c: "--spk2", why: "these sound alike" },
+  { pid: "u2", name: null, known: false, c: "--spk3" },
+  { pid: "u3", name: null, known: false, c: "--spk4" },
+];
+let sel = 1, playing = null, said = "", nextU = 4;
+const HUES = ["--spk0", "--spk1", "--spk2", "--spk3", "--spk4", "--spk5"];
+const board = document.getElementById("board");
+const esc = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const person = (pid) => PEOPLE.find((p) => p.pid === pid);
+const members = (pid) => SPK.filter((s) => s.at === pid).sort((a, b) => b.ok - a.ok || b.min - a.min);
+const clear = (s) => !s.ok && s.sim != null && s.sim - (s.next ?? 0) >= 0.15;
+const label = (p) => p.name || `Unknown ${String.fromCharCode(64 + PEOPLE.filter((x) => !x.known).indexOf(p) + 1)}`;
+const mins = (m) => (m < 1 ? `${Math.round(m * 60)} s` : `${Math.round(m)} min`);
+const PLAY = '<svg width="12" height="12" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 1.5v11l9-5.5z" fill="currentColor"/></svg>';
+const STOP = '<svg width="12" height="12" viewBox="0 0 14 14" aria-hidden="true"><rect x="3" y="3" width="8" height="8" fill="currentColor"/></svg>';
+
+function card(s, p) {
+  const guess = !s.ok, doubt = guess && s.sim != null && !clear(s);
+  return `<div class="spk${guess ? " guess" : ""}${doubt ? " doubt" : ""}${s.id === sel ? " sel" : ""}" draggable="true" data-spk="${s.id}" style="--c:var(${p.c})" tabindex="-1">
+    <button class="play${playing === s.id ? " on" : ""}" data-play="${s.id}" aria-label="Play Speaker ${s.id}">${playing === s.id ? STOP : PLAY}</button>
+    <span class="nm">Speaker ${s.id}</span>
+    <span class="acts">${guess && s.sim != null ? `<button class="yes" data-yes="${s.id}" title="Yes, it's ${esc(label(p))}" aria-label="Confirm">✓</button><button class="no" data-no="${s.id}" title="Not ${esc(label(p))}" aria-label="Reject">✕</button>` : ""}</span>
+    <span class="meta">${mins(s.min)}, ${s.turns} turns</span>
+    ${guess && s.sim != null ? `<span class="sim"><span class="bar"><b style="width:${Math.round(s.sim * 100)}%"></b></span>${s.sim.toFixed(2)}${doubt ? ` · close to ${s.next.toFixed(2)}` : ""}</span>` : ""}
+    <span class="q">“${esc(s.q)}”</span></div>`;
+}
+function column(p, k) {
+  const ms = members(p.pid), ok = ms.filter((s) => s.ok), gs = ms.filter((s) => !s.ok);
+  const talk = ms.filter((s) => s.ok).reduce((t, s) => t + s.min, 0);
+  return `<section class="col" data-col="${p.pid}" style="--c:var(${p.c})" aria-label="${esc(label(p))}">
+    <div class="head" draggable="true" data-head="${p.pid}" title="Drag onto another column: the same person">
+      ${p.known ? `<b>${esc(p.name)}</b>` : `<input data-name="${p.pid}" placeholder="${esc(label(p))}: who is it?" aria-label="Name ${esc(label(p))}">`}
+      <span class="t">${k < 9 ? `<kbd>${k + 1}</kbd>` : ""}</span>
+      <span class="why">${p.why ? esc(p.why) + (talk ? ` · ${mins(talk)}` : "") : talk ? mins(talk) : ""}</span></div>
+    ${ok.map((s) => card(s, p)).join("")}
+    ${gs.length ? `<div class="sub"><span>Sounds like ${esc(label(p))}</span></div>` + gs.map((s) => card(s, p)).join("") : ""}
+  </section>`;
+}
+function render() {
+  PEOPLE = PEOPLE.filter((p) => p.known || members(p.pid).length);
+  const known = PEOPLE.filter((p) => p.known), unknown = PEOPLE.filter((p) => !p.known);
+  const toCheck = SPK.filter((s) => !s.ok && s.sim != null).length, nClear = SPK.filter(clear).length;
+  board.innerHTML = `<header><h3>Who's who</h3><span class="sum">${known.length} known, ${unknown.length} not yet · ${toCheck} ${toCheck === 1 ? "guess" : "guesses"} to check</span>
+      ${nClear ? `<button class="btn primary small" data-clear>Confirm the ${nClear} clear ${nClear === 1 ? "one" : "ones"}</button>` : ""}
+      <button class="btn small">Map</button><button class="btn quiet small">Done for now</button></header>
+    <p class="say" role="status">${esc(said)}</p>
+    <div class="band"><h4>Known</h4><div class="cols">${known.map((p) => column(p, PEOPLE.indexOf(p))).join("")}</div></div>
+    <div class="band"><h4>Not known yet <small>· name a column to move it up</small></h4><div class="cols">${unknown.map((p) => column(p, PEOPLE.indexOf(p))).join("")}
+      <section class="col new" data-col="new">Drop a speaker here<br>for someone else</section></div></div>
+    <div class="keys"><span><kbd>←</kbd><kbd>→</kbd><kbd>↑</kbd><kbd>↓</kbd> choose</span><span><kbd>Space</kbd> play</span><span><kbd>Enter</kbd> confirm</span><span><kbd>⌫</kbd> not them</span><span><kbd>1</kbd>–<kbd>9</kbd> move to that column</span></div>`;
+}
+function say(s) { said = s; }
+function moveTo(id, pid) {
+  const s = SPK.find((x) => x.id === id), p = person(pid);
+  if (!s || s.at === pid) return;
+  Object.assign(s, { at: pid, ok: true, sim: null, next: null });
+  say(`Speaker ${id} is ${label(p)}.`);
+}
+function newColumn() { const p = { pid: `u${nextU++}`, name: null, known: false, c: HUES[(PEOPLE.length) % HUES.length] }; PEOPLE.push(p); return p.pid; }
+function merge(from, to) {
+  if (from === to) return;
+  const a = person(from), b = person(to);
+  for (const s of SPK) if (s.at === from) { s.at = to; if (!b.known || s.ok) s.ok = s.ok; }
+  if (a.known && !b.known) { b.known = true; b.name = a.name; b.c = a.c; b.why = a.why; }
+  PEOPLE = PEOPLE.filter((p) => p !== a);
+  say(`${label(a)} and ${label(b)} are one person.`);
+}
+board.addEventListener("click", (e) => {
+  const b = e.target.closest("button"); if (!b) { const c = e.target.closest("[data-spk]"); if (c) { sel = +c.dataset.spk; render(); } return; }
+  const d = b.dataset;
+  if (d.play) { playing = playing === +d.play ? null : +d.play; sel = +d.play; }
+  else if (d.yes) { const s = SPK.find((x) => x.id === +d.yes); s.ok = true; say(`Speaker ${s.id} is ${label(person(s.at))}.`); sel = s.id; }
+  else if (d.no) { const s = SPK.find((x) => x.id === +d.no), was = label(person(s.at)); s.at = newColumn(); s.ok = true; s.sim = null; say(`Speaker ${s.id} isn't ${was}: on their own for now.`); }
+  else if ("clear" in d) { const c = SPK.filter(clear); c.forEach((s) => (s.ok = true)); say(`Confirmed ${c.map((s) => `Speaker ${s.id} as ${label(person(s.at))}`).join(", ")}.`); }
+  render();
+});
+board.addEventListener("change", (e) => {
+  const i = e.target.closest("[data-name]"); if (!i || !i.value.trim()) return;
+  const p = person(i.dataset.name), name = i.value.trim(), same = PEOPLE.find((x) => x.known && x.name.toLowerCase() === name.toLowerCase());
+  if (same) { merge(p.pid, same.pid); } else { Object.assign(p, { name, known: true, why: "named here" }); members(p.pid).forEach((s) => (s.ok = true)); say(`${name} moved up to Known.`); }
+  render();
+});
+board.addEventListener("keydown", (e) => {
+  if (e.target.matches("input")) return;
+  const order = PEOPLE.flatMap((p) => members(p.pid).map((s) => s.id)), s = SPK.find((x) => x.id === sel);
+  const colOf = (id) => PEOPLE.findIndex((p) => p.pid === SPK.find((x) => x.id === id).at);
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") { const ms = members(s.at).map((x) => x.id), i = ms.indexOf(sel) + (e.key === "ArrowDown" ? 1 : -1); if (ms[i]) sel = ms[i]; }
+  else if (e.key === "ArrowRight" || e.key === "ArrowLeft") { const c = colOf(sel) + (e.key === "ArrowRight" ? 1 : -1), p = PEOPLE[c]; if (p && members(p.pid)[0]) sel = members(p.pid)[0].id; }
+  else if (e.key === " ") playing = playing === sel ? null : sel;
+  else if (e.key === "Enter" && s && !s.ok) { s.ok = true; say(`Speaker ${s.id} is ${label(person(s.at))}.`); }
+  else if (e.key === "Backspace" && s && !s.ok) { const was = label(person(s.at)); s.at = newColumn(); s.ok = true; s.sim = null; say(`Speaker ${s.id} isn't ${was}: on their own for now.`); }
+  else if (/^[1-9]$/.test(e.key) && PEOPLE[+e.key - 1]) moveTo(sel, PEOPLE[+e.key - 1].pid);
+  else return;
+  e.preventDefault(); render(); board.querySelector(".spk.sel")?.focus();
+});
+// dragging: a speaker onto a column, or a column's name onto another column (one person)
+let drag = null;
+board.addEventListener("dragstart", (e) => {
+  const h = e.target.closest?.("[data-head]"), c = e.target.closest?.("[data-spk]");
+  drag = h ? { head: h.dataset.head } : c ? { spk: +c.dataset.spk } : null;
+  if (c && !h) c.classList.add("dragging");
+  e.dataTransfer.setData("text/plain", "x"); e.dataTransfer.effectAllowed = "move";
+});
+board.addEventListener("dragover", (e) => {
+  const col = e.target.closest("[data-col]"); if (!col || !drag) return;
+  e.preventDefault();
+  for (const x of board.querySelectorAll(".over")) x.classList.remove("over");
+  (drag.head ? col.querySelector(".head") || col : col).classList.add("over");
+});
+board.addEventListener("drop", (e) => {
+  const col = e.target.closest("[data-col]"); if (!col || !drag) return;
+  e.preventDefault();
+  const to = col.dataset.col === "new" ? newColumn() : col.dataset.col;
+  if (drag.head) merge(drag.head, to); else moveTo(drag.spk, to);
+  drag = null; render();
+});
+board.addEventListener("dragend", () => { drag = null; render(); });
+board.tabIndex = 0;
+render();
+</script>
+</body>
+</html>
