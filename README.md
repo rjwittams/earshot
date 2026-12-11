@@ -379,6 +379,14 @@ layers of the ASR encoder carry little speaker identity (layer 2-3 best; with a 
 94% of sentences right), against WeSpeaker's 2.3% EER and 98%. On a 75 s, 4-speaker VoxConverse excerpt the page
 labels 98% of words with the right speaker (the misses are a fourth speaker's one-word interjections).
 
+The whole pipeline is tested the same way (`scripts/diar/vox_prep.py`, `vox_label.ts`, `vox_score.py`, run on an
+NVIDIA GPU): 87 VoxConverse dev recordings (8.2 h, 373 speakers) cut into the app's chunks, transcribed by the nano
+model with word times, and labelled by `src/speakers.ts` itself under Node, chunk by chunk, from no saved voices.
+Against the reference turns (0.25 s collar, overlap scored): DER 5.1% (missed speech 3.4%, false alarm 0.5%,
+confusion 1.2%), 98.5% of 87,443 words given the right speaker. It finds too many speakers (482 for 373; the
+right number in 36 of 87 recordings): the extras are small groups of a few phrases each, which cost few words but
+show up as extra people to name.
+
 ### Demo clips from the Senate hearing
 
 The demo picker has two clips from the Senate Banking Committee hearing of December 3, 2026 ("Protecting
