@@ -25,6 +25,7 @@ import { Loudness } from "./loudness.ts";
 import { findPauses, PauseSkipper, timeSaved } from "./silence.ts";
 import { Speakers } from "./speakers.ts";
 import { Walk } from "./walk.ts";
+import { askWho, whoFor } from "./who.ts";
 import type { AudioOf, SeedVoice, SpeakerSegment } from "./speakers.ts";
 import { labelled } from "./words.ts";
 import type { Segment, Word } from "./types.ts";
@@ -320,8 +321,41 @@ const walk = new Walk({
   },
   changed: () => { tview.refresh(); keepSpeakers(); voicesReadout(); },
   relabel: (from, to) => relabel(from, to),
+  askWho: (words, at, title, done) => askWhoSaid(words, at, walk.dlg, title, done),
 });
 player.addEventListener("pause", () => (clipEnd = Infinity));
+// Who said these words (who.ts): drag across words in the transcript, or click one and shift-click another, and
+// say who said them; Who's who does the same for a clip, from the word where the voice changes
+/** The recording's audio, for voice prints (live: what's been heard so far). */
+const audioNow = (): AudioOf | undefined => (live ? (a, b) => live!.audioRange(a, b) : audio ? audioOfClip(audio) : undefined);
+/** `words` are `to`'s now (null: someone new), and their prints go with them: after any labelling under way. */
+function giveWords(words: Word[], to: number | null) {
+  const sp = speakers;
+  if (!sp || !words.length) return labelling;
+  labelling = labelling.then(() => sp.give(words, to, audioNow())).then(() => {
+    if (sp !== speakers) return;
+    tview.refresh(); keepSpeakers(); voicesReadout(); whoReadout();
+    if (walk.dlg.open) walk.render();
+  }).catch((e) => console.error(e));
+  return labelling;
+}
+/** Asks who said `words` over `at` (in `host`: the page, or the dialog it's asked from), and gives them to them. */
+async function askWhoSaid(words: Word[], at: DOMRect, host: HTMLElement, title: string, done?: (given: boolean) => void) {
+  const sp = speakers;
+  if (!sp || !words.length) return done?.(false);
+  const options = await whoFor(sp, words, whoSegments(), audioNow());
+  const long = !!sp.model && words[words.length - 1].end - words[0].start >= 1;
+  askWho(host, at, {
+    title, options,
+    note: long ? "Their voice print goes with them." : "Too short for a voice print: only the label changes.",
+    pick: (id) => { giveWords(words, id); done?.(true); },
+    cancel: () => done?.(false),
+  });
+}
+tview.onPick = (from, to, at) => {
+  const words = whoSegments().flatMap((s) => (s.words || []).filter((w) => !w.tent && w.start >= from && w.start <= to));
+  askWhoSaid(words, at, document.body, `Who said ${words.length === 1 ? "this word" : `these ${words.length} words`}?`, () => tview.setPick(null));
+};
 $("whoBtn").onclick = () => walk.open();
 /** The committed sentences, during a live run too (where clips can't play yet: the player or microphone is busy). */
 const whoSegments = () => (live ? live.finals : busy && !shown.live && shown.done.length > segments.length ? shown.done : segments);

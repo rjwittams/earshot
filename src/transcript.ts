@@ -149,6 +149,16 @@ export class TranscriptView {
   spk?: SpeakerUI;
   /** called after each layout */
   onLayout?: () => void;
+  /** Words were selected (dragged across, or shift-clicked from the last one clicked) while speakers are on: the
+   * first word's start, the last word's start, and where they are on screen. setPick(null) clears it. */
+  onPick?: (from: number, to: number, at: DOMRect) => void;
+  /** the selected words: the first's start and the last's (committed words only) */
+  pick: [number, number] | null = null;
+  /** the word clicked (or dragged) from */
+  anchor: number | null = null;
+  picking = false;
+  /** a drag selected words: the click it ends with doesn't seek */
+  picked = false;
   segments: Segment[] = [];
   pending: Segment[] = [];
   /** word elements by word key */
@@ -217,6 +227,7 @@ export class TranscriptView {
     this.sr = document.createElement("div");
     this.sr.className = "sr-only";
     el.append(this.sr);
+    el.addEventListener("selectstart", (e) => { if (this.picking) e.preventDefault(); }); // dragging across words picks them
     const resized = new ResizeObserver(() => { // a new width or box height (or full screen's larger type): words jump, not glide
       if (this.el.clientWidth === this.fullW && this.boxH() === this.laidBoxH) return;
       el.classList.add("still");
@@ -652,7 +663,9 @@ export class TranscriptView {
         const e = (el = document.createElement("span") as WordEl); // its fields are set next
         e._label = null;
         // the handlers read the word it shows now (an element is reused for another word)
-        e.onclick = () => { const x = e._w; if (x && !x.tent) this.onSeek?.(x.start); };
+        e.onclick = () => { const x = e._w; if (this.picked) { this.picked = false; return; } if (x && !x.tent) this.onSeek?.(x.start); };
+        e.onpointerdown = (ev) => this.pickDown(ev, e);
+        e.onpointerenter = () => this.pickOver(e);
         e.onmouseenter = () => { const x = e._w; if (x) { this.hover = [x.start, x.end]; this.paintAt(x.start); } };
         e.onmouseleave = () => { const x = e._w; this.hover = null; if (x) this.paintAt(x.start); };
         if (!before.has(w.key)) { // a new word (not one scrolled into view)
@@ -688,6 +701,7 @@ export class TranscriptView {
         el.title = w.tent ? "" : `${as ? `${as}. ` : ""}${w.start.toFixed(2)}–${w.end.toFixed(2)} s`;
       }
       el._w = w;
+      el.classList.toggle("sel", this.inPick(w));
       next.set(w.key, el);
     }
     if (jumped.length) requestAnimationFrame(() => { for (const el of jumped) el.classList.remove("jump"); });
@@ -984,6 +998,48 @@ export class TranscriptView {
   heightAt(t: number) {
     const list = this.list || [], i = lastAtOrBefore(list, t, (w) => w.start);
     return i >= 0 ? list[i].y : 0;
+  }
+
+  // ---- selecting words, to say who said them (who.ts) ----
+  inPick(w: PlacedWord) { return !!this.pick && !w.tent && w.start >= this.pick[0] && w.start <= this.pick[1]; }
+  setPick(p: [number, number] | null) {
+    this.pick = p;
+    for (const el of this.words.values()) if (el._w) el.classList.toggle("sel", this.inPick(el._w));
+  }
+  pickDown(ev: PointerEvent, e: WordEl) {
+    const x = e._w;
+    this.picked = false;
+    if (!x || x.tent || ev.button !== 0 || !this.spk?.active() || !this.onPick) return;
+    if (ev.shiftKey && this.anchor != null) { // from the word clicked last to this one
+      ev.preventDefault();
+      this.picked = true;
+      this.setPick([Math.min(this.anchor, x.start), Math.max(this.anchor, x.start)]);
+      this.pickDone();
+      return;
+    }
+    this.anchor = x.start;
+    this.picking = true;
+    this.setPick(null);
+    const up = () => { removeEventListener("pointerup", up); removeEventListener("pointercancel", up); this.picking = false; this.el.classList.remove("picking"); if (this.picked) this.pickDone(); };
+    addEventListener("pointerup", up);
+    addEventListener("pointercancel", up);
+  }
+  pickOver(e: WordEl) {
+    const x = e._w;
+    if (!this.picking || !x || x.tent || this.anchor == null) return;
+    if (x.start === this.anchor && !this.picked) return; // still on the word it started on: a click
+    this.picked = true;
+    this.el.classList.add("picking"); // no text selection meanwhile
+    getSelection()?.removeAllRanges();
+    this.setPick([Math.min(this.anchor, x.start), Math.max(this.anchor, x.start)]);
+  }
+  pickDone() {
+    const p = this.pick;
+    if (!p) return;
+    const els = [...this.words.values()].filter((el) => el._w && this.inPick(el._w)).sort((a, b) => a._w!.start - b._w!.start).map((el) => el.getBoundingClientRect());
+    if (!els.length) return;
+    const top = Math.min(...els.map((r) => r.top)), bottom = Math.max(...els.map((r) => r.bottom)), first = els[0];
+    this.onPick?.(p[0], p[1], new DOMRect(first.left, top, first.width, bottom - top));
   }
 
   setPlayhead(t: number | null) {

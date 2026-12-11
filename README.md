@@ -357,6 +357,14 @@ clear ones accepts those that are well ahead of the next suggestion (by 0.15 or 
 how far ahead decides, not the score alone, so 0.45 against 0.12 is taken and 0.55 against 0.51 is left to go
 through one at a time. A speaker named here is compared with their saved prints as well as with their voice here.
 
+**Who said these words.** When a speaker change was missed, drag across the words in the transcript (or click one
+and shift-click another) and pick who said them, or Someone new (`src/who.ts`; the design is
+`docs/mockups/speakers-next.html`). In Who's who, clicking a word in a clip splits the clip there: the rest of the
+clip goes to whoever you pick. Both use `Speakers.give`, and the voice prints move with the words: each phrase print
+the words touch leaves the speaker it was added to, and the words given, and what stays of each phrase, are printed
+again if they're a second or longer. Shorter stretches change only their labels. The people offered come closest in
+voice first when the words are long enough for a print, otherwise closest in time.
+
 In live mode a sentence is labelled once it is committed (after a 1 s pause, or 20 s), which can leave the labels
 well behind the words. So the transcript also guesses early: each finished phrase of the sentence still being spoken
 goes to the closest voice heard so far (dotted label; nobody's voice print changes), and the committed sentence's

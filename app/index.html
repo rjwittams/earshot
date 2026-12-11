@@ -154,6 +154,22 @@
     cursor: pointer; transform-origin: 0 0; }
   .tv-w:hover { background: var(--tape-soft); }
   .tv-w.now { background: var(--tape); color: var(--on-tape); }
+  .tv-w.sel { background: color-mix(in srgb, var(--tape) 22%, transparent); }
+  .tview.picking, .tview.picking * { user-select: none; -webkit-user-select: none; }
+  /* who said these words (who.ts) */
+  .who-ask { position: fixed; z-index: 20; width: max-content; max-width: min(340px, calc(100vw - 16px)); background: var(--card); color: var(--ink);
+    border: 1px solid var(--rule); border-radius: 10px; padding: 10px 12px; box-shadow: 0 8px 24px rgb(0 0 0 / .14); }
+  .who-ask h4 { margin: 0 0 8px; font-size: 13.5px; font-weight: 600; }
+  .who-ask p { margin: 8px 0 0; font-size: 12.5px; color: var(--graphite); max-width: 32ch; }
+  .who-opts { display: flex; flex-wrap: wrap; gap: 6px; }
+  .who-opts button { font: inherit; font-size: 13.5px; display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--rule); background: var(--card);
+    color: var(--ink); border-radius: 8px; padding: 4px 8px 4px 10px; cursor: pointer; }
+  .who-opts button:hover { border-color: var(--graphite); }
+  .who-opts button:focus-visible { outline: 2px solid var(--tape); outline-offset: 2px; }
+  .who-opts i { width: 9px; height: 9px; border-radius: 50%; background: var(--c, transparent); border: 1px dashed var(--graphite); }
+  .who-opts [style] i { border: 0; }
+  .who-opts small { color: var(--graphite); font-variant-numeric: tabular-nums; }
+  .who-opts kbd { font: 500 11px/1 var(--font); border: 1px solid var(--rule); border-bottom-width: 2px; border-radius: 4px; padding: 2px 4px; color: var(--graphite); }
   .tv-w.tent { color: var(--graphite); cursor: default; }
   .tv-w.voice { text-decoration: underline dotted 2px var(--c, var(--graphite)); text-underline-offset: 3px; }
   .tv-w.tent:hover { background: none; }
@@ -250,10 +266,16 @@
   .wb-ph { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--ink); display: none; }
   .wb-clips { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
   .wb-clips li { display: grid; grid-template-columns: auto 1fr auto; gap: 6px; align-items: center; font-size: 12.5px; }
-  .wb-clips q { quotes: "“" "”"; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .wb-clips q { quotes: "“" "”"; }
   .wb-clips small { color: var(--graphite); font-variant-numeric: tabular-nums; }
   .wb-cplay { width: 22px; height: 22px; border-radius: 50%; border: 1px solid var(--rule); background: var(--card); color: var(--c); cursor: pointer; display: grid; place-items: center; padding: 0; }
   .wb-cplay svg { width: 9px; height: 9px; }
+  .wb-w { font: inherit; color: inherit; background: none; border: 0; padding: 0 1px; margin: 0; border-radius: 3px; cursor: pointer; }
+  .wb-w:hover { background: var(--tape-soft); }
+  .wb-w:focus-visible { outline: 2px solid var(--tape); outline-offset: 1px; }
+  .wb-w.after { color: var(--graphite); text-decoration: line-through; }
+  .wb-w.cut::before { content: ""; display: inline-block; width: 2px; height: 1.05em; vertical-align: -2px; background: var(--tape); margin-right: 3px; }
+  .wb-tip { margin: 0; font-size: 12px; color: var(--graphite); }
   .wb-cplay.on { background: var(--c); border-color: var(--c); color: var(--card); }
   .wb-another { justify-self: start; font: inherit; font-size: 12px; border: 0; background: none; color: var(--tape); cursor: pointer; padding: 0; text-decoration: underline; }
   .wb-keys { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12.5px; color: var(--graphite); margin-top: 10px; }

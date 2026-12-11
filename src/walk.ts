@@ -25,6 +25,9 @@ export interface WalkHost {
   changed(): void;
   /** Words said by speaker `from` are now `to`'s (two speakers given one name). */
   relabel(from: number, to: number): void;
+  /** Asks who said `words` (a clip's, from where the voice changes) over `at`, and gives them to them; done says
+   * whether they were given to anyone. */
+  askWho(words: Word[], at: DOMRect, title: string, done: (given: boolean) => void): void;
 }
 
 /** A run of words by one speaker. */
@@ -35,6 +38,8 @@ const STOP = '<svg viewBox="0 0 14 14" aria-hidden="true"><rect x="3" y="3" widt
 const CLIP_S = 10, CLIPS = 3;
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+/** The words a clip plays (the start of a turn). */
+const clipWords = (t: Turn) => t.words.filter((w) => w.start < t.start + CLIP_S);
 const span = (s: number) => (s < 60 ? `${Math.max(1, Math.round(s))} s` : `${Math.round(s / 60)} min`);
 
 export class Walk {
@@ -193,12 +198,27 @@ export class Walk {
     const dur = this.host.duration() || Math.max(1, ...all.map((t) => t.end)), playable = this.host.canPlay();
     const mine = all.filter((t) => t.id === id), clips = this.clips(id, all);
     const bar = (t: Turn, other: boolean) => `<b${other ? ' class="other"' : ""} style="left:${(100 * t.start) / dur}%;width:${Math.max(0.4, (100 * (t.end - t.start)) / dur)}%"></b>`;
-    const text = (t: Turn) => { const ws = t.words.filter((w) => w.start < t.start + CLIP_S); return ws.map((w) => w.text.trim()).join(" ") + (ws.length < t.words.length ? "…" : ""); };
+    // each word a button: clicking one says the voice changes there (who.ts asks who from)
+    const text = (t: Turn, k: number) => { const ws = clipWords(t); return ws.map((w, i) => `<button type="button" class="wb-w" data-cw="${k}:${i}" title="From here, it's someone else">${esc(w.text.trim())}</button>`).join(" ") + (ws.length < t.words.length ? "…" : ""); };
     return `<div class="wb-more">
       <div class="wb-lane" role="img" aria-label="Where Speaker ${id + 1} talks in the recording">${all.filter((t) => t.id !== id).map((t) => bar(t, true)).join("")}${mine.map((t) => bar(t, false)).join("")}<span class="wb-ph"></span></div>
-      <ul class="wb-clips">${clips.map((t, k) => `<li>${playable ? `<button type="button" class="wb-cplay${this.playingId === id && this.playingClip === k ? " on" : ""}" data-clip="${k}" aria-label="Play the clip at ${clock(t.start)}">${PLAY}</button>` : ""}<q>${esc(text(t))}</q><small>${clock(t.start)}</small></li>`).join("")}</ul>
+      <ul class="wb-clips">${clips.map((t, k) => `<li>${playable ? `<button type="button" class="wb-cplay${this.playingId === id && this.playingClip === k ? " on" : ""}" data-clip="${k}" aria-label="Play the clip at ${clock(t.start)}">${PLAY}</button>` : ""}<q>${text(t, k)}</q><small>${clock(t.start)}</small></li>`).join("")}</ul>
       ${mine.length > clips.length ? `<button type="button" class="wb-another" data-another>Another clip</button>` : ""}
+      <p class="wb-tip">Two voices in a clip? Click the word where the voice changes.</p>
     </div>`;
+  }
+  /** A clip has two voices: from word button `b` on (to the end of the clip) it's someone else. Asks who. */
+  split(id: number, b: HTMLElement) {
+    const [k, i] = b.dataset.cw!.split(":").map(Number), t = (this.shown.get(id) || this.clips(id, this.turns()))[k];
+    const words = t && clipWords(t).slice(i);
+    if (!words?.length) return;
+    const q = b.closest("q")!, after = [...q.querySelectorAll<HTMLElement>(".wb-w")].slice(i);
+    for (const w of after) w.classList.add("after");
+    b.classList.add("cut");
+    const at = after.map((w) => w.getBoundingClientRect()), r = at[0];
+    this.host.askWho(words, new DOMRect(r.left, Math.min(...at.map((x) => x.top)), r.width, Math.max(...at.map((x) => x.bottom)) - Math.min(...at.map((x) => x.top))),
+      i ? `From “${words[0].text.trim()}” on, who's speaking?` : "Who's speaking in this clip?",
+      (given) => { if (!given) { for (const w of after) w.classList.remove("after"); b.classList.remove("cut"); } });
   }
   another() {
     const id = this.sel;
@@ -379,6 +399,7 @@ export class Walk {
     else if (d.play) { const id = +d.play; if (this.sel !== id) { this.sel = id; this.render(); } this.play(id, 0, true); }
     else if (d.clip && this.sel != null) this.play(this.sel, +d.clip, true, +d.clip);
     else if ("another" in d) this.another();
+    else if (d.cw && this.sel != null) this.split(this.sel, t);
     else if (d.yes) { const said = this.confirm(+d.yes); this.nextGuess(+d.yes); this.done(said ?? ""); }
     else if (d.no) { this.sel = +d.no; this.reject(+d.no); }
     else if (d.as) {

@@ -61,6 +61,8 @@ export interface Cluster {
   apart?: number[];
   /** the user put them on their own: not guessed as anyone, until named or put under someone */
   alone?: boolean;
+  /** someone new, made by hand for words given to them (not a placeholder for the next voice heard) */
+  made?: boolean;
 }
 
 /** Who was who in one recording, kept with its transcript (store.ts) so it reopens as it was left. */
@@ -437,6 +439,61 @@ export class Speakers {
     }
   }
 
+  /** Who said these words, if not who they're labelled as: `words` (one stretch, in order) are `to`'s now (null:
+   * someone new; returns who). Prints follow the words: the print of each phrase they touch leaves the speaker it
+   * was added to, and the words given, and whatever of each phrase stays behind, get prints of their own where
+   * they're long enough (MIN_PHRASE_S). Without the voice model, or for a few words, only the labels change. */
+  async give(words: readonly Word[], to: number | null, audioOf?: AudioOf) {
+    if (to == null) { this.clusters.push({ sum: new Float32Array(DIM), n: 0, made: true }); to = this.clusters.length - 1; }
+    if (!words.length || words.every((w) => w.speaker === to && !w.guess)) return to;
+    const t0 = words[0].start, t1 = words[words.length - 1].end, model = audioOf ? this.model : null;
+    const embed = (a: number, b: number) => model!.embed(audioOf!(Math.max(0, a - 0.05), b + 0.05));
+    const touched = new Set<number>([to]), keep: [number, number, number][] = []; // what stays of a phrase, and whose
+    for (let i = this.phraseSpans.length / 2 - 1; i >= 0; i--) {
+      const a = this.phraseSpans[2 * i], b = this.phraseSpans[2 * i + 1];
+      if (b <= t0 || a >= t1) continue;
+      // whose sum it went into: the label its words had (a phrase's words are labelled together)
+      const count = new Map<number, number>();
+      for (const w of words) if (w.speaker != null && w.start < b && w.end > a) count.set(w.speaker, (count.get(w.speaker) || 0) + 1);
+      const owner = [...count].sort((x, y) => y[1] - x[1])[0]?.[0];
+      if (owner == null) continue;
+      const c = this.clusters[owner];
+      if (c && b - a >= MIN_PHRASE_S) { // short phrases were kept, but not added to anyone
+        const p = this.phraseData.subarray(i * DIM, (i + 1) * DIM);
+        for (let j = 0; j < DIM; j++) c.sum[j] -= p[j];
+        if (--c.n <= 0) { c.n = 0; c.sum.fill(0); }
+        touched.add(owner);
+      }
+      this.dropPhrase(i);
+      if (t0 - a >= MIN_PHRASE_S) keep.push([a, t0, owner]);
+      if (b - t1 >= MIN_PHRASE_S) keep.push([t1, b, owner]);
+    }
+    for (const w of words) { w.speaker = to; delete w.guess; }
+    if (model) {
+      for (const [a, b, owner] of t1 - t0 >= MIN_PHRASE_S ? [...keep, [t0, t1, to]] : keep) {
+        const print = await embed(a, b), c = this.clusters[owner];
+        this.keepPrint(a, b, print);
+        for (let j = 0; j < DIM; j++) c.sum[j] += print[j];
+        c.n++;
+      }
+    }
+    for (const id of touched) { const c = this.clusters[id]; if (c && c.merged == null) this.recognise(c); }
+    this.version++;
+    return to;
+  }
+  /** How alike `print` and each speaker heard is (cosine, by id). */
+  sims(print: Float32Array) {
+    const out = new Map<number, number>();
+    this.clusters.forEach((c, i) => { if (c.n > 0 && c.merged == null) out.set(i, cosine(print, unit(c.sum))); });
+    return out;
+  }
+  /** Forget kept phrase print `i`. */
+  dropPhrase(i: number) {
+    const n = this.phraseSpans.length / 2;
+    this.phraseData.copyWithin(i * DIM, (i + 1) * DIM, n * DIM);
+    this.phraseSpans.splice(2 * i, 2);
+  }
+
   closest(print: Float32Array) { return this.nearest(print)[0]; }
   nearest(print: Float32Array): [id: number, similarity: number] {
     let best = 0, bestSim = -2;
@@ -486,7 +543,7 @@ export class Speakers {
   assign(print: Float32Array) {
     let best = -1, bestSim = -1;
     this.clusters.forEach((c, i) => { if (c.merged != null) return; const sim = cosine(print, unit(c.sum)); if (sim > bestSim) { bestSim = sim; best = i; } });
-    const empty = this.clusters.findIndex((c) => c.n === 0 && c.merged == null && !c.name && c.under == null); // a placeholder from a sentence too short to judge
+    const empty = this.clusters.findIndex((c) => c.n === 0 && c.merged == null && !c.name && c.under == null && !c.made); // a placeholder from a sentence too short to judge
     if (empty >= 0) {
       Object.assign(this.clusters[empty], { sum: Float32Array.from(print), n: 1 });
       best = empty;

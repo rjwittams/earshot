@@ -250,3 +250,55 @@ test("parts of one person are numbered after them and carry a note", async () =>
   assert.equal(a.clusters[2].note, null);
   assert.equal(a.partName(3), "Alice · 2");
 });
+
+// ---- who said these words (Speakers.give) ----
+/** One segment of `n` phrases, 2 s each, a pause between (so each is a phrase), two words a phrase. */
+function turns(n: number) {
+  const words: Word[] = [];
+  for (let i = 0; i < n; i++) words.push({ text: "so", start: i * 3, end: i * 3 + 1 }, { text: "then.", start: i * 3 + 1, end: i * 3 + 2 });
+  return [{ start: 0, end: n * 3, words }];
+}
+
+test("words given to another speaker take their print along: out of one sum, into the other's", async () => {
+  const sp = session([ALICE_MIC, ALICE_MIC, BOB, BOB]);
+  const s = turns(4);
+  await sp.label(s, audioOf);
+  assert.deepEqual(s[0].words.map((w) => w.speaker), [0, 0, 0, 0, 1, 1, 1, 1]);
+  // the second phrase was Bob, really: re-printed on the way
+  const sp2 = sp as unknown as { model: { embed: () => Promise<Float32Array> } };
+  sp2.model = { embed: async () => Float32Array.from(BOB) };
+  const to = await sp.give(s[0].words.slice(2, 4), 1, audioOf);
+  assert.equal(to, 1);
+  assert.deepEqual(s[0].words.map((w) => w.speaker), [0, 0, 1, 1, 1, 1, 1, 1]);
+  assert.equal(sp.clusters[0].n, 1);
+  assert.equal(sp.clusters[1].n, 3);
+  assert.ok(cosine(sp.clusters[0].sum, ALICE_MIC) > 0.99); // Alice's sum is Alice's alone again
+  assert.equal(sp.phraseSpans.length / 2, 4); // one print dropped, one made
+});
+
+test("half a phrase given to someone new: both halves printed again, and the new speaker isn't taken for the next voice heard", async () => {
+  const sp = session([ALICE_MIC]);
+  const s = [{ start: 0, end: 4, words: [{ text: "one", start: 0, end: 1 }, { text: "two", start: 1, end: 2 }, { text: "three", start: 2, end: 3 }, { text: "four", start: 3, end: 4 }] as Word[] }];
+  await sp.label(s, audioOf);
+  const prints = [ALICE_MIC, BOB]; // the half that stays, then the half given
+  (sp as unknown as { model: unknown }).model = { embed: async () => Float32Array.from(prints.shift()!) };
+  const to = await sp.give(s[0].words.slice(2), null, audioOf);
+  assert.equal(to, 1);
+  assert.ok(sp.clusters[1].made);
+  assert.deepEqual(s[0].words.map((w) => w.speaker), [0, 0, 1, 1]);
+  assert.equal(sp.clusters[0].n, 1);
+  assert.ok(cosine(sp.clusters[1].sum, BOB) > 0.99);
+  assert.deepEqual(sp.phraseSpans, [0, 2, 2, 4]);
+});
+
+test("a few words given to someone new change only their labels; what stays of the phrase is printed again", async () => {
+  const sp = session([ALICE_MIC, ALICE_TAB]);
+  const s = [{ start: 0, end: 2, words: [{ text: "well", start: 0, end: 1.5 }, { text: "yes.", start: 1.5, end: 2 }] as Word[] }];
+  await sp.label(s, audioOf);
+  const to = await sp.give(s[0].words.slice(1), null, audioOf); // half a second: too short for a print
+  assert.deepEqual(s[0].words.map((w) => w.speaker), [0, to]);
+  assert.equal(sp.clusters[to].n, 0);
+  assert.equal(sp.clusters[0].n, 1);
+  assert.ok(cosine(sp.clusters[0].sum, ALICE_TAB) > 0.99); // the print of what stays
+  assert.deepEqual(sp.phraseSpans, [0, 1.5]);
+});
