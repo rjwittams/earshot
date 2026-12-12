@@ -63,3 +63,49 @@ test("time saved counts sped-up cuts at a fraction and jumped ones in full", () 
   assert.ok(Math.abs(timeSaved([[0, 1]]) - 0.75) < 1e-9);
   assert.ok(Math.abs(timeSaved([[0, 3]]) - 3) < 1e-9);
 });
+
+/** A media element whose clock runs at speed(playbackRate) (() => 1: a browser that takes the rate but plays at
+ * the normal speed). */
+function fakePlayer(speed: (rate: number) => number) {
+  const el = new EventTarget() as EventTarget & Record<string, unknown>;
+  let t = 0, at = performance.now(), rate = 1;
+  const now = () => t + ((performance.now() - at) / 1000) * speed(rate);
+  Object.defineProperties(el, {
+    currentTime: { get: now, set: (v: number) => { t = v; at = performance.now(); el.dispatchEvent(new Event("seeking")); queueMicrotask(() => el.dispatchEvent(new Event("seeked"))); } },
+    playbackRate: { get: () => rate, set: (v: number) => { t = now(); at = performance.now(); rate = v; } },
+    paused: { value: false }, seeking: { value: false },
+  });
+  return el as unknown as HTMLMediaElement;
+}
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+test("where speeding up doesn't make the time go faster, short pauses are jumped over instead", async () => {
+  (globalThis as { window?: unknown }).window ??= globalThis;
+  const { PauseSkipper } = await import("../src/silence.ts");
+  const p = fakePlayer(() => 1); // takes the rate, plays at 1x
+  const s = new PauseSkipper(p, () => 1, () => []);
+  s.setEnabled(true);
+  try {
+    s.setCuts([[0.05, 1.05], [1.4, 2.4]]); // two 1 s pauses: short enough to be sped through
+    await sleep(1300);
+    assert.equal(s.noFast, true);
+    // the second pause is jumped: we're past it soon after reaching it
+    await sleep(250);
+    assert.ok(p.currentTime > 2.4, `at ${p.currentTime}`);
+  } finally { s.setEnabled(false); }
+});
+
+test("where speeding up works, short pauses are sped through", async () => {
+  (globalThis as { window?: unknown }).window ??= globalThis;
+  const { PauseSkipper } = await import("../src/silence.ts");
+  const p = fakePlayer((r) => r);
+  const s = new PauseSkipper(p, () => 1, () => []);
+  s.setEnabled(true);
+  try {
+    s.setCuts([[0.05, 1.05]]);
+    await sleep(500); // 1 s of pause at 4x: about 0.3 s
+    assert.equal(s.noFast, false);
+    assert.ok(p.currentTime > 1.05, `at ${p.currentTime}`);
+    assert.equal(p.playbackRate, 1);
+  } finally { s.setEnabled(false); }
+});

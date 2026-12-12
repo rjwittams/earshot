@@ -83,6 +83,8 @@ export function clearOfWords(from: number, to: number, words: { start: number; e
 
 /** How a cut is played: fast for short ones, a jump for long ones. */
 export const FAST = 4, JUMP_OVER = 1.5;
+/** shorter pauses aren't worth a jump where speeding up doesn't work (a seek stalls the sound briefly) */
+const MIN_JUMP = 0.3;
 
 /** Seconds a set of cuts takes off the listening time at the normal rate. */
 export function timeSaved(cuts: [number, number][]) {
@@ -99,6 +101,10 @@ export class PauseSkipper {
   private cuts: [number, number][] = [];
   private timer = 0;
   private fast = false;
+  /** where and when the sped-up stretch began (media s, performance.now() ms) */
+  private fastFrom: { t: number; at: number } | null = null;
+  /** speeding up was found not to work in this browser */
+  noFast = false;
   private player: HTMLMediaElement;
   /** the rate the listener chose */
   private baseRate: () => number;
@@ -108,6 +114,7 @@ export class PauseSkipper {
     this.player = player; this.baseRate = baseRate; this.wordsIn = wordsIn;
     for (const e of ["play", "seeked", "ratechange"]) player.addEventListener(e, () => this.tick());
     player.addEventListener("pause", () => this.stop());
+    player.addEventListener("seeking", () => { this.fastFrom = null; }); // a jump isn't speed
     player.addEventListener("emptied", () => this.stop());
   }
   enabled = false;
@@ -137,8 +144,10 @@ export class PauseSkipper {
       const part = t >= a ? clearOfWords(a, b, this.wordsIn(a - 1, b + 1)).find(([x, y]) => t >= x && t < y) : undefined;
       if (part) {
         const left = part[1] - t;
-        if (left > JUMP_OVER) { this.endFast(base); p.currentTime = part[1]; return; } // "seeked" looks again
-        if (!this.fast) { this.fast = true; p.playbackRate = Math.min(16, base * FAST); }
+        // jumped over: long pauses, and every pause where speeding up doesn't work (see endFast)
+        if (left > JUMP_OVER || (this.noFast && left > MIN_JUMP)) { this.endFast(base); p.currentTime = part[1]; return; } // "seeked" looks again
+        if (this.noFast) { wait = left / base; this.timer = window.setTimeout(() => this.tick(), Math.max(5, wait * 1000)); return; }
+        if (!this.fast) { this.fast = true; p.playbackRate = Math.min(16, base * FAST); this.fastFrom = { t, at: performance.now() }; }
         wait = left / p.playbackRate;
       } else {
         this.endFast(base);
@@ -148,6 +157,13 @@ export class PauseSkipper {
     this.timer = window.setTimeout(() => this.tick(), Math.max(5, wait * 1000));
   }
   private endFast(base: number) {
-    if (this.fast) { this.fast = false; this.player.playbackRate = base; }
+    if (!this.fast) return;
+    // Did the time actually go faster? iPad Safari takes the rate but mutes the sound and plays on at about the
+    // normal speed, so a sped-up pause is silence for as long as the pause. Then pauses are jumped over instead.
+    const f = this.fastFrom, wall = f ? (performance.now() - f.at) / 1000 : 0;
+    const moved = f ? this.player.currentTime - f.t : 0, rate = Math.min(16, base * FAST);
+    if (f && wall > 0.2 && moved >= 0 && moved < wall * (base + rate) / 2) this.noFast = true; // nearer the normal rate than the fast one
+    this.fastFrom = null;
+    this.fast = false; this.player.playbackRate = base;
   }
 }

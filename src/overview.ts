@@ -150,7 +150,9 @@ export class Overview {
     // minutes (or 10 s marks for short recordings) along the bottom
     g.fillStyle = C.muted;
     g.font = `10px ${cs.fontFamily}`;
-    const every = S > 600 ? 120 : S > 240 ? 60 : S > 60 ? 15 : 5;
+    // the smallest round step whose labels have room (the widest label and a gap) at this width
+    const room = g.measureText(clock(S)).width + 14;
+    const every = [5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200].find((e) => e * sec >= room) ?? 7200;
     for (let s = 0; s <= S; s += every) {
       const x = s * sec, label = clock(s), lw = g.measureText(label).width;
       if (x + lw > W - 2) break;
