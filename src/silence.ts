@@ -3,6 +3,8 @@
 // both work. Each long pause keeps its edges and a share of its length; the rest is played fast (short pauses) or
 // jumped over (long ones). Words, once transcribed, are never sped up: they veto any part of a pause they overlap.
 // See docs/research/silence-skipping.md for where the numbers come from.
+// The same skipper jumps over whole stretches marked to skip (ads, the theme: marks.ts), whether or not pauses are
+// being skipped. A stretch the listener seeks into on purpose plays.
 
 export interface PauseOptions {
   /** pauses shorter than this are left alone (s) */
@@ -93,6 +95,22 @@ export function timeSaved(cuts: [number, number][]) {
   return s;
 }
 
+/** The stretches to jump for marked words (each run of words of a skipped kind): from just before the run's first
+ * word to just before the next word that isn't skipped, so the pause after it goes too. `skip` says whether a word
+ * is skipped; words in order. */
+export function skipStretches(words: readonly { start: number; end: number }[], skip: (i: number) => boolean, end = Infinity): [number, number][] {
+  const out: [number, number][] = [];
+  for (let i = 0; i < words.length; i++) {
+    if (!skip(i)) continue;
+    let j = i;
+    while (j + 1 < words.length && skip(j + 1)) j++;
+    const a = Math.max(0, words[i].start - 0.05), b = j + 1 < words.length ? Math.max(words[j].end, words[j + 1].start - 0.15) : Math.min(end, words[j].end + 0.5);
+    if (b - a > 0.3) out.push([a, b]);
+    i = j;
+  }
+  return out;
+}
+
 /**
  * Drives an audio element through the cuts. It runs on timers rather than animation frames, which stop in a
  * hidden tab: a sped-up stretch left running would carry on into speech.
@@ -110,8 +128,18 @@ export class PauseSkipper {
   private baseRate: () => number;
   /** the words transcribed between two times */
   private wordsIn: (from: number, to: number) => { start: number; end: number }[];
+  /** stretches jumped over whole (ads, the theme), in order */
+  private jumps: () => readonly [number, number][] = () => [];
+  /** a jump the listener sought into: played, not jumped */
+  private allowed: [number, number] | null = null;
+  /** a seek of our own is under way */
+  private jumping = false;
   constructor(player: HTMLMediaElement, baseRate: () => number, wordsIn: (from: number, to: number) => { start: number; end: number }[]) {
     this.player = player; this.baseRate = baseRate; this.wordsIn = wordsIn;
+    player.addEventListener("seeked", () => {
+      if (!this.jumping) { const t = player.currentTime; this.allowed = this.jumps().find(([a, b]) => t >= a - 0.1 && t < b) ?? null; }
+      this.jumping = false;
+    });
     for (const e of ["play", "seeked", "ratechange"]) player.addEventListener(e, () => this.tick());
     player.addEventListener("pause", () => this.stop());
     player.addEventListener("seeking", () => { this.fastFrom = null; }); // a jump isn't speed
@@ -119,7 +147,11 @@ export class PauseSkipper {
   }
   enabled = false;
   setCuts(cuts: [number, number][]) { this.cuts = cuts; this.tick(); }
-  setEnabled(on: boolean) { this.enabled = on; if (on) this.tick(); else this.stop(); }
+  setEnabled(on: boolean) { this.enabled = on; if (on) this.tick(); else { this.stop(); this.tick(); } }
+  /** The stretches to jump over whole (read when needed: they change as marks do). */
+  setJumps(jumps: () => readonly [number, number][]) { this.jumps = jumps; this.tick(); }
+  /** Look again now (what to skip changed). */
+  refresh() { this.tick(); }
   private stop() {
     clearTimeout(this.timer);
     if (this.fast) { this.fast = false; this.player.playbackRate = this.baseRate(); }
@@ -133,8 +165,24 @@ export class PauseSkipper {
   private tick() {
     clearTimeout(this.timer);
     const p = this.player;
-    if (!this.enabled || p.paused || p.seeking || !this.cuts.length) { if (!this.enabled || p.paused) this.stop(); return; }
+    if (p.paused) { this.stop(); return; }
+    if (p.seeking) return;
     const t = p.currentTime, base = this.baseRate();
+    // marked stretches first: jumped over whole
+    const jumps = this.jumps();
+    if (this.allowed && !(t >= this.allowed[0] - 0.1 && t < this.allowed[1])) this.allowed = null;
+    let toJump = Infinity;
+    for (const j of jumps) {
+      if (j[1] <= t || j === this.allowed || (this.allowed && j[0] === this.allowed[0])) continue;
+      if (t >= j[0]) { this.endFast(base); this.jumping = true; p.currentTime = j[1]; return; } // "seeked" looks again
+      toJump = j[0] - t;
+      break;
+    }
+    if (!this.enabled || !this.cuts.length) {
+      this.stop();
+      if (toJump < Infinity) this.timer = window.setTimeout(() => this.tick(), Math.max(5, Math.min(0.25, toJump / p.playbackRate) * 1000));
+      return;
+    }
     if (this.fast && p.playbackRate !== Math.min(16, base * FAST)) this.fast = false; // the listener changed speed
     let wait = 0.25; // seconds of playing time until the next look
     const k = this.next(t);
@@ -154,6 +202,7 @@ export class PauseSkipper {
         wait = Math.min(wait, (t < a ? a - t : 0.02) / base);
       }
     } else this.endFast(base);
+    if (toJump < Infinity) wait = Math.min(wait, toJump / p.playbackRate);
     this.timer = window.setTimeout(() => this.tick(), Math.max(5, wait * 1000));
   }
   private endFast(base: number) {

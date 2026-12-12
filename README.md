@@ -271,12 +271,17 @@ last MB) and per model, language and clean or verbatim. Opening the same audio a
 with a button to transcribe it again, and a run that was interrupted carries on with the chunks it hadn't done.
 Its speakers are kept with it (who said each word, and the names given), so it reopens as you left it, even before the voice model loads. The last 40 transcripts are kept.
 
-"Skip pauses" shortens long silences as a recording plays (`src/silence.ts`). The parts it shortens are marked along the
+**Skip** (beside Play) has Pauses, Ads and Theme. Ads and Theme appear when the transcript has some (marked, or said
+by an ad reader: see Marks below), with how long they last, and are jumped over whole, from just before the first
+word to just before the next word that isn't skipped. Clicking into one plays it. Each is remembered on its own.
+
+Skip Pauses shortens long silences as a recording plays (`src/silence.ts`). The parts it shortens are marked along the
 foot of the overview waveform and shaded in the transcript's waveform strips. The pauses are found once, from the
 10 ms loudness the waveforms already use, with a threshold set from the recording's own noise floor (8 dB above it,
 at least 12 dB below speech, between −55 and −32 dBFS). A pause of 0.3 s or more keeps 0.1 s after speech, 0.07 s
 before it and a fifth of the rest, up to 0.4 s in all; what's left plays at four times the speed, or, past 1.5 s, is
-jumped over. Transcribed words veto any part of a pause they overlap, so loudness finds the pauses and the words only
+jumped over (where the browser mutes sped-up audio without speeding it up, as iPad Safari does, every pause of
+0.3 s or more is jumped over instead). Transcribed words veto any part of a pause they overlap, so loudness finds the pauses and the words only
 protect speech. It saves 3–6% on edited podcasts (Hard Fork, Mindscape, The Weekly Planet) and about a fifth on the
 Senate hearing. How other players do it, and where these numbers come from: `docs/research/silence-skipping.md`.
 

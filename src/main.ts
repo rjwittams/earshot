@@ -22,7 +22,7 @@ import type { PickerGroup } from "./picker.ts";
 import { TranscriptView } from "./transcript.ts";
 import type { ColumnWidths } from "./transcript.ts";
 import { Loudness } from "./loudness.ts";
-import { findPauses, PauseSkipper, timeSaved } from "./silence.ts";
+import { findPauses, PauseSkipper, skipStretches, timeSaved } from "./silence.ts";
 import { Speakers } from "./speakers.ts";
 import { openVoices, voicesBytes } from "./voicestore.ts";
 import { Walk } from "./walk.ts";
@@ -145,6 +145,46 @@ $<HTMLInputElement>("skipPauses").onchange = () => {
   skipper.setEnabled($<HTMLInputElement>("skipPauses").checked);
   localStorage.setItem("skipPauses", skipper.enabled ? "1" : "0");
 };
+// skipping marked stretches (marks.ts): ads (marked, or said by an ad reader) and the theme, jumped over whole
+const skipKinds = new Set(["ads", "theme"].filter((k) => localStorage.getItem(`skip-${k}`) === "1"));
+let jumpCache: { key: string; ads: [number, number][]; theme: [number, number][] } | null = null;
+/** The stretches marked as ads and as theme in the transcript now (worked out again only when something changed). */
+function markedStretches() {
+  const sp = speakers, key = `${sp ? sp.version : -1}|${segments.length}|${segments.at(-1)?.end ?? 0}|${Speakers.show}`;
+  if (jumpCache?.key === key) return jumpCache;
+  const words = sp ? segments.flatMap((s) => (s.words || []).filter((w) => !w.tent)) : [];
+  const kinds = words.map((w) => sp!.markOf(w.start, w.speaker)?.kind);
+  const end = player.duration || Infinity;
+  return (jumpCache = { key, ads: skipStretches(words, (i) => kinds[i] === "ad", end), theme: skipStretches(words, (i) => kinds[i] === "theme", end) });
+}
+skipper.setJumps(() => {
+  if (!skipKinds.size || !speakers) return [];
+  const m = markedStretches();
+  return [...(skipKinds.has("ads") ? m.ads : []), ...(skipKinds.has("theme") ? m.theme : [])].sort((a, b) => a[0] - b[0]);
+});
+/** Show the ads and theme to skip, if the recording has any, with how long they are. */
+function skipsReadout() {
+  const m = speakers && !live ? markedStretches() : { ads: [], theme: [] };
+  const show = (kind: "ads" | "theme", list: [number, number][], what: string) => {
+    const secs = list.reduce((s, [a, b]) => s + b - a, 0), mins = Math.round(secs / 60);
+    $(kind === "ads" ? "skipAdsOpt" : "skipThemeOpt").hidden = !list.length;
+    const el = $(kind === "ads" ? "adsSaved" : "themeSaved");
+    el.textContent = list.length ? `(${mins >= 1 ? `${mins} min` : `${Math.round(secs)} s`})` : "";
+    el.title = `${list.length} ${what}`;
+  };
+  show("ads", m.ads, m.ads.length === 1 ? "ad" : "ads");
+  show("theme", m.theme, m.theme.length === 1 ? "stretch of theme" : "stretches of theme");
+  skipper.refresh();
+}
+for (const [id, kind] of [["skipAds", "ads"], ["skipTheme", "theme"]] as const) {
+  const box = $<HTMLInputElement>(id);
+  box.checked = skipKinds.has(kind);
+  box.onchange = () => {
+    if (box.checked) skipKinds.add(kind); else skipKinds.delete(kind);
+    localStorage.setItem(`skip-${kind}`, box.checked ? "1" : "0");
+    skipsReadout();
+  };
+}
 /** Measure a recording's loudness, and find its pauses from that. */
 function measure(a: Float32Array | null) {
   if (!a) { skipper.setCuts([]); overview.setPauses([]); tview.setPauses([]); $("pausesSaved").textContent = ""; return; }
@@ -154,7 +194,7 @@ function measure(a: Float32Array | null) {
   overview.setPauses(cuts);
   tview.setPauses(cuts);
   const saved = timeSaved(cuts), m = Math.round(saved / 60);
-  $("pausesSaved").textContent = saved < 1 ? "" : `${m >= 1 ? `${m} min` : `${Math.round(saved)} s`} shorter`;
+  $("pausesSaved").textContent = saved < 1 ? "" : `(${m >= 1 ? `${m} min` : `${Math.round(saved)} s`})`;
   $("pausesSaved").title = `${cuts.length} pauses shortened, ${Math.round((100 * saved) / (a.length / SAMPLE_RATE))}% of the recording`;
 }
 player.addEventListener("play", () => { $("play").textContent = "Pause"; pinned = false; $("latest").hidden = true; requestAnimationFrame(follow); });
@@ -473,6 +513,7 @@ let keptKey: string | null = null, keepTimer = 0;
 function keepSpeakers() {
   clearTimeout(keepTimer);
   keepTimer = window.setTimeout(() => {
+    skipsReadout();
     if (!keptKey || !speakers || live || !segments.length) return;
     const labels: SavedSpeakers["labels"] = segments.map((s) => [s.start, s.speakersDone && s.words ? s.words.map((w) => w.speaker ?? null) : null]);
     saveSpeakers(keptKey, { state: speakers.state(), labels });
@@ -714,7 +755,8 @@ function updateButtons() {
     : pace === "live" ? "Play and transcribe" : busy ? "Transcribing…" : "Transcribe";
   $("play").hidden = !player.src || !!live;
   $("speedOpt").hidden = live ? !live.media : !(player.src || (source === "media" && pace === "live"));
-  $("pausesOpt").hidden = !player.src || !!live;
+  $("skipOpt").hidden = !player.src || !!live;
+  if (!$("skipOpt").hidden) skipsReadout();
   for (const id of ["copy", "srt", "json"]) $<HTMLButtonElement>(id).disabled = !segments.length || busy;
   $<HTMLButtonElement>("benchRun").disabled = !idle;
   $<HTMLSelectElement>("lang").disabled = $<HTMLSelectElement>("mode").disabled = !!live;

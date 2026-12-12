@@ -116,6 +116,10 @@
   #status .again, #modelStatus .again { background: none; border: 0; padding: 0; color: var(--tape); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
   .speed { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; color: var(--graphite); }
   .speed select { padding: 4px 6px; }
+  .skip { gap: 10px; }
+  .skip label { display: inline-flex; gap: 4px; align-items: center; }
+  .skip label[hidden] { display: none; }
+  .skip span { font-variant-numeric: tabular-nums; }
 
   /* transcript + readout */
   .main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 28px; margin: 22px 0 40px; align-items: start; }
@@ -557,7 +561,10 @@
       <button class="btn" id="play" hidden>Play</button>
       <label class="speed" id="speedOpt" hidden title="Playing along faster than real time, tentative text updates less often so the model keeps up">Speed
         <select id="speed"><option value="0.75">0.75×</option><option value="1">1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option><option value="3">3×</option></select></label>
-      <label class="speed" id="pausesOpt" hidden title="Shortens long silences as it plays: short ones play fast, long ones are jumped over. Words are never sped up."><input type="checkbox" id="skipPauses"> Skip pauses <span id="pausesSaved"></span></label>
+      <span class="speed skip" id="skipOpt" role="group" aria-label="Skip while playing" hidden>Skip
+        <label title="Shortens long silences as it plays: short ones play fast, long ones are jumped over. Words are never sped up."><input type="checkbox" id="skipPauses"> Pauses <span id="pausesSaved"></span></label>
+        <label id="skipAdsOpt" hidden title="Jumps over ads: stretches marked Ad, and what ad readers say. Click into one to hear it."><input type="checkbox" id="skipAds"> Ads <span id="adsSaved"></span></label>
+        <label id="skipThemeOpt" hidden title="Jumps over stretches marked Theme. Click into one to hear it."><input type="checkbox" id="skipTheme"> Theme <span id="themeSaved"></span></label></span>
       <span id="status" role="status"></span>
     </div>
   </section>

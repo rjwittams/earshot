@@ -109,3 +109,26 @@ test("where speeding up works, short pauses are sped through", async () => {
     assert.equal(p.playbackRate, 1);
   } finally { s.setEnabled(false); }
 });
+
+test("marked words become stretches to jump: each run, up to the next word that isn't skipped", async () => {
+  const { skipStretches } = await import("../src/silence.ts");
+  const w = (start: number) => ({ start, end: start + 0.4 });
+  const words = [w(0), w(1), w(2), w(3), w(4), w(10), w(11)];
+  const ad = new Set([1, 2, 3, 6]);
+  assert.deepEqual(skipStretches(words, (i) => ad.has(i), 12), [[0.95, 3.85], [10.95, 11.9]]);
+});
+
+test("marked stretches are jumped whole, with pauses off; one sought into on purpose plays", async () => {
+  (globalThis as { window?: unknown }).window ??= globalThis;
+  const { PauseSkipper } = await import("../src/silence.ts");
+  const p = fakePlayer((r) => r);
+  const s = new PauseSkipper(p, () => 1, () => []);
+  s.setJumps(() => [[0.2, 5], [6, 9]]);
+  try {
+    await sleep(400);
+    assert.ok(p.currentTime >= 5 && p.currentTime < 5.5, `at ${p.currentTime}`);
+    p.currentTime = 6.5; // the listener clicks into the second
+    await sleep(300);
+    assert.ok(p.currentTime > 6.5 && p.currentTime < 7.2, `played on, at ${p.currentTime}`);
+  } finally { s.setJumps(() => []); s.setEnabled(false); }
+});
