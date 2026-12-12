@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Earshot: hosts, guests and ads on the who's who board (mockup)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Recursive:slnt,wght,CASL,MONO@-15..0,300..900,0..1,0..1&display=swap" rel="stylesheet">
+<style>
+/* board.html's parts, plus roles */
+/* Same voice and parts as voices.html and speakers-next.html. */
+:root { color-scheme: light dark;
+  --paper: light-dark(#f1f2f4, #121417); --card: light-dark(#fff, #1a1d21); --ink: light-dark(#202326, #e8eaed);
+  --graphite: light-dark(#5f6670, #9aa1ab); --rule: light-dark(#d9dce1, #2c3036); --tape: light-dark(#2b59c3, #7fa2f0);
+  --tape-soft: light-dark(#e4ebf8, #1f2a40); --on-tape: light-dark(#fff, #0d1424); --ok: light-dark(#15803d, #5fd08a);
+  --spk0: light-dark(#2b59c3, #7fa2f0); --spk1: light-dark(#b45309, #f0a350); --spk2: light-dark(#0f766e, #4fc4b4);
+  --spk3: light-dark(#7c3aed, #b69cf5); --spk4: light-dark(#be185d, #f07fb4); --spk5: light-dark(#4d7c0f, #a3d65c);
+  --font: "Recursive", ui-sans-serif, system-ui, sans-serif; }
+* { box-sizing: border-box; min-width: 0 }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 400 15px/1.5 var(--font) }
+.wrap { max-width: 1240px; margin: 0 auto; padding: clamp(24px, 4vw, 44px) max(3vw, 14px) 64px }
+h1 { font-size: 32px; line-height: 1.1; margin: 0 0 8px; font-variation-settings: "CASL" .6 }
+.intro { color: var(--graphite); max-width: 72ch; margin: 0 0 22px }
+.intro b { color: var(--ink); font-weight: 600 }
+.btn { font: inherit; color: inherit; border: 1px solid var(--rule); background: var(--card); border-radius: 8px; padding: 6px 12px; cursor: pointer; min-height: 34px }
+.btn:hover { border-color: var(--graphite) }
+.btn.primary { background: var(--tape); border-color: var(--tape); color: var(--on-tape); font-weight: 600 }
+.btn.quiet { border-color: transparent; background: none; color: var(--graphite) }
+.btn.small { padding: 2px 10px; min-height: 28px; font-size: 13px }
+:focus-visible { outline: 2px solid var(--tape); outline-offset: 2px }
+kbd { font: 500 11.5px/1 var(--font); font-variation-settings: "MONO" 1; border: 1px solid var(--rule); border-bottom-width: 2px; border-radius: 4px; padding: 2px 5px; background: var(--card); color: var(--graphite) }
+
+/* the card (a dialog in the app) */
+.board { background: var(--card); border: 1px solid var(--rule); border-radius: 14px; padding: 16px 18px 18px; box-shadow: 0 8px 24px rgb(0 0 0 / .08) }
+.board > header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-bottom: 4px }
+.board > header h3 { margin: 0; font-size: 18px; font-variation-settings: "CASL" .6 }
+.board > header .sum { color: var(--graphite); font-size: 13.5px; margin-right: auto }
+.say { min-height: 1.6em; font-size: 13.5px; color: var(--ok); margin: 0 0 6px }
+.band { margin-top: 10px }
+.band > h4 { margin: 0 0 8px; font-size: 13px; font-weight: 500; color: var(--graphite); display: flex; gap: 8px; align-items: baseline }
+.band > h4 small { font-size: 12.5px }
+.cols { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 6px; align-items: flex-start }
+.col { flex: 0 0 236px; background: var(--paper); border: 1px solid var(--rule); border-radius: 12px; padding: 8px; display: flex; flex-direction: column; gap: 6px }
+.col.over { outline: 2px dashed var(--tape); outline-offset: 2px; background: var(--tape-soft) }
+.col.new { border-style: dashed; background: none; color: var(--graphite); align-items: center; justify-content: center; min-height: 92px; font-size: 13.5px; text-align: center }
+.head { display: grid; grid-template-columns: 1fr auto; gap: 0 8px; align-items: baseline; padding: 6px 8px; cursor: grab; border-radius: 8px; background: color-mix(in srgb, var(--c) 13%, var(--card)) }
+.head.over { background: var(--tape-soft); outline: 2px dashed var(--tape) }
+.head b { font-size: 16px; color: var(--c); font-variation-settings: "CASL" .5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.head .t { font-size: 12.5px; color: var(--graphite); font-variant-numeric: tabular-nums }
+.head .why { grid-column: 1 / -1; font-size: 12px; color: var(--graphite) }
+.head input { font: inherit; font-size: 14px; border: 1px solid var(--rule); border-radius: 6px; padding: 3px 7px; background: var(--card); color: var(--ink); width: 100% }
+.sub { font-size: 11.5px; color: var(--graphite); padding: 4px 4px 0; display: flex; justify-content: space-between }
+.spk { background: var(--card); border: 1px solid var(--rule); border-radius: 9px; padding: 6px 8px; display: grid; grid-template-columns: 28px 1fr auto; gap: 2px 8px; align-items: center; cursor: grab; font-size: 13.5px }
+.spk.guess { border-style: dashed }
+.spk.sel { border-color: var(--tape); box-shadow: 0 0 0 1px var(--tape) }
+.spk.dragging { opacity: .4 }
+.spk .play { width: 28px; height: 28px; border-radius: 50%; border: 1px solid var(--rule); background: var(--card); color: var(--ink); cursor: pointer; display: grid; place-items: center; grid-row: span 2; align-self: start }
+.spk .play.on { background: var(--c); border-color: var(--c); color: var(--on-tape) }
+.spk .nm { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.spk .meta { grid-column: 2 / 4; font-size: 12px; color: var(--graphite); font-variant-numeric: tabular-nums; margin-top: -2px }
+.spk .q { grid-column: 2 / 4; font-size: 12.5px; color: var(--graphite); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.spk .acts { display: flex; gap: 2px }
+.spk .acts button { font: inherit; border: 1px solid var(--rule); background: var(--card); color: var(--graphite); border-radius: 6px; width: 26px; height: 24px; cursor: pointer; padding: 0; font-size: 13px }
+.spk .acts .yes:hover { color: var(--ok); border-color: var(--ok) }
+.spk .acts .no:hover { color: var(--ink); border-color: var(--graphite) }
+.spk .sim { grid-column: 2 / 4; display: grid; grid-template-columns: 1fr auto; gap: 6px; align-items: center; font-size: 11.5px; color: var(--graphite); font-variant-numeric: tabular-nums }
+.spk .bar { height: 5px; background: var(--paper); border-radius: 3px; position: relative; overflow: hidden }
+.spk .bar b { position: absolute; inset: 0 auto 0 0; background: var(--c); border-radius: 3px }
+.spk.doubt .bar b { opacity: .45 }
+.keys { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12.5px; color: var(--graphite); margin-top: 12px }
+
+
+.band { border-top: 1px solid var(--rule); padding-top: 10px }
+.band:first-of-type { border-top: 0 }
+.band.over { background: var(--tape-soft); border-radius: 10px; outline: 2px dashed var(--tape) }
+.band > h4 b { color: var(--ink); font-size: 14px; font-weight: 600 }
+.band .empty { color: var(--graphite); font-size: 13px; border: 1px dashed var(--rule); border-radius: 12px; padding: 14px 16px; flex: 0 0 236px }
+.role { display: inline-flex; border: 1px solid var(--rule); border-radius: 7px; overflow: hidden; grid-column: 1 / -1; margin-top: 4px; justify-self: start }
+.role button { font: inherit; font-size: 12px; border: 0; background: var(--card); color: var(--graphite); padding: 2px 8px; cursor: pointer; min-height: 24px }
+.role button + button { border-left: 1px solid var(--rule) }
+.role button[aria-pressed="true"] { background: var(--c); color: var(--on-tape); font-weight: 600 }
+.col.ads { --c: var(--graphite); background: repeating-linear-gradient(135deg, var(--paper) 0 10px, color-mix(in srgb, var(--rule) 45%, var(--paper)) 10px 11px) }
+.col.ads .head { background: var(--card) }
+.col.ads .head b { color: var(--ink) }
+.remember { font-size: 13px; color: var(--graphite); margin: 0 0 4px }
+.remember b { color: var(--ink); font-weight: 600 }
+/* a few lines of the transcript, as they'd read with roles */
+.tx { margin-top: 22px; background: var(--card); border: 1px solid var(--rule); border-radius: 14px; padding: 14px 18px; max-width: 760px }
+.tx h3 { margin: 0 0 8px; font-size: 15px; font-variation-settings: "CASL" .5 }
+.tx p { margin: 0; padding: 6px 0; display: grid; grid-template-columns: 9.5em 1fr; gap: 12px }
+.tx .who { color: var(--c); font-weight: 600; font-size: 14px }
+.tx .who small { display: block; font-weight: 400; color: var(--graphite); font-size: 12px }
+.tx p.ad { color: var(--graphite); background: repeating-linear-gradient(135deg, transparent 0 10px, color-mix(in srgb, var(--rule) 40%, transparent) 10px 11px); border-radius: 8px; padding: 6px 8px; margin: 2px -8px }
+.tx p.ad .who { color: var(--graphite) }
+.notes { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px 28px; margin-top: 26px; color: var(--graphite); font-size: 14px }
+.notes h2 { font-size: 15px; color: var(--ink); margin: 0 0 4px; font-variation-settings: "CASL" .5 }
+.notes p { margin: 0 }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Hosts, guests and ads</h1>
+  <p class="intro">The same board, sorted by <b>role</b> instead of by known and not known. Every column still is one
+    person, named or not; its role says which band it sits in. A show can have <b>several hosts</b> and several guests.
+    <b>Ads</b> aren't people: speakers dropped there go into one pile, need no name, and their parts of the transcript are
+    marked as ads. Set a role with the buttons on a column, by dragging the column's name into a band, or with
+    <kbd>H</kbd> <kbd>G</kbd> <kbd>A</kbd> on the selected speaker. The same made-up episode as board.html: Maya and Tom
+    host, the guest is new, and there are two ad reads by voices nobody needs to name.</p>
+
+  <div class="board" id="board" aria-label="Who's who"></div>
+
+  <div class="tx" id="tx" aria-label="Transcript with roles"></div>
+
+  <div class="notes">
+    <div><h2>Remembered per show</h2><p>Hosts are kept with the show (the podcast's name, which each saved voice print
+      already records). Next episode, Maya and Tom are recognised and start in Hosts. Guests aren't carried over:
+      someone who was a guest once starts as a guest only if they're a guest on this show again.</p></div>
+    <div><h2>Role without a name</h2><p>An unknown speaker can be a guest before anyone knows their name. Naming them
+      later keeps the role. Ad voices are never saved as people; whether to remember an ad voice (the same announcer
+      every week) so it lands in Ads by itself is an open question: it's a voice print of someone you haven't named.</p></div>
+    <div><h2>What roles do</h2><p>In the transcript, a person's role shows under their name, and ad stretches are
+      hatched. Later, "skip ads" on playback uses them, and they feed the ad detector as labelled examples.</p></div>
+    <div><h2>Left out for now</h2><p>Other roles (a clip played on air, a caller, a co-host) could be added as more
+      bands; Host, Guest and Ad cover most podcasts. Not sorted yet stays at the bottom, so it's clear what's left.</p></div>
+  </div>
+</div>
+<script>
+const SPK = [
+  { id: 1, min: 21, turns: 96, q: "Welcome back to Soil and Sky, I'm Maya.", at: "maya", ok: true },
+  { id: 2, min: 18, turns: 88, q: "And I'm Tom, and this week we're talking drainage.", at: "tom", ok: true },
+  { id: 3, min: 16, turns: 41, q: "So when we bought the place, the bottom field was a pond.", at: "u1", ok: true },
+  { id: 4, min: 1.2, turns: 2, q: "This episode is brought to you by Fieldwise boots.", at: "ads", ok: true },
+  { id: 5, min: 3, turns: 12, q: "Sorry, you're breaking up a bit, can you hear me now?", at: "tom", sim: 0.58, next: 0.31, ok: false },
+  { id: 7, min: 2.5, turns: 9, q: "We tried that in the spring and it rained for a week.", at: "u1", sim: 0.62, ok: false },
+  { id: 8, min: 0.9, turns: 3, q: "Ninety-day returns at harrowandhoe dot com.", at: "u3", ok: true },
+  { id: 9, min: 0.6, turns: 3, q: "Ha, exactly.", at: "u4", ok: true },
+];
+let PEOPLE = [
+  { pid: "maya", name: "Maya", role: "host", c: "--spk0", why: "host of Soil and Sky, remembered" },
+  { pid: "tom", name: "Tom", role: "host", c: "--spk1", why: "host of Soil and Sky, remembered" },
+  { pid: "u1", name: null, role: "guest", c: "--spk2", why: "set as guest here" },
+  { pid: "u3", name: null, role: null, c: "--spk3" },
+  { pid: "u4", name: null, role: null, c: "--spk4" },
+];
+const BANDS = [["host", "Hosts"], ["guest", "Guests"], ["ad", "Ads"], [null, "Not sorted yet"]];
+const ROLE = { host: "host", guest: "guest" };
+let sel = 8, playing = null, said = "";
+const board = document.getElementById("board"), tx = document.getElementById("tx");
+const esc = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const person = (pid) => PEOPLE.find((p) => p.pid === pid);
+const members = (pid) => SPK.filter((s) => s.at === pid).sort((a, b) => b.ok - a.ok || b.min - a.min);
+const unknownN = (p) => PEOPLE.filter((x) => !x.name).indexOf(p);
+const label = (p) => (p ? p.name || `Unknown ${String.fromCharCode(65 + unknownN(p))}` : "Ad");
+const n = (k, w) => `${k} ${w}${k === 1 ? "" : "s"}`;
+const mins = (m) => (m < 1 ? `${Math.round(m * 60)} s` : `${Math.round(m)} min`);
+const PLAY = '<svg width="12" height="12" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 1.5v11l9-5.5z" fill="currentColor"/></svg>';
+const STOP = '<svg width="12" height="12" viewBox="0 0 14 14" aria-hidden="true"><rect x="3" y="3" width="8" height="8" fill="currentColor"/></svg>';
+
+function card(s, p) {
+  const guess = !s.ok;
+  return `<div class="spk${guess ? " guess" : ""}${s.id === sel ? " sel" : ""}" draggable="true" data-spk="${s.id}" style="--c:var(${p ? p.c : "--graphite"})" tabindex="-1">
+    <button class="play${playing === s.id ? " on" : ""}" data-play="${s.id}" aria-label="Play Speaker ${s.id}">${playing === s.id ? STOP : PLAY}</button>
+    <span class="nm">Speaker ${s.id}</span>
+    <span class="acts">${guess ? `<button class="yes" data-yes="${s.id}" title="Yes" aria-label="Confirm">✓</button><button class="no" data-no="${s.id}" title="No" aria-label="Reject">✕</button>` : ""}</span>
+    <span class="meta">${mins(s.min)}, ${s.turns} turns</span>
+    ${guess ? `<span class="sim"><span class="bar"><b style="width:${Math.round(s.sim * 100)}%"></b></span>${s.sim.toFixed(2)}</span>` : ""}
+    <span class="q">“${esc(s.q)}”</span></div>`;
+}
+const roleButtons = (p) => `<span class="role" role="group" aria-label="Role of ${esc(label(p))}">${[["host", "Host"], ["guest", "Guest"], ["ad", "Ad"]].map(([r, t]) =>
+  `<button data-role="${r}" data-of="${p.pid}" aria-pressed="${p.role === r}">${t}</button>`).join("")}</span>`;
+function column(p, k) {
+  const ms = members(p.pid), talk = ms.filter((s) => s.ok).reduce((t, s) => t + s.min, 0);
+  const ok = ms.filter((s) => s.ok), gs = ms.filter((s) => !s.ok);
+  return `<section class="col" data-col="${p.pid}" style="--c:var(${p.c})" aria-label="${esc(label(p))}">
+    <div class="head" draggable="true" data-head="${p.pid}" title="Drag into a band to set the role">
+      ${p.name ? `<b>${esc(p.name)}</b>` : `<input data-name="${p.pid}" placeholder="${esc(label(p))}: who is it?" aria-label="Name ${esc(label(p))}">`}
+      <span class="t">${k < 9 ? `<kbd>${k + 1}</kbd>` : ""}</span>
+      <span class="why">${[p.why, talk ? mins(talk) : ""].filter(Boolean).map(esc).join(", ")}</span>
+      ${roleButtons(p)}</div>
+    ${ok.map((s) => card(s, p)).join("")}
+    ${gs.length ? `<div class="sub"><span>Sounds like ${esc(label(p))}</span></div>` + gs.map((s) => card(s, p)).join("") : ""}
+  </section>`;
+}
+function adsPile() {
+  const ms = members("ads"), talk = ms.reduce((t, s) => t + s.min, 0);
+  return `<section class="col ads" data-col="ads" aria-label="Ads">
+    <div class="head"><b>Ad voices</b><span class="t"></span><span class="why">${ms.length} ${ms.length === 1 ? "speaker" : "speakers"}, ${mins(talk)}, no names needed</span></div>
+    ${ms.map((s) => card(s, null)).join("") || '<div class="sub">Drop speakers here</div>'}</section>`;
+}
+function render() {
+  PEOPLE = PEOPLE.filter((p) => p.name || members(p.pid).length);
+  const order = BANDS.flatMap(([r]) => PEOPLE.filter((p) => p.role === r));
+  const left = PEOPLE.filter((p) => !p.role).length;
+  board.innerHTML = `<header><h3>Who's who</h3><span class="sum">${n(PEOPLE.filter((p) => p.role === "host").length, "host")}, ${n(PEOPLE.filter((p) => p.role === "guest").length, "guest")}, ${n(members("ads").length, "ad voice")} · ${left ? `${left} not sorted yet` : "all sorted"}</span>
+      <button class="btn small">Map</button><button class="btn quiet small">Done for now</button></header>
+    <p class="remember">Soil and Sky: <b>Maya</b> and <b>Tom</b> were hosts in 3 episodes before, so they start as hosts.</p>
+    <p class="say" role="status">${esc(said)}</p>
+    ${BANDS.map(([r, t]) => {
+      const cols = r === "ad" ? adsPile() : PEOPLE.filter((p) => p.role === r).map((p) => column(p, order.indexOf(p))).join("") ||
+        `<div class="empty">${r ? `No ${t.toLowerCase()} yet: drag a column's name here` : "Everyone has a role"}</div>`;
+      return `<div class="band" data-band="${r ?? ""}"><h4><b>${t}</b>${r === "host" ? "<small>kept with the show</small>" : r === "guest" ? "<small>this episode</small>" : r === "ad" ? "<small>not people: hatched in the transcript</small>" : ""}</h4><div class="cols">${cols}</div></div>`;
+    }).join("")}
+    <div class="keys"><span><kbd>←</kbd><kbd>→</kbd><kbd>↑</kbd><kbd>↓</kbd> choose</span><span><kbd>Space</kbd> play</span><span><kbd>H</kbd> host</span><span><kbd>G</kbd> guest</span><span><kbd>A</kbd> ad</span><span><kbd>1</kbd>–<kbd>9</kbd> move to that column</span></div>`;
+  renderTx();
+}
+const LINES = [[1, "0:00", "Welcome back to Soil and Sky, I'm Maya."], [2, "0:04", "And I'm Tom, and this week we're talking drainage, with someone who learned it the hard way."],
+  [4, "0:12", "This episode is brought to you by Fieldwise boots. Waterproof to the ankle, or your money back."],
+  [3, "1:02", "So when we bought the place, the bottom field was a pond. Every winter."], [9, "1:09", "Ha, exactly."],
+  [8, "14:30", "Harrow and Hoe: hand tools that outlast you. Ninety-day returns at harrowandhoe dot com."]];
+function renderTx() {
+  tx.innerHTML = `<h3>In the transcript</h3>` + LINES.map(([id, t, text]) => {
+    const s = SPK.find((x) => x.id === id), p = person(s.at), ad = s.at === "ads" || p?.role === "ad";
+    const who = ad ? "Ad" : label(p), role = ad ? t : `${p.role ? ROLE[p.role] + ", " : ""}${t}`;
+    return `<p class="${ad ? "ad" : ""}" style="--c:var(${p ? p.c : "--graphite"})"><span class="who">${esc(who)}<small>${esc(role)}</small></span><span>${esc(text)}</span></p>`;
+  }).join("");
+}
+function setRole(pid, role, toggle = false) {
+  const p = person(pid); if (!p) return;
+  if (role === "ad") { const was = label(p); for (const s of members(pid)) { s.at = "ads"; s.ok = true; } PEOPLE = PEOPLE.filter((x) => x !== p || x.name); say(`${was} is an ad voice now.`); return; }
+  p.role = toggle && p.role === role ? null : role;
+  if (p.role) p.why = p.role === "host" ? "host of Soil and Sky" : "set as guest here";
+  say(p.role ? `${label(p)} is a ${p.role}.` : `${label(p)} has no role now.`);
+}
+function say(s) { said = s; }
+function newPerson(role) { const p = { pid: `u${Date.now()}`, name: null, role, c: ["--spk3", "--spk4", "--spk5"][PEOPLE.length % 3] }; PEOPLE.push(p); return p.pid; }
+board.addEventListener("click", (e) => {
+  const b = e.target.closest("button"); if (!b) { const c = e.target.closest("[data-spk]"); if (c) { sel = +c.dataset.spk; render(); } return; }
+  const d = b.dataset;
+  if (d.play) { playing = playing === +d.play ? null : +d.play; sel = +d.play; }
+  else if (d.role) setRole(d.of, d.role, true);
+  else if (d.yes) { const s = SPK.find((x) => x.id === +d.yes); s.ok = true; say(`Speaker ${s.id} is ${label(person(s.at))}.`); }
+  else if (d.no) { const s = SPK.find((x) => x.id === +d.no); s.at = newPerson(null); s.ok = true; say(`Speaker ${s.id} is on their own for now.`); }
+  render();
+});
+board.addEventListener("change", (e) => {
+  const i = e.target.closest("[data-name]"); if (!i || !i.value.trim()) return;
+  const p = person(i.dataset.name); p.name = i.value.trim(); say(`${p.name}${p.role ? `, still a ${p.role}` : ""}.`); render();
+});
+board.addEventListener("keydown", (e) => {
+  if (e.target.matches("input")) return;
+  const s = SPK.find((x) => x.id === sel), k = e.key.toLowerCase();
+  if (k === "h" || k === "g" || k === "a") { if (s.at === "ads") { if (k !== "a") { s.at = newPerson(k === "h" ? "host" : "guest"); say(`Speaker ${s.id} isn't an ad.`); } } else setRole(s.at, { h: "host", g: "guest", a: "ad" }[k]); }
+  else if (e.key === " ") playing = playing === sel ? null : sel;
+  else if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "ArrowLeft" || e.key === "ArrowRight") {
+    const ids = [...board.querySelectorAll("[data-spk].spk")].map((x) => +x.dataset.spk), i = ids.indexOf(sel) + (e.key === "ArrowDown" || e.key === "ArrowRight" ? 1 : -1);
+    if (ids[i] != null) sel = ids[i];
+  } else return;
+  e.preventDefault(); render(); board.querySelector(".spk.sel")?.focus();
+});
+let drag = null;
+board.addEventListener("dragstart", (e) => {
+  const h = e.target.closest?.("[data-head]"), c = e.target.closest?.("[data-spk]");
+  drag = h ? { head: h.dataset.head } : c ? { spk: +c.dataset.spk } : null;
+  e.dataTransfer.setData("text/plain", "x");
+});
+board.addEventListener("dragover", (e) => {
+  if (!drag) return;
+  const t = drag.head ? e.target.closest("[data-band]") : e.target.closest("[data-col]") || e.target.closest("[data-band]");
+  if (!t) return;
+  e.preventDefault();
+  for (const x of board.querySelectorAll(".over")) x.classList.remove("over");
+  t.classList.add("over");
+});
+board.addEventListener("drop", (e) => {
+  if (!drag) return;
+  e.preventDefault();
+  const col = e.target.closest("[data-col]"), band = e.target.closest("[data-band]");
+  if (drag.head && band) setRole(drag.head, band.dataset.band || null);
+  else if (drag.spk && col) { const s = SPK.find((x) => x.id === drag.spk); s.at = col.dataset.col; s.ok = true; say(`Speaker ${s.id} is ${col.dataset.col === "ads" ? "an ad voice" : label(person(s.at))}.`); }
+  else if (drag.spk && band) { const s = SPK.find((x) => x.id === drag.spk); s.at = band.dataset.band === "ad" ? "ads" : newPerson(band.dataset.band || null); s.ok = true; }
+  drag = null; render();
+});
+board.addEventListener("dragend", () => { drag = null; render(); });
+board.tabIndex = 0;
+render();
+</script>
+</body>
+</html>
