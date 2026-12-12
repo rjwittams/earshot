@@ -45,6 +45,8 @@ export interface SpeakerUI {
   hue?(id: number): number;
   /** a voice someone does, not their own: "Tom as a commentator" */
   voice?(id: number): string | null;
+  /** what a word (starting at t, by `speaker`) is part of: an ad, the theme, a clip (marks.ts) */
+  mark?(t: number, speaker: number | null): { kind: string; why: string } | null;
 }
 export interface TranscriptViewOptions {
   loudness: Loudness;
@@ -652,7 +654,10 @@ export class TranscriptView {
     const jumped: WordEl[] = [], before = this.keys;
     const keys = (this.keys = new Set(list.map((w) => w.key)));
     for (const [k, el] of old) if (!keys.has(k)) spare.push(el);
-    for (const w of list) {
+    const headAt = new Set((this.heads || []).map((h) => h.start));
+    const markOf = (w: PlacedWord | undefined) => (!w || w.tent || !this.spk?.active() ? null : this.spk.mark?.(w.start, w.speaker ?? null) ?? null);
+    for (let wi = 0; wi < list.length; wi++) {
+      const w = list[wi];
       if (!nearNew(w.y)) continue;
       let el = old.get(w.key);
       if (!el) {
@@ -683,7 +688,9 @@ export class TranscriptView {
       }
       // (what a speaker's words look like by who they are: their colour, and whether it's a voice they do)
       const as = w.who != null ? this.spk!.voice?.(w.who) ?? null : null, hue = w.who != null ? this.hue(w.who) : null;
-      const look = `${w.tent}|${w.lane}|${hue}|${as}|${w.sound / w.scale}|${w.to?.toFixed(0)}|${w.start}|${w.end}`;
+      // a stretch starting mid-paragraph is named over its first word (at a paragraph's start, by its head)
+      const mk = markOf(w), mkStart = !!mk && markOf(list[wi - 1])?.kind !== mk.kind && !headAt.has(w.start);
+      const look = `${w.tent}|${w.lane}|${hue}|${as}|${w.sound / w.scale}|${w.to?.toFixed(0)}|${w.start}|${w.end}|${mk?.kind}|${mk?.why}|${mkStart}`;
       if (el._look !== look) { // only what changed: a long transcript has tens of thousands of words to visit
         el._look = look;
         if (el.classList.contains("tent") && !w.tent) { // committed: its colour settles (the only colour that fades)
@@ -698,7 +705,10 @@ export class TranscriptView {
         el.style.setProperty("--sound", `${w.sound / w.scale}px`);
         el.classList.toggle("turn", w.to != null);
         if (w.to != null) el.style.setProperty("--to", `${w.to.toFixed(0)}deg`);
-        el.title = w.tent ? "" : `${as ? `${as}. ` : ""}${w.start.toFixed(2)}–${w.end.toFixed(2)} s`;
+        if (mk) el.dataset.mk = mk.kind; else delete el.dataset.mk;
+        el.classList.toggle("mk-start", mkStart);
+        const mkSaid = mk ? `${{ ad: "Ad", theme: "Theme", clip: "Clip" }[mk.kind] ?? mk.kind} (${mk.why}). ` : "";
+        el.title = w.tent ? "" : `${mkSaid}${as ? `${as}. ` : ""}${w.start.toFixed(2)}–${w.end.toFixed(2)} s`;
       }
       el._w = w;
       el.classList.toggle("sel", this.inPick(w));
@@ -783,6 +793,15 @@ export class TranscriptView {
       t.title = "Play from here";
       t.onclick = () => this.onSeek?.(i.start);
       e.append(t);
+      const mk = i.tent || !this.spk?.active() ? null : this.spk.mark?.(i.start, i.speaker);
+      if (mk) {
+        const m = document.createElement("span");
+        m.className = "tv-mk";
+        m.dataset.mk = mk.kind;
+        m.textContent = { ad: "Ad", theme: "Theme", clip: "Clip" }[mk.kind] ?? mk.kind;
+        m.title = mk.why;
+        e.append(m);
+      }
       e.style.transform = `translate(${i.x || 0}px, ${i.y}px)`;
     } else if (i.kind === "tr") {
       e = document.createElement("div");

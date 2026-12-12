@@ -154,6 +154,14 @@
     cursor: pointer; transform-origin: 0 0; }
   .tv-w:hover { background: var(--tape-soft); }
   .tv-w.now { background: var(--tape); color: var(--on-tape); }
+  /* marked stretches (marks.ts): a tint under the words, and the kind named at the start of each */
+  .tv-w[data-mk] { background: color-mix(in srgb, var(--mk) 13%, transparent); box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--mk) 55%, transparent); }
+  [data-mk="ad"] { --mk: #c8811a; }
+  [data-mk="theme"] { --mk: #8a5cc2; }
+  [data-mk="clip"] { --mk: #2f8f83; }
+  .tv-mk { font-size: 11px; font-weight: 600; color: var(--mk); border: 1px solid color-mix(in srgb, var(--mk) 55%, transparent); border-radius: 5px; padding: 0 5px; line-height: 16px; align-self: center; }
+  .tview:not([data-pace="time"]) .tv-w.mk-start::before { content: attr(data-mk); position: absolute; left: 0; bottom: 100%; font-size: 10px; line-height: 1; letter-spacing: .02em;
+    color: var(--mk); font-weight: 600; text-transform: capitalize; pointer-events: none; white-space: nowrap; }
   .tv-w.sel { background: color-mix(in srgb, var(--tape) 22%, transparent); }
   .tview.picking, .tview.picking * { user-select: none; -webkit-user-select: none; }
   /* who said these words (who.ts) */
@@ -161,6 +169,10 @@
     border: 1px solid var(--rule); border-radius: 10px; padding: 10px 12px; box-shadow: 0 8px 24px rgb(0 0 0 / .14); }
   .who-ask h4 { margin: 0 0 8px; font-size: 13.5px; font-weight: 600; }
   .who-ask p { margin: 8px 0 0; font-size: 12.5px; color: var(--graphite); max-width: 32ch; }
+  .who-marks { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--rule); font-size: 12.5px; color: var(--graphite); }
+  .who-marks button { font: inherit; font-size: 12.5px; border: 1px solid var(--rule); background: var(--card); color: var(--ink); border-radius: 7px; padding: 3px 9px; cursor: pointer; }
+  .who-marks button[aria-pressed="true"] { border-color: var(--ink); font-weight: 600; }
+  .who-marks button:focus-visible { outline: 2px solid var(--tape); outline-offset: 2px; }
   .who-opts { display: flex; flex-wrap: wrap; gap: 6px; }
   .who-opts button { font: inherit; font-size: 13.5px; display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--rule); background: var(--card);
     color: var(--ink); border-radius: 8px; padding: 4px 8px 4px 10px; cursor: pointer; }

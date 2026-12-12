@@ -27,6 +27,7 @@ import { Speakers } from "./speakers.ts";
 import { openVoices, voicesBytes } from "./voicestore.ts";
 import { Walk } from "./walk.ts";
 import { askWho, whoFor } from "./who.ts";
+import type { MarkKind } from "./marks.ts";
 import type { AudioOf, SeedVoice, SpeakerSegment } from "./speakers.ts";
 import { labelled } from "./words.ts";
 import type { Segment, Word } from "./types.ts";
@@ -249,6 +250,7 @@ const spkUI = { // what the views need to show speakers
   who: (id: number) => speakers?.who(id) ?? id,
   hue: (id: number) => speakers?.personOf(id) ?? id,
   voice: (id: number) => (speakers?.clusters[id]?.as === "voice" ? speakers.nameOf(id) : null),
+  mark: (t: number, speaker: number | null) => speakers?.markOf(t, speaker) ?? null,
 };
 tview.spk = spkUI;
 function chip(id: number) {
@@ -341,7 +343,7 @@ function giveWords(words: Word[], to: number | null) {
   return labelling;
 }
 /** Asks who said `words` over `at` (in `host`: the page, or the dialog it's asked from), and gives them to them. */
-async function askWhoSaid(words: Word[], at: DOMRect, host: HTMLElement, title: string, done?: (given: boolean) => void) {
+async function askWhoSaid(words: Word[], at: DOMRect, host: HTMLElement, title: string, done?: (given: boolean) => void, markable = false) {
   const sp = speakers;
   if (!sp || !words.length) return done?.(false);
   const options = await whoFor(sp, words, whoSegments(), audioNow());
@@ -351,11 +353,16 @@ async function askWhoSaid(words: Word[], at: DOMRect, host: HTMLElement, title: 
     note: long ? "Their voice print goes with them." : "Too short for a voice print: only the label changes.",
     pick: (id) => { giveWords(words, id); done?.(true); },
     cancel: () => done?.(false),
+    // what the words are: the most common mark among them
+    marks: markable ? {
+      now: (() => { const n = new Map<string, number>(); for (const w of words) { const k = sp.markOf(w.start, w.speaker)?.kind ?? "talk"; n.set(k, (n.get(k) || 0) + 1); } return [...n].sort((a, b) => b[1] - a[1])[0][0] as MarkKind; })(),
+      pick: (kind) => { sp.mark(words[0].start, words[words.length - 1].end, kind); tview.refresh(); keepSpeakers(); },
+    } : undefined,
   });
 }
 tview.onPick = (from, to, at) => {
   const words = whoSegments().flatMap((s) => (s.words || []).filter((w) => !w.tent && w.start >= from && w.start <= to));
-  askWhoSaid(words, at, document.body, `Who said ${words.length === 1 ? "this word" : `these ${words.length} words`}?`, () => tview.setPick(null));
+  askWhoSaid(words, at, document.body, `Who said ${words.length === 1 ? "this word" : `these ${words.length} words`}?`, () => tview.setPick(null), true);
 };
 $("whoBtn").onclick = () => walk.open();
 /** The committed sentences, during a live run too (where clips can't play yet: the player or microphone is busy). */

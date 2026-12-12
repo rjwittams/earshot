@@ -2,8 +2,10 @@
 // The transcript asks it for words selected by dragging across them; Who's who asks it for a clip's words from the
 // one clicked on (the voice changes there). Either way the answer goes to Speakers.give, which moves the words'
 // prints with them.
+// Below, "What is this?" marks the same words as talk, an ad, the theme or a clip instead (marks.ts).
 
 import type { AudioOf, Speakers } from "./speakers.ts";
+import { MARK_NAME, type MarkKind } from "./marks.ts";
 import type { Segment, Word } from "./types.ts";
 
 export interface WhoOption {
@@ -25,6 +27,8 @@ export interface WhoAsk {
   pick(id: number | null): void;
   /** closed without an answer */
   cancel?(): void;
+  /** what the words are marked as now, and marking them (instead of saying who said them) */
+  marks?: { now: MarkKind | null; pick(kind: MarkKind): void };
 }
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -40,7 +44,7 @@ export function askWho(host: HTMLElement, at: DOMRect, ask: WhoAsk) {
   box.setAttribute("role", "dialog");
   box.setAttribute("aria-label", ask.title);
   const people = ask.options.filter((o) => o.id != null);
-  box.innerHTML = `<h4>${esc(ask.title)}</h4><div class="who-opts">${people.map((o, k) => `<button type="button" data-k="${k}"${o.hue != null ? ` style="--c:var(--spk${o.hue % 6})"` : ""}><i></i>${esc(o.label)}${o.now ? " <small>(now)</small>" : o.sim != null ? ` <small>${o.sim.toFixed(2)}</small>` : ""}${k < 9 ? `<kbd>${k + 1}</kbd>` : ""}</button>`).join("")}<button type="button" data-new>Someone new<kbd>N</kbd></button></div>${ask.note ? `<p>${esc(ask.note)}</p>` : ""}`;
+  box.innerHTML = `<h4>${esc(ask.title)}</h4><div class="who-opts">${people.map((o, k) => `<button type="button" data-k="${k}"${o.hue != null ? ` style="--c:var(--spk${o.hue % 6})"` : ""}><i></i>${esc(o.label)}${o.now ? " <small>(now)</small>" : o.sim != null ? ` <small>${o.sim.toFixed(2)}</small>` : ""}${k < 9 ? `<kbd>${k + 1}</kbd>` : ""}</button>`).join("")}<button type="button" data-new>Someone new<kbd>N</kbd></button></div>${ask.note ? `<p>${esc(ask.note)}</p>` : ""}${ask.marks ? `<div class="who-marks" role="group" aria-label="What is this?">What is this?${(["talk", "ad", "theme", "clip"] as MarkKind[]).map((k) => `<button type="button" data-mark="${k}" aria-pressed="${(ask.marks!.now ?? "talk") === k}">${MARK_NAME[k]}</button>`).join("")}</div>` : ""}`;
   box.style.visibility = "hidden";
   host.append(box);
   const h = box.offsetHeight, w = box.offsetWidth, vw = document.documentElement.clientWidth;
@@ -72,7 +76,8 @@ export function askWho(host: HTMLElement, at: DOMRect, ask: WhoAsk) {
   const outside = (e: PointerEvent) => { if (!box.contains(e.target as Node)) close(); };
   box.addEventListener("click", (e) => {
     const b = (e.target as Element).closest<HTMLButtonElement>("button");
-    if (b) close(b.dataset.k != null ? people[+b.dataset.k].id : null);
+    if (b?.dataset.mark) { close(); ask.marks?.pick(b.dataset.mark as MarkKind); }
+    else if (b) close(b.dataset.k != null ? people[+b.dataset.k].id : null);
   });
   addEventListener("keydown", key, true);
   setTimeout(() => addEventListener("pointerdown", outside, true)); // not the click that opened it

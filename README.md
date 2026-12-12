@@ -366,6 +366,13 @@ one with no name is saved as "Ad voice 1" and so on, so they're recognised elsew
 only. The same person can host one show and read ads on another: on a show they host, host wins. Taking a role off
 forgets it. Roles are kept with the saved voices and go when the voice is forgotten.
 
+**Marks** say what is playing rather than who is speaking (`src/marks.ts`): select words in the transcript as
+for Who said these words, and the box's What is this? row marks them as Talk, Ad, Theme or Clip (a news report or a
+voicemail played in the show). A host reading a sponsor's message is a host doing an ad. What an ad reader says is
+an ad without marking it; Talk over their words says it isn't. Marked words are tinted, and the kind is named at the
+start of each stretch. Marks are kept with the recording's speakers, so they reopen with the transcript. Not yet:
+marking a stretch with no words (theme music), or suggesting marks from an ad detector or a fingerprint of the theme.
+
 **Who said these words.** When a speaker change was missed, drag across the words in the transcript (or click one
 and shift-click another) and pick who said them, or Someone new (`src/who.ts`; the design is
 `docs/mockups/speakers-next.html`). In Who's who, clicking a word in a clip splits the clip there: the rest of the

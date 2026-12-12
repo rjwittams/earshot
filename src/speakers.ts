@@ -24,6 +24,7 @@
 // in the same recording score above 0.42 about 0.6% of the time; for names across recordings, 0.5 (0.25%).
 
 import type { Segment, VoiceEmbedder, Word } from "./types.ts";
+import { markAt, markRange, type Mark, type MarkAt, type MarkKind } from "./marks.ts";
 import { acts as savedActs, roles as savedRoles, saveVoices, voices as savedVoices } from "./voicestore.ts";
 
 /** A saved voice print and how many phrases are behind it; key: the recording-and-speaker it was first saved from. */
@@ -79,6 +80,8 @@ export interface SpeakerState {
   lastSpeaker: number | null;
   /** each phrase's voice print (kept since Dec 2026) */
   phrases?: PhrasePrints;
+  /** stretches marked by hand as ads, theme, clips or talk (marks.ts) */
+  marks?: Mark[];
 }
 /** The voice print of every phrase that got one, packed: spans [t0, t1, t0, t1, ...] (s), prints DIM floats each,
  * in the same order. Who said a phrase is read from its words, which can be corrected after. */
@@ -127,10 +130,12 @@ export class Speakers {
   /** every phrase's print, for regrouping, splitting and the map; prints grow by doubling */
   phraseSpans!: number[];
   phraseData!: Float32Array;
-  reset() { this.phraseSpans = []; this.phraseData = new Float32Array(0); this.clusters = []; this.version = 0; this.lastSpeaker = null; this.guesses = []; this.guessStats = { agree: 0, total: 0 }; }
+  /** stretches marked by hand (marks.ts) */
+  marks: Mark[] = [];
+  reset() { this.marks = []; this.phraseSpans = []; this.phraseData = new Float32Array(0); this.clusters = []; this.version = 0; this.lastSpeaker = null; this.guesses = []; this.guessStats = { agree: 0, total: 0 }; }
   /** Who is who now, to keep with the transcript. */
   state(): SpeakerState {
-    return { clusters: this.clusters.map((c) => ({ ...c, sum: Array.from(c.sum) })), lastSpeaker: this.lastSpeaker, phrases: this.phrasePrints() };
+    return { clusters: this.clusters.map((c) => ({ ...c, sum: Array.from(c.sum) })), lastSpeaker: this.lastSpeaker, phrases: this.phrasePrints(), marks: this.marks.map((m) => ({ ...m })) };
   }
   /** The prints of the phrases labelled so far (a copy). */
   phrasePrints(): PhrasePrints { return { spans: [...this.phraseSpans], prints: this.phraseData.slice(0, (this.phraseSpans.length / 2) * DIM) }; }
@@ -146,6 +151,7 @@ export class Speakers {
     this.reset();
     this.clusters = st.clusters.map((c) => ({ ...c, sum: Float32Array.from(c.sum) }));
     this.lastSpeaker = st.lastSpeaker;
+    this.marks = (st.marks || []).map((m) => ({ ...m }));
     if (st.phrases) { this.phraseSpans = [...st.phrases.spans]; this.phraseData = Float32Array.from(st.phrases.prints); }
     this.version++;
   }
@@ -257,6 +263,14 @@ export class Speakers {
     for (const c of this.clusters) if (c.merged == null && c.under == null && c.name === name) c.role = role ?? "none";
     Speakers.rememberRole(name, role);
     this.version++;
+  }
+  /** Marks start-end (s: the first word's start to the last word's end) as `kind`. */
+  mark(start: number, end: number, kind: MarkKind) { this.marks = markRange(this.marks, start, end, kind); this.version++; }
+  /** What a word (starting at t, said by `speaker`) is part of: a hand mark, else an ad if an ad reader said it. */
+  markOf(t: number, speaker: number | null | undefined): MarkAt | null {
+    const m = markAt(this.marks, t);
+    if (m) return m.kind === "talk" ? null : { kind: m.kind, why: "marked by hand" };
+    return speaker != null && this.roleOf(speaker) === "ad" ? { kind: "ad", why: `${this.nameOf(this.personOf(speaker))} reads ads` } : null;
   }
   /** Whether a speaker has a name of their own (not "Speaker N", nor someone else's they're under). */
   named(id: number) { const c = this.clusters[id]; return !!c?.name && c.under == null; }
