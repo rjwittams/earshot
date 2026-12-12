@@ -91,8 +91,20 @@ kbd { font: 500 11.5px/1 var(--font); font-variation-settings: "MONO" 1; border:
 .tx p { margin: 0; padding: 6px 0; display: grid; grid-template-columns: 9.5em 1fr; gap: 12px }
 .tx .who { color: var(--c); font-weight: 600; font-size: 14px }
 .tx .who small { display: block; font-weight: 400; color: var(--graphite); font-size: 12px }
-.tx p.ad { color: var(--graphite); background: repeating-linear-gradient(135deg, transparent 0 10px, color-mix(in srgb, var(--rule) 40%, transparent) 10px 11px); border-radius: 8px; padding: 6px 8px; margin: 2px -8px }
-.tx p.ad .who { color: var(--graphite) }
+.tx .hint { display: block; color: var(--graphite); font-size: 13px; padding: 0 0 6px }
+.tx p[data-line] { cursor: pointer; border-radius: 8px; padding: 6px 8px; margin: 2px -8px }
+.tx p[data-line]:hover { background: var(--paper) }
+.tx p.on { box-shadow: inset 0 0 0 1.5px var(--tape) }
+.tx p.k-ad, .tx p.k-theme, .tx p.k-clip { background: repeating-linear-gradient(135deg, transparent 0 10px, color-mix(in srgb, var(--rule) 45%, transparent) 10px 11px) }
+.tx p.k-ad > span:last-child, .tx p.k-theme > span:last-child { color: var(--graphite) }
+.tx p.maybe { background: repeating-linear-gradient(135deg, transparent 0 10px, color-mix(in srgb, var(--rule) 22%, transparent) 10px 11px) }
+.tx .kind { font-size: 11.5px; font-weight: 600; border: 1px solid var(--graphite); color: var(--graphite); border-radius: 5px; padding: 0 5px; margin-right: 4px }
+.tx .maybe .kind { border-style: dashed }
+.tx .how { display: block; font-size: 12px; color: var(--graphite) }
+.markbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; color: var(--graphite); margin: 4px 0 8px calc(9.5em + 12px) }
+.markbar button { font: inherit; font-size: 12.5px; border: 1px solid var(--rule); background: var(--card); color: var(--ink); border-radius: 7px; padding: 2px 10px; cursor: pointer; min-height: 26px }
+.markbar button[aria-pressed="true"] { background: var(--tape); border-color: var(--tape); color: var(--on-tape) }
+.markbar .q2 { width: 100% }
 .notes { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px 28px; margin-top: 26px; color: var(--graphite); font-size: 14px }
 .notes h2 { font-size: 15px; color: var(--ink); margin: 0 0 4px; font-variation-settings: "CASL" .5 }
 .notes p { margin: 0 }
@@ -101,49 +113,54 @@ kbd { font: 500 11.5px/1 var(--font); font-variation-settings: "MONO" 1; border:
 <body>
 <div class="wrap">
   <h1>Hosts, guests and ads</h1>
-  <p class="intro">The same board, sorted by <b>role</b> instead of by known and not known. Every column still is one
-    person, named or not; its role says which band it sits in. A show can have <b>several hosts</b> and several guests.
-    <b>Ads</b> aren't people: speakers dropped there go into one pile, need no name, and their parts of the transcript are
-    marked as ads. Set a role with the buttons on a column, by dragging the column's name into a band, or with
-    <kbd>H</kbd> <kbd>G</kbd> <kbd>A</kbd> on the selected speaker. The same made-up episode as board.html: Maya and Tom
-    host, the guest is new, and there are two ad reads by voices nobody needs to name.</p>
+  <p class="intro">Two questions, kept apart. <b>Who is speaking</b> is about voices: the board, sorted by each person's
+    <b>role on this show</b> (several hosts are fine, and the same person can host one show and read ads on another).
+    <b>What is playing</b> is about stretches of time: talk, an ad, the theme, a clip played on air. It's marked in the
+    transcript, and a host reading a sponsor segment is a host (who) doing an ad (what). Roles only suggest marks: an ad
+    reader's turns are ads unless you say otherwise. Set a role with the buttons on a column, by dragging the column's
+    name into a band, or with <kbd>H</kbd> <kbd>G</kbd> <kbd>A</kbd>. The same made-up episode as board.html.</p>
 
   <div class="board" id="board" aria-label="Who's who"></div>
 
   <div class="tx" id="tx" aria-label="Transcript with roles"></div>
 
   <div class="notes">
-    <div><h2>Remembered per show</h2><p>Hosts are kept with the show (the podcast's name, which each saved voice print
-      already records). Next episode, Maya and Tom are recognised and start in Hosts. Guests aren't carried over:
-      someone who was a guest once starts as a guest only if they're a guest on this show again.</p></div>
-    <div><h2>Role without a name</h2><p>An unknown speaker can be a guest before anyone knows their name. Naming them
-      later keeps the role. Ad voices are never saved as people; whether to remember an ad voice (the same announcer
-      every week) so it lands in Ads by itself is an open question: it's a voice print of someone you haven't named.</p></div>
-    <div><h2>What roles do</h2><p>In the transcript, a person's role shows under their name, and ad stretches are
-      hatched. Later, "skip ads" on playback uses them, and they feed the ad detector as labelled examples.</p></div>
-    <div><h2>Left out for now</h2><p>Other roles (a clip played on air, a caller, a co-host) could be added as more
-      bands; Host, Guest and Ad cover most podcasts. Not sorted yet stays at the bottom, so it's clear what's left.</p></div>
-  </div>
+    <div><h2>Remembered where they belong</h2><p>A role is kept with the person and the show (each voice print records
+      its show). Maya is a host of Soil and Sky; heard on another show, she starts with no role there. Ad readers are kept
+      across shows, since the same voices read ads on many podcasts: one pool of ad voices, which could be shared more
+      widely later.</p></div>
+    <div><h2>Marks are on time, not people</h2><p>A mark covers the words selected, whoever says them: Maya's sponsor
+      read is an ad, Tom playing a forecast is a clip. Marks come from you, from an ad reader speaking, or as
+      suggestions (dashed) from the ad detector and from music heard at the same place in earlier episodes. A voice
+      heard only inside marked stretches (the forecaster in Tom's clip) needs no role: it can drop off the board.</p></div>
+    <div><h2>Theme songs</h2><p>Music with no words has no speaker, so it never reaches the board. It's a stretch with
+      no words in the transcript, marked Theme. Next episode the same music is recognised by its sound (a fingerprint
+      of the audio, not a voice print) and marked by itself.</p></div>
+    <div><h2>What marks do</h2><p>They're hatched in the transcript and on the waveform; playback can skip ads and the
+      theme; and every mark is a labelled example for the ad detector.</p></div>
+  
+</div>
 </div>
 <script>
 const SPK = [
   { id: 1, min: 21, turns: 96, q: "Welcome back to Soil and Sky, I'm Maya.", at: "maya", ok: true },
   { id: 2, min: 18, turns: 88, q: "And I'm Tom, and this week we're talking drainage.", at: "tom", ok: true },
   { id: 3, min: 16, turns: 41, q: "So when we bought the place, the bottom field was a pond.", at: "u1", ok: true },
-  { id: 4, min: 1.2, turns: 2, q: "This episode is brought to you by Fieldwise boots.", at: "ads", ok: true },
+  { id: 4, min: 1.2, turns: 2, q: "This episode is brought to you by Fieldwise boots.", at: "a1", ok: true },
   { id: 5, min: 3, turns: 12, q: "Sorry, you're breaking up a bit, can you hear me now?", at: "tom", sim: 0.58, next: 0.31, ok: false },
   { id: 7, min: 2.5, turns: 9, q: "We tried that in the spring and it rained for a week.", at: "u1", sim: 0.62, ok: false },
-  { id: 8, min: 0.9, turns: 3, q: "Ninety-day returns at harrowandhoe dot com.", at: "u3", ok: true },
+  { id: 8, min: 0.2, turns: 1, q: "The Met Office has issued a yellow warning for rain.", at: "u3", ok: true },
   { id: 9, min: 0.6, turns: 3, q: "Ha, exactly.", at: "u4", ok: true },
 ];
 let PEOPLE = [
   { pid: "maya", name: "Maya", role: "host", c: "--spk0", why: "host of Soil and Sky, remembered" },
   { pid: "tom", name: "Tom", role: "host", c: "--spk1", why: "host of Soil and Sky, remembered" },
   { pid: "u1", name: null, role: "guest", c: "--spk2", why: "set as guest here" },
+  { pid: "a1", name: null, role: "ad", c: "--spk5", why: "read ads on 2 other shows" },
   { pid: "u3", name: null, role: null, c: "--spk3" },
   { pid: "u4", name: null, role: null, c: "--spk4" },
 ];
-const BANDS = [["host", "Hosts"], ["guest", "Guests"], ["ad", "Ads"], [null, "Not sorted yet"]];
+const BANDS = [["host", "Hosts"], ["guest", "Guests"], ["ad", "Ad readers"], [null, "Not sorted yet"]];
 const ROLE = { host: "host", guest: "guest" };
 let sel = 8, playing = null, said = "";
 const board = document.getElementById("board"), tx = document.getElementById("tx");
@@ -182,45 +199,67 @@ function column(p, k) {
     ${gs.length ? `<div class="sub"><span>Sounds like ${esc(label(p))}</span></div>` + gs.map((s) => card(s, p)).join("") : ""}
   </section>`;
 }
-function adsPile() {
-  const ms = members("ads"), talk = ms.reduce((t, s) => t + s.min, 0);
-  return `<section class="col ads" data-col="ads" aria-label="Ads">
-    <div class="head"><b>Ad voices</b><span class="t"></span><span class="why">${ms.length} ${ms.length === 1 ? "speaker" : "speakers"}, ${mins(talk)}, no names needed</span></div>
-    ${ms.map((s) => card(s, null)).join("") || '<div class="sub">Drop speakers here</div>'}</section>`;
-}
 function render() {
   PEOPLE = PEOPLE.filter((p) => p.name || members(p.pid).length);
   const order = BANDS.flatMap(([r]) => PEOPLE.filter((p) => p.role === r));
   const left = PEOPLE.filter((p) => !p.role).length;
-  board.innerHTML = `<header><h3>Who's who</h3><span class="sum">${n(PEOPLE.filter((p) => p.role === "host").length, "host")}, ${n(PEOPLE.filter((p) => p.role === "guest").length, "guest")}, ${n(members("ads").length, "ad voice")} · ${left ? `${left} not sorted yet` : "all sorted"}</span>
+  board.innerHTML = `<header><h3>Who's who</h3><span class="sum">${n(PEOPLE.filter((p) => p.role === "host").length, "host")}, ${n(PEOPLE.filter((p) => p.role === "guest").length, "guest")}, ${n(PEOPLE.filter((p) => p.role === "ad").length, "ad reader")} · ${left ? `${left} not sorted yet` : "all sorted"}</span>
       <button class="btn small">Map</button><button class="btn quiet small">Done for now</button></header>
     <p class="remember">Soil and Sky: <b>Maya</b> and <b>Tom</b> were hosts in 3 episodes before, so they start as hosts.</p>
     <p class="say" role="status">${esc(said)}</p>
     ${BANDS.map(([r, t]) => {
-      const cols = r === "ad" ? adsPile() : PEOPLE.filter((p) => p.role === r).map((p) => column(p, order.indexOf(p))).join("") ||
+      const cols = PEOPLE.filter((p) => p.role === r).map((p) => column(p, order.indexOf(p))).join("") ||
         `<div class="empty">${r ? `No ${t.toLowerCase()} yet: drag a column's name here` : "Everyone has a role"}</div>`;
-      return `<div class="band" data-band="${r ?? ""}"><h4><b>${t}</b>${r === "host" ? "<small>kept with the show</small>" : r === "guest" ? "<small>this episode</small>" : r === "ad" ? "<small>not people: hatched in the transcript</small>" : ""}</h4><div class="cols">${cols}</div></div>`;
+      return `<div class="band" data-band="${r ?? ""}"><h4><b>${t}</b>${r === "host" ? "<small>kept with the show</small>" : r === "guest" ? "<small>this episode</small>" : r === "ad" ? "<small>kept across shows: what they say is marked as an ad</small>" : ""}</h4><div class="cols">${cols}</div></div>`;
     }).join("")}
     <div class="keys"><span><kbd>←</kbd><kbd>→</kbd><kbd>↑</kbd><kbd>↓</kbd> choose</span><span><kbd>Space</kbd> play</span><span><kbd>H</kbd> host</span><span><kbd>G</kbd> guest</span><span><kbd>A</kbd> ad</span><span><kbd>1</kbd>–<kbd>9</kbd> move to that column</span></div>`;
   renderTx();
 }
-const LINES = [[1, "0:00", "Welcome back to Soil and Sky, I'm Maya."], [2, "0:04", "And I'm Tom, and this week we're talking drainage, with someone who learned it the hard way."],
-  [4, "0:12", "This episode is brought to you by Fieldwise boots. Waterproof to the ankle, or your money back."],
-  [3, "1:02", "So when we bought the place, the bottom field was a pond. Every winter."], [9, "1:09", "Ha, exactly."],
-  [8, "14:30", "Harrow and Hoe: hand tools that outlast you. Ninety-day returns at harrowandhoe dot com."]];
-function renderTx() {
-  tx.innerHTML = `<h3>In the transcript</h3>` + LINES.map(([id, t, text]) => {
-    const s = SPK.find((x) => x.id === id), p = person(s.at), ad = s.at === "ads" || p?.role === "ad";
-    const who = ad ? "Ad" : label(p), role = ad ? t : `${p.role ? ROLE[p.role] + ", " : ""}${t}`;
-    return `<p class="${ad ? "ad" : ""}" style="--c:var(${p ? p.c : "--graphite"})"><span class="who">${esc(who)}<small>${esc(role)}</small></span><span>${esc(text)}</span></p>`;
-  }).join("");
+// what's playing, by stretch: talk (unmarked), an ad, the theme, a clip played on air. A mark is set by hand, or
+// follows from who speaks (an ad reader's turns), or is a suggestion (the theme heard before, the ad detector)
+const KINDS = { ad: "Ad", theme: "Theme", clip: "Clip" };
+const LINES = [
+  { t: "0:00", text: "♪ 14 s of music, no words", mark: { kind: "theme", how: "the same music opened the last 3 episodes", sure: true } },
+  { id: 1, t: "0:14", text: "Welcome back to Soil and Sky, I'm Maya." },
+  { id: 2, t: "0:18", text: "And I'm Tom, and this week we're talking drainage, with someone who learned it the hard way." },
+  { id: 4, t: "0:26", text: "This episode is brought to you by Fieldwise boots. Waterproof to the ankle, or your money back." },
+  { id: 1, t: "0:58", text: "And it's supported by Harrow and Hoe. Honestly, I've had their trowel for six years and it's the one thing in the shed I'd save in a fire.", mark: { kind: "ad", how: "sounds like a sponsor read (ad detector)", sure: false } },
+  { id: 3, t: "1:30", text: "So when we bought the place, the bottom field was a pond. Every winter." },
+  { id: 9, t: "1:37", text: "Ha, exactly." },
+  { id: 2, t: "9:05", text: "Listen to this, from the forecast this morning:" },
+  { id: 8, t: "9:08", text: "The Met Office has issued a yellow warning for rain across the south-west.", mark: { kind: "clip", how: "marked by hand", sure: true } },
+];
+let selLine = 4;
+function kindOf(l) {
+  if (l.mark) return l.mark.kind === "talk" ? null : l.mark;
+  const s = SPK.find((x) => x.id === l.id), p = s && person(s.at);
+  return p?.role === "ad" ? { kind: "ad", how: `${label(p)} reads ads`, sure: true } : null;
 }
+function renderTx() {
+  tx.innerHTML = `<h3>In the transcript</h3>
+    <p class="hint">Click a paragraph (in the app: drag across words, as for <i>who said these words</i>) to say what it is.</p>` +
+    LINES.map((l, i) => {
+      const s = SPK.find((x) => x.id === l.id), p = s && person(s.at), m = kindOf(l);
+      const role = p?.role ? { host: "host", guest: "guest", ad: "ad reader" }[p.role] : "";
+      return `<p class="${m ? `k-${m.kind}${m.sure ? "" : " maybe"}` : ""}${i === selLine ? " on" : ""}" data-line="${i}" style="--c:var(${p ? p.c : "--graphite"})">
+        <span class="who">${esc(p ? label(p) : "")}<small>${esc([role, l.t].filter(Boolean).join(", "))}</small></span>
+        <span>${m ? `<span class="kind">${KINDS[m.kind]}${m.sure ? "" : "?"}</span> ` : ""}${esc(l.text)}${m ? `<small class="how">${esc(m.how)}</small>` : ""}</span></p>
+        ${i === selLine ? `<div class="markbar" role="group" aria-label="What is this?">What is this?
+          ${[["talk", "Talk"], ["ad", "Ad"], ["theme", "Theme"], ["clip", "Clip"]].map(([v, t]) =>
+            `<button data-mark="${v}" aria-pressed="${(m?.kind ?? "talk") === v && (m?.sure ?? true)}">${t}</button>`).join("")}
+          ${m && !m.sure ? `<span class="q2">Suggested: ${esc(m.how)}. Ad to confirm, Talk to say it isn't.</span>` : ""}</div>` : ""}`;
+    }).join("");
+}
+tx.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-mark]");
+  if (b) { const v = b.dataset.mark; LINES[selLine].mark = v === "talk" ? { kind: "talk" } : { kind: v, how: "marked by hand", sure: true }; renderTx(); return; }
+  const p = e.target.closest("[data-line]"); if (p) { selLine = +p.dataset.line; renderTx(); }
+});
 function setRole(pid, role, toggle = false) {
   const p = person(pid); if (!p) return;
-  if (role === "ad") { const was = label(p); for (const s of members(pid)) { s.at = "ads"; s.ok = true; } PEOPLE = PEOPLE.filter((x) => x !== p || x.name); say(`${was} is an ad voice now.`); return; }
   p.role = toggle && p.role === role ? null : role;
-  if (p.role) p.why = p.role === "host" ? "host of Soil and Sky" : "set as guest here";
-  say(p.role ? `${label(p)} is a ${p.role}.` : `${label(p)} has no role now.`);
+  if (p.role) p.why = { host: "host of Soil and Sky", guest: "set as guest here", ad: "reads ads" }[p.role];
+  say(p.role ? `${label(p)} ${p.role === "ad" ? "reads ads" : `is a ${p.role}`}.` : `${label(p)} has no role now.`);
 }
 function say(s) { said = s; }
 function newPerson(role) { const p = { pid: `u${Date.now()}`, name: null, role, c: ["--spk3", "--spk4", "--spk5"][PEOPLE.length % 3] }; PEOPLE.push(p); return p.pid; }
@@ -240,7 +279,7 @@ board.addEventListener("change", (e) => {
 board.addEventListener("keydown", (e) => {
   if (e.target.matches("input")) return;
   const s = SPK.find((x) => x.id === sel), k = e.key.toLowerCase();
-  if (k === "h" || k === "g" || k === "a") { if (s.at === "ads") { if (k !== "a") { s.at = newPerson(k === "h" ? "host" : "guest"); say(`Speaker ${s.id} isn't an ad.`); } } else setRole(s.at, { h: "host", g: "guest", a: "ad" }[k]); }
+  if (k === "h" || k === "g" || k === "a") setRole(s.at, { h: "host", g: "guest", a: "ad" }[k]);
   else if (e.key === " ") playing = playing === sel ? null : sel;
   else if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "ArrowLeft" || e.key === "ArrowRight") {
     const ids = [...board.querySelectorAll("[data-spk].spk")].map((x) => +x.dataset.spk), i = ids.indexOf(sel) + (e.key === "ArrowDown" || e.key === "ArrowRight" ? 1 : -1);
@@ -267,8 +306,8 @@ board.addEventListener("drop", (e) => {
   e.preventDefault();
   const col = e.target.closest("[data-col]"), band = e.target.closest("[data-band]");
   if (drag.head && band) setRole(drag.head, band.dataset.band || null);
-  else if (drag.spk && col) { const s = SPK.find((x) => x.id === drag.spk); s.at = col.dataset.col; s.ok = true; say(`Speaker ${s.id} is ${col.dataset.col === "ads" ? "an ad voice" : label(person(s.at))}.`); }
-  else if (drag.spk && band) { const s = SPK.find((x) => x.id === drag.spk); s.at = band.dataset.band === "ad" ? "ads" : newPerson(band.dataset.band || null); s.ok = true; }
+  else if (drag.spk && col) { const s = SPK.find((x) => x.id === drag.spk); s.at = col.dataset.col; s.ok = true; say(`Speaker ${s.id} is ${label(person(s.at))}.`); }
+  else if (drag.spk && band) { const s = SPK.find((x) => x.id === drag.spk); s.at = newPerson(band.dataset.band || null); s.ok = true; }
   drag = null; render();
 });
 board.addEventListener("dragend", () => { drag = null; render(); });
