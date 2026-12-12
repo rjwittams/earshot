@@ -223,6 +223,16 @@
   .wb-band { margin-top: 8px; }
   .wb-band > h4 { margin: 0 0 6px; font-size: 13px; font-weight: 500; color: var(--graphite); display: flex; gap: 10px; align-items: baseline; }
   .wb-band > h4 small { font-size: 12.5px; font-weight: 400; }
+  .wb-band { border-top: 1px solid var(--rule); padding-top: 8px; border-radius: 10px; }
+  .wb-band:first-of-type { border-top: 0; }
+  .wb-band.over { background: var(--tape-soft); outline: 2px dashed var(--tape); }
+  .wb-band > h4 b { color: var(--ink); font-size: 14px; font-weight: 600; }
+  .wb-band.empty > h4 { margin-bottom: 2px; }
+  .wb-role { grid-column: 1 / -1; justify-self: start; display: inline-flex; border: 1px solid var(--rule); border-radius: 7px; overflow: hidden; margin-top: 3px; }
+  .wb-role button { font: inherit; font-size: 12px; border: 0; background: var(--card, transparent); color: var(--graphite); padding: 2px 8px; min-height: 24px; cursor: pointer; }
+  .wb-role button + button { border-left: 1px solid var(--rule); }
+  .wb-role button[aria-pressed="true"] { background: var(--c); color: var(--on-tape, #fff); font-weight: 600; }
+  .wb-role button:focus-visible { outline: 2px solid var(--tape); outline-offset: -2px; }
   .wb-cols { display: flex; flex-wrap: wrap; gap: 10px; padding-bottom: 6px; align-items: flex-start; }
   .wb-col { flex: 0 0 236px; background: var(--paper); border: 1px solid var(--rule); border-radius: 12px; padding: 6px; display: flex; flex-direction: column; gap: 6px; }
   .wb-col.over { outline: 2px dashed var(--tape); outline-offset: 2px; background: var(--tape-soft); }

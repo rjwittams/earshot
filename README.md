@@ -358,6 +358,14 @@ clear ones accepts those that are well ahead of the next suggestion (by 0.15 or 
 how far ahead decides, not the score alone, so 0.45 against 0.12 is taken and 0.55 against 0.51 is left to go
 through one at a time. A speaker named here is compared with their saved prints as well as with their voice here.
 
+**Roles.** The board's columns sit in bands by role: Hosts, Guests, Ad readers, then Not sorted yet (the design is
+`docs/mockups/categories.html`). Set one with the Host / Guest / Ad buttons on a column, by dragging the column's
+name into a band, or with H, G and A. A named host is remembered with the show (the podcast's name), so they start
+as a host there next time and as nobody in particular on another show. An ad reader is remembered on every show;
+one with no name is saved as "Ad voice 1" and so on, so they're recognised elsewhere. A guest is for that recording
+only. The same person can host one show and read ads on another: on a show they host, host wins. Taking a role off
+forgets it. Roles are kept with the saved voices and go when the voice is forgotten.
+
 **Who said these words.** When a speaker change was missed, drag across the words in the transcript (or click one
 and shift-click another) and pick who said them, or Someone new (`src/who.ts`; the design is
 `docs/mockups/speakers-next.html`). In Who's who, clicking a word in a clip splits the clip there: the rest of the

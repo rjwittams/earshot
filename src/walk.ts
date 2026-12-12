@@ -4,8 +4,10 @@
 // speakers that sound alike start in one column. Drag a speaker to the column it belongs in, or a column's name
 // onto another to make them one person; type a name on an unknown column to move it up. Everything applies at once
 // and reads and writes through Speakers; the Map view (voicemap.ts) shows every phrase's voice instead.
+// The columns are in bands by role (docs/mockups/categories.html): hosts, guests, ad readers, then not sorted yet.
+// Set a role with the buttons on a column, by dragging its name into a band, or with H, G, A.
 
-import { Speakers } from "./speakers.ts";
+import { Speakers, type Role } from "./speakers.ts";
 import { place, type Card, type Column } from "./board.ts";
 import { VoiceMap } from "./voicemap.ts";
 import type { Segment, Word } from "./types.ts";
@@ -40,6 +42,9 @@ const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 /** The words a clip plays (the start of a turn). */
 const clipWords = (t: Turn) => t.words.filter((w) => w.start < t.start + CLIP_S);
+const BANDS: [Role | null, string][] = [["host", "Hosts"], ["guest", "Guests"], ["ad", "Ad readers"], [null, "Not sorted yet"]];
+const ROLE_NAME: Record<Role, string> = { host: "Host", guest: "Guest", ad: "Ad" };
+const band = (r: Role | null) => BANDS.findIndex(([b]) => b === r);
 const span = (s: number) => (s < 60 ? `${Math.max(1, Math.round(s))} s` : `${Math.round(s / 60)} min`);
 
 export class Walk {
@@ -84,7 +89,13 @@ export class Walk {
       e.dataTransfer!.effectAllowed = "move";
     });
     this.dlg.addEventListener("dragover", (e) => {
-      const col = (e.target as Element).closest<HTMLElement>("[data-col]");
+      const col = (e.target as Element).closest<HTMLElement>("[data-col]"), bd = (e.target as Element).closest<HTMLElement>("[data-band]");
+      if (!col && bd && this.dragging && "col" in this.dragging) { // a name into a band: that role
+        e.preventDefault();
+        for (const x of this.dlg.querySelectorAll(".over")) if (x !== bd) x.classList.remove("over");
+        bd.classList.add("over");
+        return;
+      }
       if (!col || !this.dragging) return;
       e.preventDefault();
       const at = "col" in this.dragging ? col.querySelector(".wb-head") ?? col : col;
@@ -94,9 +105,13 @@ export class Walk {
     this.dlg.addEventListener("dragleave", (e) => {
       const col = (e.target as Element).closest<HTMLElement>("[data-col]");
       if (col && !col.contains(e.relatedTarget as Node)) for (const x of col.querySelectorAll(".over")) x.classList.remove("over"), col.classList.remove("over");
+      const bd = (e.target as Element).closest<HTMLElement>("[data-band]");
+      if (bd && !bd.contains(e.relatedTarget as Node)) bd.classList.remove("over");
     });
     this.dlg.addEventListener("drop", (e) => {
       const el = (e.target as Element).closest<HTMLElement>("[data-col]"), d = this.dragging;
+      const bd = (e.target as Element).closest<HTMLElement>("[data-band]");
+      if (!el && bd && d && "col" in d) { e.preventDefault(); this.dragging = null; this.giveRole(d.col, (bd.dataset.band || null) as Role | null); return; }
       if (!el || !d) return;
       e.preventDefault();
       this.dragging = null;
@@ -155,7 +170,7 @@ export class Walk {
   layout() {
     const talk = new Map<number, number>(), turns = new Map<number, number>(), all = this.turns();
     for (const t of all) { talk.set(t.id, (talk.get(t.id) || 0) + t.end - t.start); turns.set(t.id, (turns.get(t.id) || 0) + 1); }
-    this.cols = place(this.sp, talk);
+    this.cols = place(this.sp, talk).sort((a, b) => band(a.role) - band(b.role)); // in the order they're shown
     return { talk, turns, all };
   }
   colName(c: Column) {
@@ -242,7 +257,8 @@ export class Walk {
     return `<section class="wb-col" data-col="${col.key}" style="--c:var(--spk${col.hue})" aria-label="${esc(name)}">
       <div class="wb-head" draggable="true" data-head="${col.key}" title="Drag onto another column: they're the same person">
         ${nameEl}${n < 9 ? `<kbd title="Press ${n + 1} to move the selected speaker here">${n + 1}</kbd>` : ""}
-        ${why ? `<small>${esc(why)}</small>` : ""}</div>
+        ${why ? `<small>${esc(why)}</small>` : ""}
+        <span class="wb-role" role="group" aria-label="Role of ${esc(name)}">${(["host", "guest", "ad"] as Role[]).map((r) => `<button type="button" data-role="${r}" data-of="${col.key}" aria-pressed="${col.role === r}" title="${esc(this.roleTip(r))}">${ROLE_NAME[r]}</button>`).join("")}</span></div>
       ${sure.map((k) => this.card(k, col, info, playable)).join("")}
       ${guesses.length ? `<p class="wb-sub">Sounds like ${esc(name)}</p>${guesses.map((k) => this.card(k, col, info, playable)).join("")}` : ""}
     </section>`;
@@ -255,7 +271,7 @@ export class Walk {
     const info = this.layout(), playable = this.host.canPlay(), cols = this.cols;
     const cards = cols.flatMap((c) => c.cards);
     if (this.sel == null || !cards.some((k) => k.id === this.sel)) this.sel = cards[0]?.id ?? null;
-    const known = cols.filter((c) => c.known), unknown = cols.filter((c) => !c.known);
+    const known = cols.filter((c) => c.known), unknown = cols.filter((c) => !c.known), show = Speakers.show;
     const toCheck = cards.filter((k) => k.guess).length, clear = cards.filter((k) => k.guess && k.clear).length;
     const keyOf = (c: Column) => cols.indexOf(c);
     const voices = Speakers.saved().length;
@@ -266,10 +282,13 @@ export class Walk {
         clear ? `<button type="button" class="btn primary small" data-clear>Confirm the ${clear === 1 ? "clear one" : `${clear} clear ones`}</button>` : "")}
       <p class="wb-say" role="status">${esc(this.note)}</p>
       ${playable ? "" : '<p class="wk-hint">Clips play once the transcription stops.</p>'}
-      ${known.length ? `<div class="wb-band"><h4>Known</h4><div class="wb-cols">${known.map((c) => this.column(c, keyOf(c), info, playable)).join("")}</div></div>` : ""}
-      <div class="wb-band"><h4>Not known yet${unknown.length ? " <small>Name a column to move it up.</small>" : ""}</h4><div class="wb-cols">${unknown.map((c) => this.column(c, keyOf(c), info, playable)).join("")}
-        <section class="wb-col wb-new" data-col="new">Drop a speaker here for someone else</section></div></div>
-      <div class="wb-keys"><span><kbd>←</kbd><kbd>→</kbd><kbd>↑</kbd><kbd>↓</kbd> choose</span><span><kbd>Space</kbd> play</span><span><kbd>Enter</kbd> confirm</span><span><kbd>⌫</kbd> not them</span><span><kbd>1</kbd>–<kbd>9</kbd> move to that column</span></div>
+      ${BANDS.map(([r, title]) => {
+        const here = cols.filter((c) => c.role === r);
+        const sub = r === "host" ? (show ? `kept with ${show}` : "this recording only: not a show") : r === "guest" ? "this recording" : r === "ad" ? "kept across shows" : "";
+        if (r && !here.length) return `<div class="wb-band empty" data-band="${r}"><h4><b>${title}</b> <small>${sub}. None yet: drag a column's name here, or press ${ROLE_NAME[r][0]}.</small></h4></div>`;
+        return `<div class="wb-band" data-band="${r ?? ""}"><h4><b>${title}</b>${sub ? ` <small>${sub}</small>` : ""}</h4><div class="wb-cols">${here.map((c) => this.column(c, keyOf(c), info, playable)).join("")}${r ? "" : '<section class="wb-col wb-new" data-col="new">Drop a speaker here for someone else</section>'}</div></div>`;
+      }).join("")}
+      <div class="wb-keys"><span><kbd>←</kbd><kbd>→</kbd><kbd>↑</kbd><kbd>↓</kbd> choose</span><span><kbd>Space</kbd> play</span><span><kbd>Enter</kbd> confirm</span><span><kbd>⌫</kbd> not them</span><span><kbd>1</kbd>–<kbd>9</kbd> move to that column</span><span><kbd>H</kbd><kbd>G</kbd><kbd>A</kbd> host, guest, ad reader</span></div>
       <p class="wb-foot">Names are kept on this device as voices (${voices} so far), so they're recognised next time. Forget them in Options, under Voices.</p>`;
   }
 
@@ -351,6 +370,26 @@ export class Walk {
     if (sp.clusters[id].under != null) sp.ownSpeaker(id);
     this.done(this.putting(id, col.head) ? `${this.label(id)} is ${this.colName(col)}.` : "They can't go under a voice of their own.");
   }
+  roleTip(r: Role) {
+    const show = Speakers.show;
+    return r === "host" ? (show ? `A host of ${show}: remembered with the show` : "A host of this recording") : r === "guest" ? "A guest on this recording" : "Reads ads: remembered on every show";
+  }
+  /** Column `key`'s person is `role` here (toggle: the role they have already comes off). */
+  giveRole(key: string, role: Role | null, toggle = false) {
+    const col = this.cols.find((c) => c.key === key);
+    if (!col) return;
+    const next = toggle && col.role === role ? null : role, was = this.colName(col), show = Speakers.show;
+    if (next === col.role) return;
+    let name = col.name;
+    if (col.head != null) { const p = this.sp.setRole(col.head, next); name = this.sp.clusters[p].name ?? null; }
+    else this.sp.setRoleOfName(col.name!, next);
+    const saved = !!name && Speakers.savedRole(name) === next; // (only names with a saved voice are remembered)
+    const kept = !saved ? "" : next === "host" ? ` Remembered with ${show}.` : " Remembered on every show.";
+    const said = !next ? `${was} has no role now.`
+      : next === "ad" ? `${was} reads ads.${name && !col.name ? ` Saved as ${name}, so they're recognised on other shows.` : kept}`
+      : `${was} is a ${next}.${kept || (next === "host" && show && !name ? " Name them to remember it with the show." : "")}`;
+    this.done(said);
+  }
   /** Columns `a` and `b` are one person. */
   merge(a: string, b: string) {
     if (a === b || b === "new") return;
@@ -408,6 +447,7 @@ export class Walk {
       sp.putUnder(id, sp.personOf(id), c.as === "voice" ? "same" : "voice");
       this.done(c.as === "voice" ? `${this.label(id)} is ${sp.nameOf(id)} doing a voice. Kept apart from their own.` : `${this.label(id)} is ${sp.nameOf(id)}'s own voice.`);
     }
+    else if (d.role && d.of) this.giveRole(d.of, d.role as Role, true);
     else if ("clear" in d) this.confirmClear();
     else if ("close" in d) this.dlg.close();
   }
@@ -438,6 +478,7 @@ export class Walk {
     else if (e.key === "Enter") { if (this.cardOf(id)?.guess) { const said = this.confirm(id); this.nextGuess(id); this.done(said ?? ""); } }
     else if (e.key === "Backspace" || e.key === "Delete") this.reject(id);
     else if (/^[1-9]$/.test(e.key)) { const to = this.cols[+e.key - 1]; if (to) this.moveTo(id, to.key); }
+    else if (/^[hga]$/i.test(e.key)) this.giveRole(col.key, ({ h: "host", g: "guest", a: "ad" } as const)[e.key.toLowerCase() as "h" | "g" | "a"], true);
     else return;
     e.preventDefault();
     if (!this.dlg.contains(document.activeElement) || document.activeElement === this.dlg || (document.activeElement as HTMLElement).matches(".wb-card, .wb-card button")) this.focusSel();

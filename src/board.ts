@@ -8,8 +8,9 @@
 //   - not known yet: a speaker of their own, with the unnamed speakers that sound like them.
 // A card is a speaker with words. It's "in" a column when the user put it there (under that person, or it is them);
 // a "guess" when it's only recognised or suggested.
+// Each column has the person's role (host, guest, ad reader: Speakers.roleOf), which band of the board it's in.
 
-import type { Speakers, Suggestion } from "./speakers.ts";
+import type { Role, Speakers, Suggestion } from "./speakers.ts";
 
 export type ColKey = `c${number}` | `v:${string}`;
 
@@ -38,6 +39,8 @@ export interface Column {
   cards: Card[];
   /** seconds of talk by the speakers in it for sure */
   talk: number;
+  /** their role here (null: not sorted yet) */
+  role: Role | null;
 }
 
 /** Seconds each speaker talks. */
@@ -57,7 +60,8 @@ export function place(sp: Speakers, talk: Talk): Column[] {
     if (!c) {
       const named = head == null && name ? cl.findIndex((o) => o.merged == null && o.name === name) : -1;
       const hue = head != null ? sp.personOf(head) % 6 : named >= 0 ? sp.personOf(named) % 6 : (6 - 1 - hues++ % 6);
-      cols.set(key, (c = { key, head, name, known, why, hue, cards: [], talk: 0 }));
+      const role = head != null ? sp.roleOf(head) : name ? sp.roleOfName(name) : null;
+      cols.set(key, (c = { key, head, name, known, why, hue, cards: [], talk: 0, role }));
     }
     return c;
   };

@@ -16,12 +16,15 @@
 // impression, a character): their words shown as that person's, marked as a voice, and the print saved apart, as
 // that person doing that voice, never mixed into their own. A voice heard again is
 // recognised as that person doing it.
+// Each person can have a role in a recording (docs/mockups/categories.html): host, guest or ad reader. A named host
+// is remembered with the show (Speakers.show), so they're a host there next time but nobody in particular on
+// another show; a named ad reader is remembered across shows; a guest is for this recording only.
 //
 // Thresholds are cosine similarities measured on VoxConverse (73 recordings, 305 speakers): different speakers
 // in the same recording score above 0.42 about 0.6% of the time; for names across recordings, 0.5 (0.25%).
 
 import type { Segment, VoiceEmbedder, Word } from "./types.ts";
-import { acts as savedActs, saveVoices, voices as savedVoices } from "./voicestore.ts";
+import { acts as savedActs, roles as savedRoles, saveVoices, voices as savedVoices } from "./voicestore.ts";
 
 /** A saved voice print and how many phrases are behind it; key: the recording-and-speaker it was first saved from. */
 export interface SavedPrint { print: number[]; n: number; key?: string; show?: string }
@@ -29,6 +32,10 @@ export interface SavedPrint { print: number[]; n: number; key?: string; show?: s
 export interface SavedVoice { name: string; prints: SavedPrint[] }
 /** A voice someone does, saved apart from their own: `of` doing it, as `character` ("" if not said). */
 export interface SavedAct { of: string; character: string; prints: SavedPrint[] }
+/** What someone is in a recording. */
+export type Role = "host" | "guest" | "ad";
+/** A role kept with a saved voice: a host of a show, or an ad reader (any show). */
+export type SavedRole = { name: string; role: "host"; show: string } | { name: string; role: "ad"; show?: undefined };
 /** A known voice to start from (e.g. bundled with a demo clip). */
 export interface SeedVoice { name: string; print: ArrayLike<number> }
 
@@ -62,6 +69,8 @@ export interface Cluster {
   alone?: boolean;
   /** someone new, made by hand for words given to them (not a placeholder for the next voice heard) */
   made?: boolean;
+  /** their role here, as the user set it ("none": no role, whatever is remembered for their name) */
+  role?: Role | "none" | null;
 }
 
 /** Who was who in one recording, kept with its transcript (store.ts) so it reopens as it was left. */
@@ -167,6 +176,7 @@ export class Speakers {
     if (!v) return;
     const t = voices.find((x) => x.name === to);
     if (t) { t.prints.push(...v.prints); v.prints = []; } else v.name = to; // the same person: their prints together
+    for (const r of savedRoles()) if (r.name === from) r.name = to;
     for (const a of savedActs()) if (a.of === from) {
       const t = savedActs().find((b) => b !== a && b.of === to && b.character === a.character);
       if (t) { t.prints.push(...a.prints); a.prints = []; } else a.of = to;
@@ -181,7 +191,23 @@ export class Speakers {
   static acts(): SavedAct[] { return savedActs(); }
   static saveActs(acts: SavedAct[]) { saveVoices({ acts }); }
   static forgetAct(of: string, character: string) { Speakers.saveActs(savedActs().filter((a) => a.of !== of || a.character !== character)); }
-  static forgetAll() { saveVoices({ voices: [], acts: [] }); }
+  static forgetAll() { saveVoices({ voices: [], acts: [], roles: [] }); }
+  /** The role remembered for a saved voice on the show being transcribed: host of this show, else ad reader. */
+  static savedRole(name: string): "host" | "ad" | null {
+    const rs = savedRoles().filter((r) => r.name === name);
+    return rs.some((r) => r.role === "host" && Speakers.show && r.show === Speakers.show) ? "host" : rs.some((r) => r.role === "ad") ? "ad" : null;
+  }
+  /** Remember `name` as `role` on this show: a host is kept with the show, an ad reader across shows, a guest not
+   * at all (and they stop being a host of this show). No role forgets both. */
+  static rememberRole(name: string, role: Role | null) {
+    const show = Speakers.show, mine = (r: SavedRole, as: Role) => r.name === name && r.role === as;
+    let rs = savedRoles();
+    if (role !== "host") rs = rs.filter((r) => !(mine(r, "host") && r.show === show));
+    if (role == null) rs = rs.filter((r) => !mine(r, "ad")); // (an ad reader who's a guest or host here still reads ads elsewhere)
+    if (role === "host" && show && !rs.some((r) => mine(r, "host") && r.show === show)) rs = [...rs, { name, role, show }];
+    if (role === "ad" && !rs.some((r) => mine(r, "ad"))) rs = [...rs, { name, role }];
+    saveVoices({ roles: rs });
+  }
   /** Drops the print saved from one speaker of a recording (by its key), wherever it is. */
   static dropPrint(key: string | undefined) {
     if (!key) return;
@@ -194,6 +220,43 @@ export class Speakers {
     const c = this.clusters[id];
     if (c?.under != null) return c.as === "voice" ? `${this.nameOf(c.under)} as ${c.character || "a voice"}` : this.nameOf(c.under);
     return c?.name || `Speaker ${id + 1}`;
+  }
+  /** A speaker's role here: the person's, as set here, else as remembered for their name. */
+  roleOf(id: number): Role | null {
+    const c = this.clusters[this.personOf(id)];
+    if (!c) return null;
+    if (c.role) return c.role === "none" ? null : c.role;
+    return c.name && !c.seeded ? Speakers.savedRole(c.name) : null;
+  }
+  /** The role of whoever has saved voice `name` here (as set here, else as remembered). */
+  roleOfName(name: string): Role | null {
+    const i = this.clusters.findIndex((c) => c.merged == null && c.under == null && c.name === name && c.role);
+    return i >= 0 ? this.roleOf(i) : Speakers.savedRole(name);
+  }
+  /** Speaker `id` (the person) is `role` here, remembered with their name if they have one. An ad reader with no
+   * name gets one ("Ad voice 2"), so they're recognised on other shows. Returns the person's id (naming can merge). */
+  setRole(id: number, role: Role | null) {
+    let p = this.personOf(id), c = this.clusters[p];
+    if (!c) return id;
+    c.role = role ?? "none";
+    if (role === "ad" && !c.name && c.n > 0) {
+      const taken = new Set([...savedVoices().map((v) => v.name), ...this.clusters.map((o) => o.name)]);
+      let k = 1;
+      while (taken.has(`Ad voice ${k}`)) k++;
+      p = this.rename(p, `Ad voice ${k}`);
+      c = this.clusters[p];
+      c.role = "ad";
+    }
+    if (c.name && !c.seeded) Speakers.rememberRole(c.name, role);
+    this.version++;
+    return p;
+  }
+  /** Everyone here with saved voice `name` is `role`, and it's remembered (a column for a saved voice with no one
+   * confirmed as them yet). */
+  setRoleOfName(name: string, role: Role | null) {
+    for (const c of this.clusters) if (c.merged == null && c.under == null && c.name === name) c.role = role ?? "none";
+    Speakers.rememberRole(name, role);
+    this.version++;
   }
   /** Whether a speaker has a name of their own (not "Speaker N", nor someone else's they're under). */
   named(id: number) { const c = this.clusters[id]; return !!c?.name && c.under == null; }
@@ -355,6 +418,7 @@ export class Speakers {
     c.auto = false;
     c.alone = false;
     if (c.n > 0 && !c.seeded) this.remember(c, name);
+    if (!c.seeded && (c.role === "host" || c.role === "ad")) Speakers.rememberRole(name, c.role);
     this.saveUnder(id);
     this.version++;
     return id;

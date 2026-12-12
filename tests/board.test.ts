@@ -89,3 +89,69 @@ test("naming an unknown column moves it up, its guesses with it", () => {
   assert.deepEqual(cols.map((c) => c.key).slice(0, 2).sort(), ["c1", "c2"]);
   assert.deepEqual(where(cols, 3), { key: "c2", guess: true });
 });
+
+test("a host is remembered with the show, an ad reader on every show, a guest not at all", () => {
+  Speakers.show = "Soil and Sky";
+  try {
+    let { sp, talk } = podcast();
+    sp.setRole(1, "host"); // Tom, named
+    sp.setRoleOfName("Maya", "host"); // a saved voice, not confirmed here
+    sp.setRole(2, "guest");
+    const cols = place(sp, talk);
+    assert.deepEqual(cols.map((c) => [c.key, c.role]), [["c1", "host"], ["v:Maya", "host"], ["c2", "guest"], ["c4", null]]);
+    // the ad reader has no name: they get one, so they're known on other shows
+    const p = sp.setRole(4, "ad");
+    assert.equal(sp.clusters[p].name, "Ad voice 1");
+    assert.ok(Speakers.saved().some((v) => v.name === "Ad voice 1"));
+
+    // the next episode: hosts are hosts again, the guest is nobody in particular
+    reloadVoices();
+    ({ sp, talk } = podcast());
+    assert.equal(sp.roleOf(1), "host");
+    assert.equal(sp.roleOfName("Maya"), "host");
+    assert.equal(sp.roleOf(2), null);
+    assert.equal(Speakers.savedRole("Ad voice 1"), "ad");
+
+    // another show: Tom isn't a host there, the ad reader still reads ads, and Tom can read ads there too
+    Speakers.show = "Night Kitchen";
+    assert.equal(sp.roleOf(1), null);
+    assert.equal(Speakers.savedRole("Ad voice 1"), "ad");
+    sp.setRole(1, "ad");
+    Speakers.show = "Soil and Sky";
+    sp.clusters[1].role = undefined;
+    assert.equal(sp.roleOf(1), "host"); // a host of this show, whatever he does elsewhere
+    Speakers.show = "Night Kitchen";
+    assert.equal(sp.roleOf(1), "ad");
+  } finally { Speakers.show = null; }
+});
+
+test("no role forgets the remembered one; naming someone keeps the role set before; forgetting a voice forgets its roles", () => {
+  Speakers.show = "Soil and Sky";
+  try {
+    const { sp } = podcast();
+    sp.setRole(1, "host");
+    sp.setRole(1, null);
+    assert.equal(Speakers.savedRole("Tom"), null);
+    assert.equal(sp.roleOf(1), null);
+    sp.setRole(2, "host"); // unnamed: this recording only, until named
+    assert.equal(sp.roleOf(2), "host");
+    sp.rename(2, "Priya");
+    assert.equal(Speakers.savedRole("Priya"), "host");
+    sp.setRole(2, "guest"); // a guest now: no longer remembered as a host
+    assert.equal(Speakers.savedRole("Priya"), null);
+    sp.setRole(2, "ad");
+    Speakers.forget("Priya");
+    assert.equal(Speakers.savedRole("Priya"), null);
+  } finally { Speakers.show = null; }
+});
+
+test("a guest who reads ads on other shows still reads ads there", () => {
+  const { sp } = podcast();
+  sp.setRole(1, "ad");
+  Speakers.show = "Night Kitchen";
+  try {
+    sp.setRole(1, "guest");
+    assert.equal(sp.roleOf(1), "guest");
+    assert.equal(Speakers.savedRole("Tom"), "ad");
+  } finally { Speakers.show = null; }
+});
