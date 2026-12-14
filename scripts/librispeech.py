@@ -345,13 +345,17 @@ def edits(ref: list[str], hyp: list[str]) -> int:
 
 def units(text: str, lang: str) -> list[str]:
     """English through Whisper's English normalizer (as cohere-metal's bench), other languages through its basic
-    one; words, or characters without spaces for Chinese, Japanese and Korean."""
+    one; words, or characters without spaces for Chinese, Japanese and Korean. Brackets are dropped first but not
+    what is inside them: Whisper's normalizers delete a bracketed span as a sound note ("(laughs)"), and the model
+    sometimes brackets a whole sentence (a FLEURS Chinese clip at 4 bits), which then scored as all deletions."""
+    import re
+
     from transformers.models.whisper.english_normalizer import BasicTextNormalizer, EnglishTextNormalizer
 
     global _norms
     if "_norms" not in globals():
         _norms = (EnglishTextNormalizer({}), BasicTextNormalizer())
-    t = (_norms[0] if lang == "en" else _norms[1])(text)
+    t = (_norms[0] if lang == "en" else _norms[1])(re.sub(r"[()\[\]（）【】]", " ", text))
     return list(t.replace(" ", "")) if lang in CHARS else t.split()
 
 
