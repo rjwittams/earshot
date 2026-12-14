@@ -1,6 +1,7 @@
 """Word error rate of Earshot's ONNX models on LibriSpeech, on an NVIDIA GPU (run on feta).
 
     librispeech.py prep <LibriSpeech/test-clean> <out dir>        manifest.jsonl + refs.jsonl
+    librispeech.py fleurs <fleurs dir> <out dir> [--per N]           the same from FLEURS test, N clips a language
     librispeech.py run <onnx dir> <manifest.jsonl> <out.jsonl> [--mode verbatim|clean] [--encoder encoder.onnx]
                        [--decoder path/decoder.onnx] [--limit N] [--timestamps]
     librispeech.py ref <model dir> <manifest.jsonl> <out.jsonl> [--mode verbatim|clean] [--limit N]
@@ -49,6 +50,39 @@ def prep(root: Path, out: Path) -> None:
                 m.write(json.dumps({"id": cid, "wav": str(wav), "dur": dur}) + "\n")
                 r.write(json.dumps({"id": cid, "ref": text, "dur": dur}) + "\n")
                 n += 1
+    print(f"{n} clips")
+
+
+FLEURS = {"de_de": "de", "el_gr": "el", "en_us": "en", "es_419": "es", "fr_fr": "fr", "it_it": "it", "ja_jp": "ja",
+          "ko_kr": "ko", "nl_nl": "nl", "pl_pl": "pl", "pt_br": "pt", "vi_vn": "vi", "cmn_hans_cn": "zh"}
+CHARS = {"zh", "ja", "ko"}  # scored by characters (CER), the rest by words
+
+
+def prep_fleurs(root: Path, out: Path, per: int) -> None:
+    """The first `per` clips (64 for English) of each language's FLEURS test.tsv, one recording per sentence, as
+    Whisper Notes' 544-clip panel (40 a language, 64 English) has; its own clip list is not published."""
+    import soundfile as sf
+
+    out.mkdir(parents=True, exist_ok=True)
+    n = 0
+    with (out / "manifest.jsonl").open("w") as m, (out / "refs.jsonl").open("w") as r:
+        for code, lang in FLEURS.items():
+            seen, k = set(), 0
+            for line in (root / code / "test.tsv").read_text().splitlines():
+                sid, name, raw = line.split("\t")[:3]
+                wav = root / code / "test" / name
+                if sid in seen or not wav.exists():
+                    continue
+                seen.add(sid)
+                dur = round(sf.info(str(wav)).duration, 4)
+                cid = f"{code}/{name}"
+                m.write(json.dumps({"id": cid, "wav": str(wav), "dur": dur, "lang": lang}) + "\n")
+                r.write(json.dumps({"id": cid, "ref": raw, "dur": dur, "lang": lang}) + "\n")
+                k += 1
+                if k == (64 if lang == "en" else per):
+                    break
+            n += k
+            print(code, k)
     print(f"{n} clips")
 
 
@@ -185,7 +219,7 @@ def run(onnx_dir: str, manifest: str, out: str, mode: str, encoder: str, decoder
     enc = session(f"{onnx_dir}/{encoder}")
     dec = session(decoder or f"{onnx_dir}/decoder.onnx")
     kvt = {"tensor(float16)": np.float16}.get(dec.get_inputs()[1].type, np.float32)
-    prompt = [13764, *tok.convert_tokens_to_ids(["<|startofcontext|>", "<|startoftranscript|>", "<|pnc|>", f"<|{mode}|>", "<|en|>"])]
+    prompt_of = lambda lang: [13764, *tok.convert_tokens_to_ids(["<|startofcontext|>", "<|startoftranscript|>", "<|pnc|>", f"<|{mode}|>", f"<|{lang}|>"])]  # noqa: E731
     fused = "past_k_0" in [i.name for i in dec.get_inputs()]
     assert fused, "expects the fused decoder (build_decoder.py)"
     fp16 = enc.get_inputs()[0].type == "tensor(float16)"  # features in fp16 (both encoders take fp32 so far)
@@ -206,6 +240,7 @@ def run(onnx_dir: str, manifest: str, out: str, mode: str, encoder: str, decoder
             ck, cv = ck.astype(kvt), cv.astype(kvt)
             L, heads, dim = ck.shape[0], 4, ck.shape[3]
             cache = {f"past_{kv}_{i}": np.zeros((1, heads, 0, dim), kvt) for i in range(L) for kv in "kv"}
+            prompt = prompt_of(c.get("lang", "en"))
             ids, past, toks = np.array([prompt], np.int64), 0, []
             while len(prompt) + len(toks) < MAX_LENGTH:
                 m = ids.shape[1]
@@ -270,7 +305,7 @@ def ref(model_dir: str, manifest: str, out: str, mode: str, limit: int) -> None:
                 continue
             audio, _ = sf.read(c["wav"], dtype="float32")
             t0 = time.perf_counter()
-            inp = proc.apply_transcription_request(audio, language="en", transcript_mode=mode).to("cuda")
+            inp = proc.apply_transcription_request(audio, language=c.get("lang", "en"), transcript_mode=mode).to("cuda")
             with torch.no_grad():
                 o = model.generate(**inp, return_alignment_logits=True, do_sample=False, num_beams=1, max_length=MAX_LENGTH)
             hyp = proc.decode(o.sequences, skip_special_tokens=True)[0].strip()
@@ -308,22 +343,48 @@ def edits(ref: list[str], hyp: list[str]) -> int:
     return row[-1]
 
 
-def score(refs_path: str, outs: list[str]) -> None:
-    from transformers.models.whisper.english_normalizer import EnglishTextNormalizer
+def units(text: str, lang: str) -> list[str]:
+    """English through Whisper's English normalizer (as cohere-metal's bench), other languages through its basic
+    one; words, or characters without spaces for Chinese, Japanese and Korean."""
+    from transformers.models.whisper.english_normalizer import BasicTextNormalizer, EnglishTextNormalizer
 
-    norm = EnglishTextNormalizer({})
+    global _norms
+    if "_norms" not in globals():
+        _norms = (EnglishTextNormalizer({}), BasicTextNormalizer())
+    t = (_norms[0] if lang == "en" else _norms[1])(text)
+    return list(t.replace(" ", "")) if lang in CHARS else t.split()
+
+
+def score(refs_path: str, outs: list[str]) -> None:
     refs = {r["id"]: r for r in map(json.loads, Path(refs_path).read_text().splitlines())}
+    langs = sorted({r.get("lang", "en") for r in refs.values()})
     print(f"{'run':40} {'clips':>5} {'WER':>6} {'RTFx':>6} {'p50 ms':>7}")
+    per: dict[str, dict[str, tuple]] = {}
+    hyps: dict[str, dict[str, str]] = {}
     for o in outs:
         rows = [json.loads(line) for line in Path(o).read_text().splitlines() if line.strip()]
+        hyps[o] = {r["id"]: r["hyp"] for r in rows}
         errs = words = 0
-        for row in rows:
-            ref, hyp = norm(refs[row["id"]]["ref"]).split(), norm(row["hyp"]).split()
-            errs += edits(ref, hyp)
-            words += len(ref)
+        for lang in langs:
+            e = w = 0
+            for row in rows:
+                ref = refs[row["id"]]
+                if ref.get("lang", "en") == lang:
+                    r = units(ref["ref"], lang)
+                    e, w = e + edits(r, units(row["hyp"], lang)), w + len(r)
+            per.setdefault(lang, {})[o] = (e, w)
+            errs, words = errs + e, words + w
         secs = sum(refs[r["id"]]["dur"] for r in rows)
         proc = [r["proc_s"] for r in rows]
         print(f"{o:40} {len(rows):5} {100 * errs / max(1, words):5.2f}% {secs / max(1e-9, sum(proc)):6.0f} {1000 * float(np.median(proc)):7.1f}")
+    if len(langs) > 1:  # edits per language, and how many clips' text differs from the first run's
+        print(f"\n{'lang':5} {'units':>6} " + " ".join(f"{Path(o).stem[:14]:>14}" for o in outs) + "   text differs from first")
+        for lang in langs:
+            w = next(iter(per[lang].values()))[1]
+            ids = [i for i in hyps[outs[0]] if refs[i].get("lang", "en") == lang]
+            diff = [sum(hyps[o].get(i) != hyps[outs[0]][i] for i in ids) for o in outs[1:]]
+            print(f"{lang:5} {w:6} " + " ".join(f"{per[lang][o][0]:5} {100 * per[lang][o][0] / max(1, w):6.2f}%" for o in outs)
+                  + f"   {diff} of {len(ids)}")
 
 
 if __name__ == "__main__":
@@ -331,6 +392,8 @@ if __name__ == "__main__":
     opt = lambda k, d: a[a.index(k) + 1] if k in a else d  # noqa: E731
     if a[0] == "prep":
         prep(Path(a[1]), Path(a[2]))
+    elif a[0] == "fleurs":
+        prep_fleurs(Path(a[1]), Path(a[2]), int(opt("--per", "40")))
     elif a[0] == "run":
         run(a[1], a[2], a[3], opt("--mode", "verbatim"), opt("--encoder", "encoder.onnx"), opt("--decoder", ""), int(opt("--limit", "100000")),
             "--timestamps" in a)
