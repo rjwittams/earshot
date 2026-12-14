@@ -5,6 +5,7 @@ import { Tokenizer } from "./tokenizer.ts";
 import { CtcTokenizer, alignmentTargets, ctcFrames, timeWords } from "./align.ts";
 import { GpuDecoder } from "./gpu_decoder.ts";
 import { exclusive } from "./ortlock.ts";
+import { skipClears } from "./pass_merge.ts";
 import { guardedChunk, trimTail, TRIM_BAR } from "./guard.ts";
 export { guardedChunk, hasLoop, quietMiddle } from "./guard.ts";
 import type { ChunkResult, ChunkTranscriber, Segment, TranscribeOptions, Word } from "./types.ts";
@@ -262,7 +263,8 @@ export class Transcriber implements ChunkTranscriber {
 
     t0 = performance.now();
     const feats = new ort.Tensor("float32", data, [1, frames, 128]);
-    const enc = await this.encoder.run({ features: feats }, ["cross_k", "cross_v", ...(timestamps ? ["h_ts", "h_wb"] : [])]);
+    const names = ["cross_k", "cross_v", ...(timestamps ? ["h_ts", "h_wb"] : [])];
+    const enc = await (this.device === "webgpu" ? skipClears(() => this.encoder.run({ features: feats }, names)) : this.encoder.run({ features: feats }, names));
     const crossK = enc.cross_k, crossV = enc.cross_v;
     // run() returns once the GPU work is queued; wait for it so the encoder's time isn't billed to the decoder
     if (this.device === "webgpu") await (await ort.env.webgpu.device).queue.onSubmittedWorkDone();
